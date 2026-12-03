@@ -6,6 +6,19 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### The missing-data scan tests the gaps of two variables once
+
+- **The missing-data scan** (*Validate > Data Quality Dashboard > Completeness*) compares the gaps of two variables
+  in one table, whichever of the two is the target. When both were targets and predictors, that table was tested in
+  each order, listed twice and counted twice in the correction: Bonferroni and Holm were more severe than the tests
+  run, and the pair weighed twice in Benjamini-Hochberg's ranks. Each pair is now tested once, in the first order
+  met (the targets in the order given, then the predictors), and its row reads as before ("height_cm missing vs
+  bmi_kg_m2 missing"). The value tests do not change: the values of one variable where the other is missing, and
+  the reverse, are two questions.
+- On the tutorial cohort with the page's defaults (its first 20 columns as predictors, Benjamini-Hochberg): 175
+  tests instead of 178; 9 adjusted p-values under 0.05 instead of 10, the tenth being the second copy of a pair; no
+  other result changes side of 0.05, and the adjusted p-values move by 0.008 at most.
+
 ### Explore's descriptive statistics keep the names of the variables when read again
 
 - **Explore > Statistics & correlations** saves its tables of descriptive statistics in the workspace, so that a

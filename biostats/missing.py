@@ -148,6 +148,9 @@ def scan_missingness_dependencies(
     skipped = 0
     total = max(1, len(targets) * len(predictors))
     done = 0
+    # The gaps of two variables are one 2x2 table and one p-value, whichever is the target: a pair met in both orders
+    # (both variables targets and predictors) was tested twice, listed twice and counted twice in the correction
+    tested_together: set[frozenset[str]] = set()
 
     for target in targets:
         t_missing = missing[target]
@@ -224,7 +227,9 @@ def scan_missingness_dependencies(
                 skipped += 1
 
             p_missing = missing[pred]
-            if 0 < int(p_missing.sum()) < len(df):
+            pair = frozenset((target, pred))
+            if pair not in tested_together and 0 < int(p_missing.sum()) < len(df):
+                tested_together.add(pair)
                 try:
                     table = pd.crosstab(t_missing, p_missing)
                     if table.shape == (2, 2):

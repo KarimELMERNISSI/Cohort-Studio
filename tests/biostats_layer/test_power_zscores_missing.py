@@ -140,6 +140,55 @@ class TestMissingnessScan:
         assert row["Effect"] == "phi = 1.00" and row["P-Value"] < 0.001
         assert "same rows" not in row["Compared"] + row["Direction"]
 
+    def test_the_gaps_of_two_variables_are_tested_once(self) -> None:
+        """A value test belongs to the ordered pair (b's values where a is missing, a's values where b is missing),
+        the test of two variables' gaps to the pair: one table, one p-value, whichever is the target. When both
+        variables were targets and predictors, that test was run in each order, listed twice and counted twice in
+        the correction (on the tutorial with the page's predictors, 21 rows for 18 pairs)."""
+        index = np.arange(200)
+        df = pd.DataFrame(
+            {
+                "a": np.where(index % 4 == 0, np.nan, index * 1.0),  # 50 gaps
+                # 40 gaps, 20 of them in a's: twice what unrelated gaps would share, so the table is no transpose of
+                # itself and its p-value is not 1 in both orders
+                "b": np.where(np.isin(index % 10, (0, 4)), np.nan, index * 2.0),
+            }
+        )
+        result = scan_missingness_dependencies(df, targets=["a", "b"], correction="fdr_bh")
+        table = result.table
+        assert result.n_tests == 3 and len(table) == 3 and result.n_skipped == 0
+        values = table[table["Dependency Type"] == "Value association"]
+        assert sorted(
+            zip(values["Target Variable"], values["Predictor Variable"], strict=True)
+        ) == [
+            ("a", "b"),
+            ("b", "a"),
+        ]
+        together = table[table["Dependency Type"] == "Missingness co-occurrence"]
+        # the first order met keeps the row: the targets in the order given, then the predictors
+        assert list(together["Compared"]) == ["b missing vs a missing"]
+        assert together.iloc[0]["Direction"] == "20 rows missing both (10.0 expected if unrelated)"
+        assert together.iloc[0]["P-Value"] < 0.001
+        # the other order is the same table, transposed: the same p-value (the chi-square's four terms summed in
+        # another order, so equal to rounding)
+        mirror = scan_missingness_dependencies(df, targets=["b", "a"], correction="fdr_bh").table
+        kept = mirror[mirror["Dependency Type"] == "Missingness co-occurrence"]
+        assert list(kept["Target Variable"]) == ["b"]
+        assert kept.iloc[0]["P-Value"] == pytest.approx(together.iloc[0]["P-Value"], rel=1e-12)
+        # a third variable with gaps, a predictor only: one test for each of the three pairs, and the four value tests
+        df["c"] = np.where(index % 3 == 0, np.nan, index * 3.0)
+        three = scan_missingness_dependencies(df, targets=["a", "b"], predictors=["a", "b", "c"])
+        assert three.n_tests == 7 and three.n_skipped == 0
+        pairs = three.table[three.table["Dependency Type"] == "Missingness co-occurrence"]
+        assert {
+            frozenset(p)
+            for p in zip(pairs["Target Variable"], pairs["Predictor Variable"], strict=True)
+        } == {
+            frozenset(("a", "b")),
+            frozenset(("a", "c")),
+            frozenset(("b", "c")),
+        }
+
     @pytest.mark.parametrize(
         ("sizes", "sigma", "expected"),
         [((12, 12), 1.2, "Mann-Whitney U"), ((500, 500), 0.15, "Welch's t-test")],
