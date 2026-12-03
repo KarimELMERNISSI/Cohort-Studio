@@ -3330,7 +3330,27 @@ Handles:
 _No module description._
 
 **Imports**:
-`html`, `numpy`, `pandas`, `plotly.express`, `plotly.figure_factory`, `plotly.graph_objects`, `scipy.cluster.hierarchy`, `statsmodels.stats.multitest`, `streamlit`, `scipy.spatial.distance.squareform`, `utils.analysis_utils`, `utils.visualization_utils`, `biostats.outliers.UNIVARIATE_METHODS`, `biostats.outliers.detect_outliers`, `core.criteria.criterion_columns`, `core.registry.as_code`, `explore.data_quality_auditor.CLEAN_AGAIN`, `explore.data_quality_auditor.CLEAN_LINK`, `explore.data_quality_auditor.COPY_KEEPS`, `explore.data_quality_auditor.DERIVED_CATEGORY`, `explore.data_quality_auditor.FORMULA`, `explore.data_quality_auditor.FORMULA_LINK`, `explore.data_quality_auditor.NO_RULE`, `explore.data_quality_auditor.TO_CLEAN`, `explore.quality_score.DEFAULT_WEIGHTS`, `explore.quality_score.DIMENSION_HELP`, `explore.quality_score.DIMENSIONS`, `explore.quality_score.OUTLIER_FREE`, `explore.quality_score.interpretation`, `explore.quality_score.ordered`, `explore.quality_score.points_text`, `explore.quality_score.score_text`, `explore.quality_score.weighted_score`, `ui.nav`, `ui.components.page_link`, `ui.components.criteria.criterion_cards`, `ui.components.levels.CLEAN_WHERE`, `ui.components.text.plain`, `ui.progress.mark_step`, `ui.progress.record_quality_check`, `ui.quality_charts.chart_config`, `ui.quality_charts.dimension_color`, `ui.quality_charts.history_figure`, `ui.quality_charts.loss_figure`, `ui.quality_charts.ring_figure`, `ui.state.get_state`
+`html`, `dataclasses.dataclass`, `dataclasses.replace`, `numpy`, `pandas`, `plotly.express`, `plotly.figure_factory`, `plotly.graph_objects`, `scipy.cluster.hierarchy`, `streamlit`, `scipy.spatial.distance.squareform`, `utils.analysis_utils`, `utils.visualization_utils`, `app_pages.validate_dates.detected_dates`, `biostats.RANDOM_STATE`, `biostats.missing.GAPS`, `biostats.missing.MIN_GROUP`, `biostats.missing.MIN_OBSERVED`, `biostats.missing.MONTE_CARLO_TABLES`, `biostats.missing.MONTE_CARLO_TEST`, `biostats.missing.VALUES`, `biostats.missing.NotTested`, `biostats.missing.scan_missingness_dependencies`, `biostats.outliers.UNIVARIATE_METHODS`, `biostats.outliers.detect_outliers`, `core.criteria.criterion_columns`, `core.registry.as_code`, `explore.data_quality_auditor.CLEAN_AGAIN`, `explore.data_quality_auditor.CLEAN_LINK`, `explore.data_quality_auditor.COPY_KEEPS`, `explore.data_quality_auditor.DERIVED_CATEGORY`, `explore.data_quality_auditor.FORMULA`, `explore.data_quality_auditor.FORMULA_LINK`, `explore.data_quality_auditor.NO_RULE`, `explore.data_quality_auditor.TO_CLEAN`, `explore.quality_score.DEFAULT_WEIGHTS`, `explore.quality_score.DIMENSION_HELP`, `explore.quality_score.DIMENSIONS`, `explore.quality_score.OUTLIER_FREE`, `explore.quality_score.interpretation`, `explore.quality_score.ordered`, `explore.quality_score.points_text`, `explore.quality_score.score_text`, `explore.quality_score.weighted_score`, `ingest.dates.DATE_FORMATS`, `ingest.dates.Detection`, `ingest.dates.read_unasked`, `ingest.dates.recorded`, `ui.nav`, `ui.components.page_link`, `ui.components.criteria.criterion_cards`, `ui.components.levels.CLEAN_WHERE`, `ui.components.text.plain`, `ui.guidance.numbers.p_text`, `ui.progress.mark_step`, `ui.progress.record_quality_check`, `ui.quality_charts.chart_config`, `ui.quality_charts.dimension_color`, `ui.quality_charts.history_figure`, `ui.quality_charts.loss_figure`, `ui.quality_charts.ring_figure`, `ui.state.get_state`
+
+### class `LeftOut` (data_quality_dashboard.py)
+
+One clause of what was not tested: its variables, one reason said once; the targets they concern; the way (""
+for a target's own reason: neither way) and why, in words of counts and names only. The note says the first
+clauses and the first names of each, the list under the table every variable.
+
+**Methods:**
+
+- **whole**(`self`) -> `bool`
+  > The note names each of its variables.
+
+- **with_whom**(`self, show`) -> `str`
+  > No description available.
+
+- **said**(`self`) -> `str`
+  > No description available.
+
+- **rows**(`self`) -> `list[dict]`
+  > The clause in the list under the table, a row a variable: plain text, a place's italics left out.
 
 ### def `_selected_dimension` (data_quality_dashboard.py)
 
@@ -3413,6 +3433,88 @@ from every other column and 0 from itself, where the 1 on the diagonal made SciP
 Beside the Domain Validity score, the rows it pools: a rule that never fails raises the score, so the rows tell
 how much of the table a failing rule touches.
 
+### def `dates_for_scan` (data_quality_dashboard.py)
+
+- **Arguments**: `df: pd.DataFrame, found: dict[ComplexType], columns`
+
+- **Returns**: `dict`
+
+The ``columns`` held as text that Clean > Dates converts without asking (``found``: its detections), each read as
+that conversion reads it, to be compared as times. A reading for the scan, on the side: the data do not change,
+and the conversion stays Clean > Dates'.
+
+### def `_way` (data_quality_dashboard.py)
+
+- **Arguments**: `format_id: str`
+
+- **Returns**: `str`
+
+A way of writing dates as the note says it: "day first", "year first", "eight digits, day first".
+
+### def `dates_said` (data_quality_dashboard.py)
+
+- **Arguments**: `df: pd.DataFrame, read: dict, found: dict[ComplexType]`
+
+- **Returns**: `str`
+
+The note's part on the columns read as dates for the scan, and the values each leaves out (counts only), counted
+on ``df``'s column: the detection's count was another frame's when ``found`` came from one (-606 values left out).
+
+### def `_names` (data_quality_dashboard.py)
+
+- **Arguments**: `names: list, show`
+
+- **Returns**: `str`
+
+No description available.
+
+### def `left_out` (data_quality_dashboard.py)
+
+- **Arguments**: `not_tested: list[NotTested], targets: list, dated`
+
+- **Returns**: `list[LeftOut]`
+
+What was not tested, one clause per reason in the order met, its variables named together when they share its
+words and its targets ("`k1` and `k2` (a single value wherever it is recorded)"), its targets named unless it holds
+every target its variables were crossed with ("`patient_id` with the 8 targets (1,200 different values among 1,206
+recorded: an identifier, free text, or numbers written as text)"), or one target was asked about. ``dated``: the
+text variables that look like dates and are not read as dates (Clean > Dates would ask first).
+
+### def `list_shown` (data_quality_dashboard.py)
+
+- **Arguments**: `clauses: list[LeftOut]`
+
+- **Returns**: `bool`
+
+Whether the list under the table is shown: the note leaves a clause, or a name, unsaid.
+
+### def `not_tested_said` (data_quality_dashboard.py)
+
+- **Arguments**: `clauses: list[LeftOut]`
+
+- **Returns**: `str`
+
+The note's part on what was not tested: its first clauses, then how many more variables the list under the table
+names ("Not tested: `patient_id` with the 8 targets (...)."). Names and counts only.
+
+### def `tests_not_run` (data_quality_dashboard.py)
+
+- **Arguments**: `clauses: list[LeftOut], one_target: bool`
+
+- **Returns**: `None`
+
+Under the table, when the note leaves a clause or a name unsaid: every test not run, one row a variable. For the
+analysis of one variable (``one_target``), "With" and "Way" said the same on every row (the target, its values),
+and are left out as its table leaves out its constant columns.
+
+### def `sparse_said` (data_quality_dashboard.py)
+
+- **Arguments**: `count: int`
+
+- **Returns**: `str`
+
+The note's part on the tables given a Monte Carlo p-value: how many, how their test reads, how it was drawn.
+
 ### def `scan_shown` (data_quality_dashboard.py)
 
 - **Arguments**: `table: pd.DataFrame, correction: str`
@@ -3423,6 +3525,104 @@ The scan's table as the page shows it, with the sentence and the note above it. 
 ``SCAN_CORRECTIONS``. The engine's "Significant" becomes "Adjusted p < 0.05", or "p < 0.05" when no correction was
 asked for, and the sentence says which: it read "significant dependencies (Adjusted p < 0.05)" whatever the
 choice, "None" included. Without a correction it also says how many tests fall under 0.05 by chance alone.
+The note gives one paragraph a subject (it was one of five subjects, 108 words on the tutorial, what was left out
+fourth): what the table holds and what was not tested (``not_tested``, from :func:`not_tested_said`); the columns
+read as dates (``dates``, from :func:`dates_said`); how many tables have a Monte Carlo p-value; and the caution,
+with ``NO_PROOF`` when no test of the values is under 0.05 (a row of gaps under 0.05 does not count).
+
+### def `scan_table` (data_quality_dashboard.py)
+
+- **Arguments**: `shown: pd.DataFrame`
+
+- **Returns**: `None`
+
+The scan's table on screen, in the order of ``SCAN_SHOWN``: a Monte Carlo row's test by its short name (the note
+gives its tables and seed, the downloaded file the engine's name), the way in the introduction's words (the table
+said "Value association" where the introduction and the list say "Values"), the counts by what they count,
+p-values as the house writes them ("< 0.001" where "0.0000" stood), "Test Used", "Effect" and "Direction" given
+room (the grid sized them on their first rows and cut them: "Cramer's V (bias-corrected) = 0.33" lost its value
+under a first row's "phi = 0.54"), no index. The p-values are formatted, not turned into text, so that a click on
+their header still sorts them by value. A Styler draws at most pandas' "styler.render.max_elements" cells (262,144
+unless set: about 21,800 tests of the scan), and beyond them raised, the download under the table lost with it: a
+larger table gives its p-values to three significant figures, still sorted by value.
+
+### def `_p_cell` (data_quality_dashboard.py)
+
+- **Arguments**: `p`
+
+- **Returns**: `str`
+
+No description available.
+
+### def `_single_variable` (data_quality_dashboard.py)
+
+- **Arguments**: `df: pd.DataFrame, target, predictors: list, preference: str, correction: str`
+
+- **Returns**: `None`
+
+The single-variable mode: the scan's value tests of one target, by the same engine and rules as the scan of the
+whole dataset, with its sentence, note and table; then the variable with the smallest p-value, when it is under
+0.05, and its values by group. It ran tests of its own, which crossed a date by day and headlined it: "Top
+Influencer: enrol_date" for hf_phenotype on the tutorial (p = 6 x 10^-7 over 727 days, where the times differ by 4
+days, p = 0.94), "most strongly associated" ranking by a p-value, which measures evidence, not strength.
+
+### def `_smallest` (data_quality_dashboard.py)
+
+- **Arguments**: `df: pd.DataFrame, read: dict, shown: pd.DataFrame, target, correction: str`
+
+- **Returns**: `None`
+
+Under the one-variable table, when its smallest p-value is under 0.05: the variable that gave it, and its values
+where the target is missing and where it is recorded, drawn or as a table of shares.
+
+### def `_measured` (data_quality_dashboard.py)
+
+- **Arguments**: `values: pd.Series`
+
+- **Returns**: `bool`
+
+A number, a date or a duration, which the engine compares as numbers: drawn as a box.
+
+### def `drawn` (data_quality_dashboard.py)
+
+- **Arguments**: `values: pd.Series`
+
+- **Returns**: `bool`
+
+Whether a variable is drawn by group (a box, or bars of at most MOST_BARS values), or given as a table of shares.
+
+### def `_shares` (data_quality_dashboard.py)
+
+- **Arguments**: `values: pd.Series, gaps: pd.Series`
+
+- **Returns**: `pd.DataFrame`
+
+Each value's rows in each group (``gaps``: where the target is missing), and its share of the group's rows where
+the variable is recorded: the rows the engine's table counts.
+
+### def `values_figure` (data_quality_dashboard.py)
+
+- **Arguments**: `values: pd.Series, gaps: pd.Series, variable, target`
+
+- **Returns**: `go.Figure`
+
+A variable's values where the target is missing (``gaps``) and where it is recorded, the groups named by the target,
+"Missing" first: a box for a number, a date or a duration (a date was drawn as one bar per day, 727 colours on the
+tutorial; a duration in days), and for a category the share of each value within each group, its rows in the
+hover (counted, the bars showed the groups' sizes: 266 rows against 940). No title: the heading and the caption
+above give it, and the template drew the legend's title over it; no legend on the box, whose colours repeat its
+axis.
+
+### def `value_shares` (data_quality_dashboard.py)
+
+- **Arguments**: `values: pd.Series, gaps: pd.Series, variable, target`
+
+- **Returns**: `pd.DataFrame`
+
+A category of too many values to draw: each value's share of the rows where the target is missing, and of those
+where it is recorded, the commonest first. Each column is a group: its header said "Where lab is missing (%)",
+which reads as the share of a value's rows where lab is missing (19.5 for a ward where lab is missing in 60% of
+its rows).
 
 ### def `render_dashboard` (data_quality_dashboard.py)
 
@@ -5322,7 +5522,7 @@ of its own since M6: above Validate's tabs, the conversion read those columns wh
 whichever tab was wanted._
 
 **Imports**:
-`__future__.annotations`, `calendar`, `collections.abc.Collection`, `datetime.date`, `typing.Any`, `pandas`, `streamlit`, `core.registry.as_code`, `ingest.dates.AS_DATES`, `ingest.dates.CHOSEN`, `ingest.dates.DATE_FORMATS`, `ingest.dates.METHOD`, `ingest.dates.PLACEHOLDERS`, `ingest.dates.DateReport`, `ingest.dates.Detection`, `ingest.dates.convert`, `ingest.dates.date_report`, `ingest.dates.detect`, `ingest.dates.placeholders_found`, `ingest.dates.read_dates`, `ingest.dates.set_to_missing`, `ui.components.no_dataset`, `ui.preferences.import_dayfirst`, `ui.state.get_state`
+`__future__.annotations`, `calendar`, `collections.abc.Collection`, `datetime.date`, `typing.Any`, `pandas`, `streamlit`, `core.registry.as_code`, `ingest.dates.AS_DATES`, `ingest.dates.CHOSEN`, `ingest.dates.DATE_FORMATS`, `ingest.dates.METHOD`, `ingest.dates.PLACEHOLDERS`, `ingest.dates.PRESELECTED`, `ingest.dates.DateReport`, `ingest.dates.Detection`, `ingest.dates.asks_first`, `ingest.dates.convert`, `ingest.dates.date_report`, `ingest.dates.detect`, `ingest.dates.placeholders_found`, `ingest.dates.read_dates`, `ingest.dates.set_to_missing`, `ui.components.no_dataset`, `ui.preferences.import_dayfirst`, `ui.state.get_state`
 
 ### def `_loaded_on` (validate_dates.py)
 
@@ -5365,6 +5565,16 @@ The dataset's detections, kept until the data or the day-first setting change.
 The text columns that look like dates, by the shape of their values: nothing is read as a date, and the result is
 kept until the data change, so that the line above Validate's tabs can count them on every click (it links to
 Clean > Dates).
+
+### def `detected_dates` (validate_dates.py)
+
+- **Arguments**: `state`
+
+- **Returns**: `dict[ComplexType]`
+
+The text columns that look like dates, and how this tab would read each (``ingest.dates.read_unasked`` reads those
+it converts without asking): its detections, kept until the data or the day-first setting change. The missing-data
+scan compares those columns as dates, as their conversion here would give them.
 
 ### def `dates_found` (validate_dates.py)
 
