@@ -146,6 +146,19 @@ def test_a_column_losing_more_than_5_percent_converts_only_when_told() -> None:
     assert at.session_state["data"]["onset"].isna().tolist() == [False, False, False, True]
 
 
+@pytest.mark.parametrize(("unread", "held"), [(5, False), (6, True)])
+def test_a_column_is_held_by_the_rule_the_scan_reads_by(unread: int, held: bool) -> None:
+    """
+    More than 5 % of the recorded values not read: the column waits for "Convert anyway". The missing-data scan reads
+    a column as dates only where this conversion would not ask (ingest.dates.asks_first): one rule for both.
+    """
+    days = pd.Series(pd.date_range("2023-01-13", periods=100, freq="D")).dt.strftime("%d/%m/%Y")
+    days[:unread] = "31/02/2023"  # the shape of a date, and no real date
+    at = _open({"onset": days.tolist()})
+    assert at.button(key="convert_dates").disabled is held
+    assert any(box.key == "dates_convert_anyway::onset" for box in at.checkbox) is held
+
+
 def test_the_screen_shows_what_the_record_never_holds() -> None:
     """Values that cannot be read, and the earliest and latest dates, are shown; the step records counts only."""
     at = _open(

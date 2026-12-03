@@ -20,7 +20,47 @@ Analyzes missing values and helps diagnose the mechanism of missingness (MCAR, M
 - **Little's MCAR Test**: A chi-square test of whether the selected numeric variables are consistent with Missing Completely At Random (MCAR).
   - *p ≥ 0.05*: No evidence against MCAR. This does not prove MCAR (the test has little power in small samples), and the test cannot distinguish MAR from MNAR.
   - *p < 0.05*: Evidence against MCAR: the mechanism is MAR or MNAR (the test cannot tell them apart).
-- **MAR Indicator**: Checks if missingness in one variable is correlated with values in another, helping identify Missing At Random (MAR) dependencies.
+- **MAR Indicator**: tests whether the missingness of a variable is associated with the values, or the missingness,
+  of other variables. An association with the values of another variable is evidence against MCAR. Gaps that fall in
+  the same rows are not: a visit missed by chance leaves all its measures missing together. Neither shows MAR: a
+  dependence on the unobserved values can never be tested. Two ways:
+  - *Single variable analysis*: one variable with missing values (the target) against the variables chosen, by
+    their values only: do they differ between the rows where the target is missing and those where it is recorded?
+    When the smallest p-value (adjusted, unless no correction is asked for) is under 0.05, its variable is drawn by
+    group: a number or a date as a box, a category as the share of each value in each group, and a category of more
+    than 8 values as a table of those shares. The smallest p-value is the clearest evidence, not necessarily the
+    strongest association, which each row's effect size measures on its own scale.
+  - *Scan of the whole dataset*: each variable with missing values against each variable chosen, by their values
+    as above, and by their gaps: are the two missing in the same rows more often, or less often, than chance would
+    give? The gaps of two variables are tested once per pair.
+
+  Both ways run the same tests:
+  - a number by Welch's t-test, or by the Mann-Whitney test when a group has fewer than 15 values and one is
+    strongly skewed (*Auto-Detect*; one test for every number and date can be asked for instead). A Welch row gives
+    Cohen's d and the side of the means, a Mann-Whitney row the rank-biserial r and the side of the ranks;
+  - a date as a time, by the same rule, a difference of means said in days. A column of dates held as text is read
+    as *Data > Clean > Dates* converts it without asking: a way of writing dates it is sure of, and at most 5% of
+    values that do not read as dates. The values it would set to missing (not dates, or placeholder dates such as
+    1900-01-01) are left out of the column's value tests, and the note above the table says so; convert the column
+    there to keep it as dates;
+  - a categorical variable (text, category or True/False) by Pearson's chi-square; a 2x2 table with an expected
+    count below 5 by Fisher's exact test; a larger table with an expected count below 1, or more than a fifth of
+    the expected counts below 5, by the chi-square with a Monte Carlo p-value (*Chi-square test, Monte Carlo*: 9,999
+    random tables with the same margins, drawn by Patefield's algorithm from the application's seed and the table's
+    counts, so that the same table gives the same p-value whatever the names or order of its levels; never below
+    0.0001);
+  - a text with more different values than half its recorded values (an identifier, free text, or numbers written
+    as text) is not tested.
+
+  Every test performed is listed, its p-value adjusted over all of them (Benjamini-Hochberg by default; Bonferroni,
+  or none, can be chosen). The note above the table names each test not run and why: fewer than 10 recorded
+  values, a single value, an identifier, fewer than 5 rows where the target is missing or where it is recorded. The
+  variables of one reason are named together, five at most; beyond three reasons, or five names, the list *Tests not
+  run*, under the table, names every one. When no test of the values has a p-value (adjusted, unless no correction
+  is asked for) under 0.05, the note says that this is no proof of MCAR: with few gaps the tests have little power,
+  and a dependence on the unobserved values cannot be tested. On screen, the table reads in the order of a row: the
+  two variables and the way (*Values* or *Missingness*), the p-values, the effect and its direction, then the test
+  and the counts of rows. The downloaded file keeps every column, with the engine's names, in the engine's order.
 
 ---
 

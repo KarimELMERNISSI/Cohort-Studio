@@ -6,6 +6,56 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### The missing-data scan compares dates as times, leaves identifiers out and draws the p-value of a sparse table
+
+- **A date is compared as a time** (*Validate > Data Quality Dashboard > Completeness*, *Missing At Random (MAR)
+  Indicator*): earlier or later, by how many days, by the test of the numeric variables. It was crossed as one
+  category per day: on the tutorial cohort, the missingness of `hf_phenotype` by `enrol_date` read p < 0.0001 (727
+  days, most of them of one or two rows) and now reads p = 0.94, the dates 4 days earlier on average. A column of dates
+  held as text is read as *Data > Clean > Dates* converts it without asking, for these tests only: the data do not
+  change, and the note above the table names the column and the count of values left out of its tests.
+- **A text with more different values than half its recorded values** (an identifier, free text, or numbers written
+  as text) is not tested: its levels held fewer than two rows on average, so the table compared rows rather than
+  levels. The note above the table names it, with every other test not run and why (few recorded values, a single
+  value, a small group, a test without a p-value), where the page left them out without a word. The variables of one
+  reason are named together, five at most; beyond three reasons, or five names, a list under the table, *Tests not
+  run*, names every one.
+- **A table larger than 2x2 with an expected count below 1, or more than a fifth of the expected counts below 5, has
+  a Monte Carlo p-value** (9,999 random tables with the same margins, drawn by Patefield's algorithm: the same table
+  gives the same p-value whatever the names or order of its levels, never below 0.0001). Its test reads "Chi-square
+  test, Monte Carlo" on screen, and in full in the downloaded file. The chi-square's approximation does not hold for
+  such a table, in either direction: on the tutorial, the missingness of `nt_probnp_pg_ml` by site read p = 0.0109
+  and now reads 0.0220; that of `egfr_ml_min_1_73m2` by sex read 0.9991 and now reads 0.6144.
+- **The analysis of one variable runs the scan's tests**, of the values only, and says so with the scan's rules and
+  choice of test; it headlines no "Top Influencer". When the smallest p-value is under 0.05, its variable is named by
+  that p-value ("Smallest adjusted p-value": the clearest evidence, not necessarily the strongest association), with
+  "An association is not a cause.". A number or a date is drawn as a box by group (a date was one bar per day), a
+  category as the share of each value in each group, where the bars counted rows from groups of different sizes, and
+  a category of more than 8 values as a table of those shares. The variables offered are the first 20, as in the
+  scan, where they were the first five: on the tutorial, `hf_phenotype` with those five headlined `enrol_date`
+  (p = 6 x 10^-7); none of them is now under 0.05, and `patient_id` is named as not tested.
+- **p-values are written as elsewhere in the application** ("< 0.001" where the table read "0.0000"); the
+  downloaded file keeps them unrounded. A table of more than about 21,800 tests, which stopped the page with an error
+  before its download, gives them to three significant figures.
+- **The table on screen reads in the order of a row**: the two variables and the way ("Values" or "Missingness", as
+  the introduction names them), the p-values, the effect and its direction, then the test and the counts of rows. On
+  a laptop's screen, the effect was cut and the direction was out of sight. The downloaded file keeps every column,
+  with the engine's names, in the engine's order.
+- **A Mann-Whitney row gives the side of the ranks**, with the rank-biserial r. It gave the side of the means and
+  Cohen's d, which can point the other way (a row read "higher mean" where r = -0.71).
+- **A test without a p-value is named as not tested.** It was counted as p = 1, so a correction counted one test
+  more than were run.
+- **A row of two variables' gaps gives the target's groups** (the rows where the target is missing, and where it is
+  recorded), as a row of values does. It gave the predictor's.
+- **The panel says what an association shows.** It read "Checks if the missingness of a specific variable is
+  influenced by the values of other variables."; it now says that an association with the values of another variable
+  is evidence against MCAR, that gaps falling in the same rows are not (a visit missed by chance leaves all its
+  measures missing together), and that neither shows MAR. When no test of the values is under 0.05, the note adds
+  that this is no proof of MCAR.
+- On the tutorial cohort with the page's defaults: 167 tests instead of 175; 8 adjusted p-values under 0.05 after
+  Benjamini-Hochberg (9 before: the date has left them), 5 after Bonferroni (6), and 25 p-values under 0.05 without
+  a correction (26).
+
 ### The missing-data scan tests the gaps of two variables once
 
 - **The missing-data scan** (*Validate > Data Quality Dashboard > Completeness*) compares the gaps of two variables

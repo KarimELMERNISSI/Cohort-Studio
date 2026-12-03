@@ -20,13 +20,18 @@ from ingest.dates import (
     DATE_FORMATS,
     METHOD,
     PLACEHOLDERS,
+    PRESELECTED,
+    UNREADABLE,
     Detection,
+    asks_first,
     convert,
     date_report,
     detect,
     partial_dates,
     placeholders_found,
     read_dates,
+    read_unasked,
+    recorded,
     recorded_formats,
 )
 from ingest.loaders import read_table
@@ -415,3 +420,108 @@ def test_dates_completed_to_the_first_are_pre_filled_from_the_spread_of_their_mo
         detect(pd.Series(["01/01/2023", "02/01/2023"] * 50), dayfirst=True).order_source
         == "import_setting"
     )
+
+
+def _days_written(first_day: str = "2023-01-01", periods: int = 400) -> pd.Series:
+    return pd.Series(pd.date_range(first_day, periods=periods, freq="D")).dt.strftime("%d/%m/%Y")
+
+
+def test_a_column_is_read_unasked_only_as_its_conversion_would_read_it() -> None:
+    """
+    The missing-data scan compares as times the text columns Clean > Dates converts without asking: the data decide
+    the way of writing, at most 5 % of the values do not read, and the placeholder dates ticked by default are set to
+    missing, as the conversion sets them with its defaults.
+    """
+    written = _days_written()
+    dates = read_unasked(written, detect(written, dayfirst=False, name="visit"))
+    assert dates is not None and dates.notna().all()
+    assert dates.equals(read_dates(written, "day_first"))
+    # every day 12 or under: the order of day and month is asked
+    low = written[pd.to_datetime(written, format="%d/%m/%Y").dt.day <= 12].reset_index(drop=True)
+    assert read_unasked(low, detect(low, dayfirst=True, name="visit")) is None
+    # 10 % of values that are not dates: fewer than 95 % have the shape, the way of writing is only proposed
+    unread = written.copy()
+    unread[: len(unread) // 10] = "not known"
+    found = detect(unread, dayfirst=True, name="visit")
+    assert not found.decided and read_unasked(unread, found) is None
+    # 6 % with the shape that read as no real date: the conversion asks ("Convert anyway")
+    bad = written.copy()
+    bad[:24] = "31/02/2023"
+    found = detect(bad, dayfirst=True, name="visit")
+    assert found.decided and read_unasked(bad, found) is None
+    # 4 %: read, those values missing
+    few = written.copy()
+    few[:16] = "31/02/2023"
+    found = detect(few, dayfirst=True, name="visit")
+    assert found.decided and int(read_unasked(few, found).isna().sum()) == 16
+    # a placeholder date ticked by default is missing; one a person may have (1 January 1970) stays
+    held = written.copy()
+    held[0], held[1] = "01/01/1900", "01/01/1970"
+    read = read_unasked(held, detect(held, dayfirst=True, name="visit"))
+    assert pd.isna(read[0]) and read[1] == T("1970-01-01")
+    assert UNREADABLE == 0.05
+    # two-digit years ask for a pivot; Excel serial numbers are never read unasked; a column of dates is no text:
+    # detect() gives it no format, and the format of a column already of dates reads no text
+    short = pd.Series(pd.date_range("2023-01-13", periods=200, freq="D")).dt.strftime("%d/%m/%y")
+    assert read_unasked(short, detect(short, dayfirst=True, name="visit")) is None
+    serials = pd.Series(np.arange(45_000, 45_400))
+    assert read_unasked(serials, detect(serials, dayfirst=True, name="visit_date")) is None
+    assert read_unasked(written, Detection(None, False, 400, 0)) is None
+    held_dates = pd.Series(pd.date_range("2023-01-13", periods=400, freq="D"))
+    assert read_unasked(held_dates, Detection(AS_DATES, True, 400, 400)) is None
+
+
+def test_a_reading_unasked_gives_the_dates_the_conversion_gives_with_its_defaults() -> None:
+    """
+    The scan's reading and the conversion with the placeholder dates it ticks by default give the same dates: a
+    placeholder set to missing, a time of day kept, a day that does not exist missing, a blank missing.
+    """
+    written = _days_written()
+    written[0], written[1], written[2], written[3] = (
+        "01/01/1900",
+        "15/03/2023 14:30",
+        "31/02/2023",
+        " ",
+    )
+    found = detect(written, dayfirst=True, name="visit")
+    read = read_unasked(written, found)
+    how = {"format": found.format, "placeholders_to_missing": list(PRESELECTED)}
+    converted = convert(pd.DataFrame({"visit": written}), {"visit": how})["visit"]
+    pd.testing.assert_series_equal(read, converted, check_names=False)
+    assert read[1] == T("2023-03-15 14:30") and read[[0, 2, 3]].isna().all()
+    assert "1900-01-01" in PRESELECTED and "1970-01-01" not in PRESELECTED
+
+
+def test_a_reading_unasked_counts_the_values_of_the_column_it_reads() -> None:
+    """
+    A detection made on another frame counted other rows (600 rows read with the 1,206 rows' count were not read, and
+    the reverse counted -606 values left out): the values are counted on the column read.
+    """
+    written = _days_written()
+    written[:16] = "31/02/2023"  # 4 % of the 400 values: read
+    found = detect(written, dayfirst=True, name="visit")
+    assert read_unasked(written, found) is not None
+    # the first 200 rows hold the 16 (8 %): the conversion of these rows alone would ask
+    assert read_unasked(written[:200], found) is None
+    # the last 200 hold none: read, every value a date
+    later = read_unasked(written[200:], found)
+    assert later is not None and later.notna().all() and len(later) == 200
+
+
+@pytest.mark.parametrize(("unread", "asked"), [(16, False), (24, True)])
+def test_a_reading_unasked_asks_where_the_conversion_asks(unread: int, asked: bool) -> None:
+    """The conversion holds a column back, asking, by the rule the scan's reading follows: one count, one threshold."""
+    written = _days_written()
+    written[:unread] = "31/02/2023"
+    found = detect(written, dayfirst=True, name="visit")
+    report = date_report(written, found.format)
+    assert asks_first(report.unreadable, report.values) is asked
+    assert (read_unasked(written, found) is None) is asked
+
+
+def test_a_value_is_recorded_unless_blank() -> None:
+    """A blank is missing, as reading a column counts it: the scan counted a blank among the values left out."""
+    values = pd.Series(["01/02/2023", "", "  ", None, np.nan, "not known"], dtype=object)
+    assert recorded(values).tolist() == [True, False, False, False, False, True]
+    # more than UNREADABLE of the values recorded: asked; none recorded: nothing to ask
+    assert not asks_first(5, 100) and asks_first(6, 100) and not asks_first(0, 0)

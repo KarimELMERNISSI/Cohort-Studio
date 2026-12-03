@@ -67,6 +67,8 @@ REFUSED: dict[str, str] = {
     "a result said to prove": r"(?i)(?<!not )(?<!no )(?<!n't )\bprov(es|ed|en)\b",
     # the missing-data scan's "Direction" read "distribution of X differs when Y is missing" on every row
     "a difference on every row": r"\bdiffers when\b",
+    # the single-variable mode headlined "Top Influencer", and the panel read "influenced by the values"
+    "an association read as an influence": r"\bInfluencer\b|\binfluenced by\b",
     "a normality flag": r"\bNot Normal\b",
     "Lilliefors named Kolmogorov-Smirnov": r"\bKolmogorov-Smirnov p-value\b",
     # not a statistical claim, but a word with one meaning in a study: consent is the participants'; what the
@@ -97,7 +99,6 @@ CEILINGS: dict[str, tuple[str, int]] = {
         2,
     ),
     "a mechanism read from a test": (r"\bmechanism is (MAR|MNAR)\b", 2),
-    "an association read as an influence": (r"\bInfluencer\b|\binfluenced by\b", 2),
     "a share to aim for": (r"\bAim for\b", 2),
     "patients for participants": (r"\bpatients?\b", 2),
     # what the trace's hash chain and a path are said to be ("integrity verified", "Path Verified"), and a change

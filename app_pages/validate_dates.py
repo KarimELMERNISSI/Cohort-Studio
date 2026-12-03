@@ -28,8 +28,10 @@ from ingest.dates import (
     DATE_FORMATS,
     METHOD,
     PLACEHOLDERS,
+    PRESELECTED,
     DateReport,
     Detection,
+    asks_first,
     convert,
     date_report,
     detect,
@@ -42,7 +44,6 @@ from ui.preferences import import_dayfirst
 from ui.state import get_state
 
 TEXT = "text"  # the choice to leave a column as text
-UNREADABLE = 0.05  # unreadable values above this share of a column's values: converting needs "Convert anyway"
 _ORDERED = ("day_first", "month_first", "dmy_compact", "ymd_compact")
 _CHOICES = {
     "day_first": ("day_first", "month_first"),
@@ -104,6 +105,15 @@ def date_candidates(state) -> list[str]:
     Clean > Dates).
     """
     return list(_detected(state)) if state.base is not None else []
+
+
+def detected_dates(state) -> dict[str, Detection]:
+    """
+    The text columns that look like dates, and how this tab would read each (``ingest.dates.read_unasked`` reads those
+    it converts without asking): its detections, kept until the data or the day-first setting change. The missing-data
+    scan compares those columns as dates, as their conversion here would give them.
+    """
+    return _detected(state) if state.base is not None else {}
 
 
 def dates_found(n: int) -> str:
@@ -278,7 +288,7 @@ def _placeholders(chosen: Collection[str], readings: dict[str, pd.Series]) -> di
             picked = st.multiselect(
                 as_code(column),
                 list(catalogue),
-                default=[day for day, p in catalogue.items() if p.preselected],
+                default=list(PRESELECTED),
                 format_func=lambda day, here=here: (
                     f"{day} ({catalogue[day].source})"
                     + (f": {here[day]:,} here" if day in here else "")
@@ -484,7 +494,7 @@ def _text_columns(
     to_missing = _placeholders(chosen, readings)
 
     held = []  # a column losing more than UNREADABLE converts only when told, apart from the others
-    for column in [c for c in chosen if reports[c].unreadable > UNREADABLE * reports[c].values]:
+    for column in [c for c in chosen if asks_first(reports[c].unreadable, reports[c].values)]:
         unread, values = reports[column].unreadable, reports[column].values
         st.warning(
             f"{unread:,} of the {values:,} recorded values of {as_code(column)} ({unread / values:.0%}) cannot be read "
@@ -608,10 +618,10 @@ def _date_columns(
 
 
 __all__ = [
-    "UNREADABLE",
     "already_dates",
     "date_candidates",
     "dates_found",
+    "detected_dates",
     "detections",
     "render_date_checks",
 ]

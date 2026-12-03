@@ -178,6 +178,14 @@ CHOSEN, PROPOSED = (
 ORDER_EVIDENCE = (
     0.05  # values only one order reads, as a share of the values, for the data to decide the order
 )
+# values that do not read as dates above this share of a column's values: its conversion asks first ("Convert anyway")
+UNREADABLE = 0.05
+
+
+def asks_first(unread: int, values: int) -> bool:
+    """Whether a conversion asks before it converts: more than UNREADABLE of the ``values`` recorded do not read."""
+    return unread > UNREADABLE * values
+
 
 _TIME = r"(?:[ T](?P<H>\d{1,2}):(?P<M>\d{2})(?::(?P<S>\d{2})(?:[.,]\d+)?)?)?"
 _ISO = rf"(?P<y>\d{{4}})[-/.](?P<m>\d{{1,2}})[-/.](?P<d>\d{{1,2}}){_TIME}"
@@ -229,6 +237,11 @@ def _text(series: pd.Series) -> pd.Series:
     """The values as trimmed text, a blank one missing."""
     text = series.astype("string").str.strip()
     return text.mask(text == "")
+
+
+def recorded(series: pd.Series) -> pd.Series:
+    """Where a column holds a value, as reading it as dates counts one: a blank one is missing."""
+    return _text(series).notna()
 
 
 def _number(parts: pd.Series) -> pd.Series:
@@ -593,6 +606,8 @@ PLACEHOLDERS = (
     Placeholder("2999-12-31", "a date for no end", True),
     Placeholder("9999-12-31", "a date for no end", True),
 )
+# the placeholder dates a conversion sets to missing unless the user unticks them
+PRESELECTED = tuple(p.date for p in PLACEHOLDERS if p.preselected)
 
 
 def set_to_missing(dates: pd.Series, days: Sequence[str]) -> int:
@@ -608,6 +623,34 @@ def placeholders_found(dates: pd.Series) -> dict[str, int]:
     days = pd.to_datetime(dates, errors="coerce").dt.normalize()
     found = {p.date: int((days == pd.Timestamp(p.date)).sum()) for p in PLACEHOLDERS}
     return {day: n for day, n in found.items() if n}
+
+
+def read_unasked(series: pd.Series, detection: Detection) -> pd.Series | None:
+    """
+    A text column read as dates as its conversion reads it when it asks nothing: with the way of writing the data
+    decided (``detection``, from :func:`detect`), at most UNREADABLE of the values not read, and the placeholder dates
+    ticked by default set to missing. None when the conversion would ask first (the order of day and month, a pivot
+    for two-digit years, Excel serial numbers, a shape fewer than 95 % of the values have, too many values not read):
+    the column is then text. A reading for an analysis, never recorded: the data change only by a conversion. The
+    values are counted on ``series``: a detection made on another frame counted other rows (600 rows read with the
+    1,206 rows' count were not read, and the reverse counted -606 values left out).
+    """
+    if detection.format is None or not detection.decided:
+        return None
+    if not DATE_FORMATS.get(detection.format).writing:
+        return None
+    dates = read_dates(series, detection.format)
+    values = int(recorded(series).sum())
+    if asks_first(values - int(dates.notna().sum()), values):
+        return None
+    return without_placeholders(dates, PRESELECTED)
+
+
+def without_placeholders(dates: pd.Series, days: Sequence[str]) -> pd.Series:
+    """The dates with those on one of ``days`` (their calendar day) set to missing, as a conversion sets them."""
+    for day in days:
+        dates = dates.mask(dates.dt.normalize() == pd.Timestamp(day))
+    return dates
 
 
 HEAPING_MIN = 5  # values on one day before they are told heaped there
@@ -678,7 +721,7 @@ def date_report(
     if dates is None:
         dates = read_dates(series, format_id, pivot=pivot)
     read = dates.dropna()
-    values = int(_text(series).notna().sum())
+    values = int(recorded(series).sum())  # as the scan's reading counts them: one rule for both
     other = DATE_FORMATS.get(format_id).other_order
     ambiguous = 0
     if other:
@@ -718,9 +761,7 @@ def convert(df: pd.DataFrame, formats: Mapping[str, Mapping[str, Any]]) -> pd.Da
     out = df.copy()
     for column, how in formats.items():
         dates = read_dates(out[column], str(how["format"]), pivot=how.get("pivot"))
-        for day in how.get("placeholders_to_missing") or ():
-            dates = dates.mask(dates.dt.normalize() == pd.Timestamp(day))
-        out[column] = dates
+        out[column] = without_placeholders(dates, how.get("placeholders_to_missing") or ())
     return out
 
 
@@ -764,11 +805,14 @@ __all__ = [
     "METHOD",
     "ORDER_EVIDENCE",
     "PLACEHOLDERS",
+    "PRESELECTED",
     "PROPOSED",
+    "UNREADABLE",
     "DateFormat",
     "DateReport",
     "Detection",
     "Placeholder",
+    "asks_first",
     "convert",
     "date_report",
     "detect",
@@ -776,6 +820,9 @@ __all__ = [
     "placeholders_found",
     "set_to_missing",
     "read_dates",
+    "read_unasked",
+    "recorded",
     "recorded_formats",
     "smart_parse_dates",
+    "without_placeholders",
 ]

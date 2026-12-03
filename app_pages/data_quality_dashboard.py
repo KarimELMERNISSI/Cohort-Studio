@@ -1,4 +1,5 @@
 import html
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
@@ -6,12 +7,23 @@ import plotly.express as px
 import plotly.figure_factory as ff
 import plotly.graph_objects as go
 import scipy.cluster.hierarchy as sch
-import statsmodels.stats.multitest as smt
 import streamlit as st
 from scipy.spatial.distance import squareform
 
 import utils.analysis_utils as au
 import utils.visualization_utils as vu
+from app_pages.validate_dates import detected_dates
+from biostats import RANDOM_STATE
+from biostats.missing import (
+    GAPS,
+    MIN_GROUP,
+    MIN_OBSERVED,
+    MONTE_CARLO_TABLES,
+    MONTE_CARLO_TEST,
+    VALUES,
+    NotTested,
+    scan_missingness_dependencies,
+)
 from biostats.outliers import UNIVARIATE_METHODS, detect_outliers
 from core.criteria import criterion_columns
 from core.registry import as_code
@@ -36,11 +48,13 @@ from explore.quality_score import (
     score_text,
     weighted_score,
 )
+from ingest.dates import DATE_FORMATS, Detection, read_unasked, recorded
 from ui import nav
 from ui.components import page_link
 from ui.components.criteria import criterion_cards
 from ui.components.levels import CLEAN_WHERE
 from ui.components.text import plain
+from ui.guidance.numbers import p_text
 from ui.progress import mark_step, record_quality_check
 from ui.quality_charts import (
     chart_config,
@@ -210,38 +224,328 @@ def _domain_notes(auditor) -> dict[str, str]:
     return {"Domain Validity": f"{rows:,} row{'s' if rows != 1 else ''} break{'s' if rows == 1 else ''} a rule"}
 
 
+# The panel's line above its two modes. It read "Checks if the missingness of a specific variable is influenced by the
+# values of other variables.", then called any association evidence against MCAR: only one with the values is. Gaps in
+# the same rows are not (data missing completely at random by construction, a visit missed by coin flip, gave the two
+# measures' gaps p = 1.4 x 10^-145 and Little's test p = 0.28), and neither shows MAR
+MAR_LINE = (
+    "Tests whether the missingness of a variable is associated with the values, or the missingness, of other "
+    "variables. An association with the values of another variable is evidence against MCAR. Gaps that fall in the "
+    "same rows are not: a visit missed by chance leaves all its measures missing together. Neither shows MAR: a "
+    "dependence on the unobserved values can never be tested."
+)
+# where the note sends a column of dates held as text: the place Clean > Dates has in the navigation, renamed with it
+DATES_WHERE = nav.where("clean", "date_checks")
+
 # The scan's choice of test. The keys are the values the session keeps (and biostats.missing reads); each is shown as
 # what it runs. "Auto-Detect" is the rule of the group comparisons (biostats.inference.recommend), which the note
 # under the selector gives with its reason: the scan once chose by a Shapiro-Wilk test in each group.
 SCAN_TESTS = {
     "Auto-Detect": "Auto-Detect (the rule of the group comparisons)",
-    "Force Parametric": "Welch's t-test for every numeric variable",
-    "Force Non-Parametric": "Mann-Whitney U for every numeric variable",
+    "Force Parametric": "Welch's t-test for every numeric variable and date",
+    "Force Non-Parametric": "Mann-Whitney U for every numeric variable and date",
 }
 SCAN_TESTS_NOTE = (
-    "Auto-Detect runs Welch's t-test on a numeric variable, and the Mann-Whitney test only when a group has fewer "
-    "than 15 values and one is strongly skewed. No normality test chooses: a test chosen by a pre-test on the same "
-    "data no longer has the error rate it states. You can ask for one test for every numeric variable instead; each "
-    "row of the result names the test it ran."
+    "Auto-Detect runs Welch's t-test on a numeric variable or a date, and the Mann-Whitney test only when a group has "
+    "fewer than 15 values and one is strongly skewed. No normality test chooses: a test chosen by a pre-test on the "
+    "same data no longer has the error rate it states. You can ask for one test for every numeric variable and date "
+    "instead; each row of the result names the test it ran."
 )
 SCAN_TESTS_HELP = (
-    "For the numeric variables. A categorical variable is tested by Pearson's chi-square test, or by Fisher's exact "
-    "test for a 2x2 table with an expected count below 5, whatever is chosen here."
+    "This choice is for the numeric variables and the dates. Whatever is chosen, a categorical variable is tested by "
+    "Pearson's chi-square test; a variable of two categories (a 2x2 table) with an expected count below 5 by Fisher's "
+    "exact test; a larger table with an expected count below 1, or more than a fifth of the expected counts below 5, "
+    "by the chi-square test with a Monte Carlo p-value."
 )
+# the rules of both modes, declared above their choices
+SCAN_RULES = (
+    "A date is compared as a time, earlier or later. A text variable with more different values than half its "
+    "recorded values, such as an identifier, is not tested: the note above the table names it."
+)
+# The single-variable mode runs the scan's value tests only (cooccurrence=False): said, as the line above both modes
+# speaks of the missingness of other variables too
+SINGLE_INTRO = (
+    "**Single variable analysis**\n\n"
+    "Each selected variable is tested against the variable chosen (the target), by its values only: do they differ "
+    "between the rows where the target is missing and those where it is recorded? Whether two variables are missing "
+    "in the same rows is tested by the scan of the whole dataset.\n\n"
+    f"{SCAN_RULES}"
+)
+# The panel's two modes: the values the session keeps, and each as the page names it. The options read "Single
+# Variable Analysis", in Title Case, and "Global Dependency Scan", a mode whose heading and button say "scan"
+MAR_MODES = {
+    "Single Variable Analysis": "Single variable analysis",
+    "Global Dependency Scan": "Scan of the whole dataset",
+}
 # the corrections offered, and the names biostats.missing knows them by
 SCAN_CORRECTIONS = {"None": "none", "Bonferroni": "bonferroni", "Benjamini-Hochberg (FDR)": "fdr_bh"}
+# A Monte Carlo row's test on screen. The engine's name, kept in the downloaded file, gives the tables and the seed: the
+# grid sized the column on its first rows and cut it to "Chi-square test, Mo", the words every chi-square row has
+MONTE_CARLO_SHOWN = "Chi-square test, Monte Carlo"
+# Said when no test of the values is under 0.05, in both modes ("a" p-value without a correction, "an adjusted" one
+# with), the single-variable mode's "No strong statistical evidence" line gone with its own tests. A row of two
+# variables' gaps under 0.05 does not lift it: gaps in the same rows are no evidence against MCAR (MAR_LINE), and data
+# missing completely at random by construction, a visit missed by chance, gave the two measures' gaps the one p-value
+# under 0.05 and the note ended without it. It read "None under 0.05", which pointed back three paragraphs, beside a
+# correction named "None"
+NO_PROOF = (
+    "No test of the values has {} p-value under 0.05, which is no proof of MCAR: with few gaps the tests have little "
+    "power, and a dependence on the unobserved values cannot be tested."
+)
+# Why a test was not run, for the note: each reason's words, from the engine's counts (never a value)
+_WHY_NOT = {
+    "few_recorded": lambda n: f"{n.recorded:,} value{'s' if n.recorded != 1 else ''} recorded, fewer than {MIN_OBSERVED}",
+    "single_value": lambda n: "a single value wherever it is recorded",
+    "identifier": lambda n: (
+        f"{n.distinct:,} different values among {n.recorded:,} recorded: an identifier, free text, or numbers written "
+        "as text"
+    ),
+    "small_group": lambda n: f"fewer than {MIN_GROUP} rows where the target is missing, or where it is recorded",
+    "no_p_value": lambda n: "the test gave no p-value",
+    "error": lambda n: "the test could not be computed",
+    "target_all_missing": lambda n: "missing in every row",
+    "target_complete": lambda n: "recorded in every row: no gap to compare",
+}
+_TARGET_REASONS = ("target_all_missing", "target_complete")
+# The note's clauses on what was not tested, before "and N more, listed under *Tests not run* below": at 10, a frame of
+# 13 variables the scan cannot test gave a part of 149 words, and the 3 left over were named nowhere
+_CLAUSES = 3
+TESTS_NOT_RUN = "Tests not run"  # the list under the table, which names every one
+# the way a test was not run, as the scan's introduction names its two ways
+_WAYS = {VALUES: "Values", GAPS: "Missingness", "": "Neither"}
 
 
-def scan_shown(table: pd.DataFrame, correction: str) -> tuple[pd.DataFrame, str, str]:
+def dates_for_scan(df: pd.DataFrame, found: dict[str, Detection], columns) -> dict:
+    """
+    The ``columns`` held as text that Clean > Dates converts without asking (``found``: its detections), each read as
+    that conversion reads it, to be compared as times. A reading for the scan, on the side: the data do not change,
+    and the conversion stays Clean > Dates'.
+    """
+    read = {}
+    for column in columns:
+        detection = found.get(str(column))
+        if detection is None or pd.api.types.is_datetime64_any_dtype(df[column]):
+            continue
+        dates = read_unasked(df[column], detection)
+        if dates is not None:
+            read[column] = dates
+    return read
+
+
+def _way(format_id: str) -> str:
+    """A way of writing dates as the note says it: "day first", "year first", "eight digits, day first"."""
+    label = DATE_FORMATS.get(format_id).label.split(" (")[0]
+    return label[:1].lower() + label[1:]
+
+
+def dates_said(df: pd.DataFrame, read: dict, found: dict[str, Detection]) -> str:
+    """
+    The note's part on the columns read as dates for the scan, and the values each leaves out (counts only), counted
+    on ``df``'s column: the detection's count was another frame's when ``found`` came from one (-606 values left out).
+    """
+    if not read:
+        return ""
+    names = ", ".join(f"{as_code(column)} ({_way(found[str(column)].format)})" for column in read)
+    several = len(read) > 1
+    said = [
+        f"Read as dates for these tests only, as *{DATES_WHERE}* would convert them: {names}. A date is compared as a "
+        f"time; convert the column{'s' if several else ''} on *{DATES_WHERE}* to keep {'them' if several else 'it'} "
+        "as dates."
+    ]
+    for column, dates in read.items():
+        left = int((recorded(df[column]) & dates.isna()).sum())
+        if left:
+            said.append(
+                f"Of {as_code(column)}, {left:,} value{'s' if left != 1 else ''} that *{DATES_WHERE}* would set to "
+                f"missing (not dates, or placeholder dates) {'are' if left != 1 else 'is'} left out of its value tests."
+            )
+    return " ".join(said)
+
+
+def _names(names: list, show=as_code) -> str:
+    shown = [show(name) for name in names]
+    return shown[0] if len(shown) == 1 else f"{', '.join(shown[:-1])} and {shown[-1]}"
+
+
+# The names a clause says before "and N more". The variables of one reason are said once (four identifiers repeated
+# the same 15 words three times, then "and 1 more"), and forty constant columns would then make one clause of forty
+# names: the list under the table names every one
+_CLAUSE_NAMES = 5
+
+
+@dataclass(frozen=True)
+class LeftOut:
+    """
+    One clause of what was not tested: its variables, one reason said once; the targets they concern; the way (""
+    for a target's own reason: neither way) and why, in words of counts and names only. The note says the first
+    clauses and the first names of each, the list under the table every variable.
+    """
+
+    variables: tuple
+    way: str  # VALUES, GAPS, or "" (a target's own reason)
+    why: str  # Markdown: a place may be named in italics
+    targets: tuple = ()
+    every: int = 0  # the number of targets, when the clause concerns every target crossed with its variables
+    alone: bool = False  # one target was asked about: the note does not name it again
+    tests: int = 1  # the tests not run that it says (a variable not tested with 8 targets: 8)
+
+    @property
+    def whole(self) -> bool:
+        """The note names each of its variables."""
+        return len(self.variables) <= _CLAUSE_NAMES
+
+    def with_whom(self, show=as_code) -> str:
+        if self.every:
+            return f"the {self.every} targets"
+        return _names(list(self.targets), show) if self.targets else ""
+
+    def said(self) -> str:
+        more = len(self.variables) - _CLAUSE_NAMES
+        names = (
+            f"{', '.join(as_code(v) for v in self.variables[:_CLAUSE_NAMES])} and {more:,} more"
+            if more > 0
+            else _names(list(self.variables))
+        )
+        if not self.way:
+            return f"{names} as {'a target' if len(self.variables) == 1 else 'targets'} ({self.why})"
+        whom = "" if self.alone else self.with_whom()
+        named = f"{names}{f' with {whom}' if whom else ''} ({self.why})"
+        return f"the gaps of {named}" if self.way == GAPS else named
+
+    def rows(self) -> list[dict]:
+        """The clause in the list under the table, a row a variable: plain text, a place's italics left out."""
+        return [
+            {
+                "Variable": f"{variable}{'' if self.way else ' as a target'}",
+                "With": self.with_whom(str),
+                "Way": _WAYS[self.way],
+                "Why": self.why.replace("*", ""),
+            }
+            for variable in self.variables
+        ]
+
+
+def left_out(not_tested: list[NotTested], targets: list, dated=()) -> list[LeftOut]:
+    """
+    What was not tested, one clause per reason in the order met, its variables named together when they share its
+    words and its targets ("`k1` and `k2` (a single value wherever it is recorded)"), its targets named unless it holds
+    every target its variables were crossed with ("`patient_id` with the 8 targets (1,200 different values among 1,206
+    recorded: an identifier, free text, or numbers written as text)"), or one target was asked about. ``dated``: the
+    text variables that look like dates and are not read as dates (Clean > Dates would ask first).
+    """
+    unasked = {n.target for n in not_tested if n.reason in _TARGET_REASONS}
+    groups: dict[tuple, list] = {}
+    for item in not_tested:
+        # a target's own reason once; a predictor's with the targets it concerns (few values, one value or an
+        # identifier concern every target alike)
+        if item.reason in _TARGET_REASONS:
+            key = (item.target, item.reason, "")
+        else:
+            key = (item.predictor, item.reason, item.dependency)
+        groups.setdefault(key, []).append(item)
+    clauses = []
+    for (name, reason, dependency), items in groups.items():
+        why = _WHY_NOT[reason](items[0])
+        if reason in _TARGET_REASONS:
+            clauses.append(LeftOut((name,), "", why, tests=len(items)))
+            continue
+        if reason == "identifier" and name in dated:
+            why = (
+                f"{items[0].distinct:,} different values among {items[0].recorded:,} recorded, written as dates that "
+                f"*{DATES_WHERE}* converts only once you choose how to read them, such as the order of day and month: "
+                "convert them there to compare them as times"
+            )
+        targets_here = tuple(dict.fromkeys(item.target for item in items))
+        crossed = [t for t in targets if t != name and t not in unasked]
+        every = len(crossed) if set(targets_here) == set(crossed) and len(crossed) > 1 else 0
+        # one target asked about: the variable chosen just above, which the note does not name again
+        clauses.append(
+            LeftOut((name,), dependency, why, targets_here, every, alone=len(targets) == 1, tests=len(items))
+        )
+    # the variables of the same words, way and targets: one clause, at the place of the first
+    merged: dict[tuple, LeftOut] = {}
+    for clause in clauses:
+        key = (clause.way, clause.why, clause.targets, clause.every, clause.alone)
+        held = merged.get(key)
+        merged[key] = (
+            clause
+            if held is None
+            else replace(held, variables=held.variables + clause.variables, tests=held.tests + clause.tests)
+        )
+    return list(merged.values())
+
+
+def list_shown(clauses: list[LeftOut]) -> bool:
+    """Whether the list under the table is shown: the note leaves a clause, or a name, unsaid."""
+    return len(clauses) > _CLAUSES or not all(clause.whole for clause in clauses)
+
+
+def not_tested_said(clauses: list[LeftOut]) -> str:
+    """
+    The note's part on what was not tested: its first clauses, then how many more variables the list under the table
+    names ("Not tested: `patient_id` with the 8 targets (...)."). Names and counts only.
+    """
+    if not clauses:
+        return ""
+    said = [clause.said() for clause in clauses[:_CLAUSES]]
+    if len(clauses) > _CLAUSES:
+        rest = sum(len(clause.variables) for clause in clauses[_CLAUSES:])
+        said.append(f"and {rest:,} more, listed under *{TESTS_NOT_RUN}* below")
+    elif list_shown(clauses):
+        said.append(f"every one is listed under *{TESTS_NOT_RUN}* below")
+    return f"Not tested: {'; '.join(said)}."
+
+
+def tests_not_run(clauses: list[LeftOut], one_target: bool = False) -> None:
+    """
+    Under the table, when the note leaves a clause or a name unsaid: every test not run, one row a variable. For the
+    analysis of one variable (``one_target``), "With" and "Way" said the same on every row (the target, its values),
+    and are left out as its table leaves out its constant columns.
+    """
+    if not list_shown(clauses):
+        return
+    rows = pd.DataFrame([row for clause in clauses for row in clause.rows()])
+    if one_target:
+        rows = rows.drop(columns=["With", "Way"])
+    # the tests, not the rows: in the scan, "patient_id with the 8 targets" is one row and 8 tests
+    count = sum(clause.tests for clause in clauses)
+    with st.expander(f"{TESTS_NOT_RUN} ({count:,} test{'' if count == 1 else 's'})"):
+        st.dataframe(rows, width="stretch", hide_index=True)
+
+
+def sparse_said(count: int) -> str:
+    """The note's part on the tables given a Monte Carlo p-value: how many, how their test reads, how it was drawn."""
+    if not count:
+        return ""
+    one = count == 1
+    return (
+        f"{count:,} table{'' if one else 's'} larger than 2x2 {'is' if one else 'are'} sparse (an expected count "
+        f"below 1, or more than a fifth of the expected counts below 5): {'its' if one else 'their'} test reads "
+        f'"{MONTE_CARLO_SHOWN}", a p-value drawn from {MONTE_CARLO_TABLES:,} random tables with the same margins (seed '
+        f"{RANDOM_STATE} with {'the' if one else 'each'} table's counts), never below "
+        f"{1 / (MONTE_CARLO_TABLES + 1):.4f}. "
+        f"{'Its' if one else 'Their'} Cramer's V is imprecise."
+    )
+
+
+def scan_shown(
+    table: pd.DataFrame, correction: str, *, dates: str = "", not_tested: str = ""
+) -> tuple[pd.DataFrame, str, str]:
     """
     The scan's table as the page shows it, with the sentence and the note above it. ``correction`` is the choice of
     ``SCAN_CORRECTIONS``. The engine's "Significant" becomes "Adjusted p < 0.05", or "p < 0.05" when no correction was
     asked for, and the sentence says which: it read "significant dependencies (Adjusted p < 0.05)" whatever the
     choice, "None" included. Without a correction it also says how many tests fall under 0.05 by chance alone.
+    The note gives one paragraph a subject (it was one of five subjects, 108 words on the tutorial, what was left out
+    fourth): what the table holds and what was not tested (``not_tested``, from :func:`not_tested_said`); the columns
+    read as dates (``dates``, from :func:`dates_said`); how many tables have a Monte Carlo p-value; and the caution,
+    with ``NO_PROOF`` when no test of the values is under 0.05 (a row of gaps under 0.05 does not count).
     """
     shown = table.copy()
     n = len(shown)
     if correction == "None":
+        # the engine's adjusted column equals the raw one without a correction: not shown, nor in the file
+        shown = shown.drop(columns=["P-Value (Adj)", "Significant"], errors="ignore")
         flag, after = "p < 0.05", "P-Value"
         under = (shown["P-Value"] < 0.05).tolist()
         by_chance = f"about {n * 0.05:.0f}" if n >= 20 else "fewer than 1"
@@ -250,10 +554,7 @@ def scan_shown(table: pd.DataFrame, correction: str) -> tuple[pd.DataFrame, str,
             f"p < 0.05, unadjusted: {by_chance} {verb} expected by chance alone if the missingness depends on "
             "nothing."
         )
-        note = (
-            "Every test performed is listed. No adjustment was asked for: read these p-values as a screen. "
-            "An association is not a cause."
-        )
+        first = "Every test performed is listed. No adjustment was asked for: read these p-values as a screen."
     else:
         flag, after = "Adjusted p < 0.05", "P-Value (Adj)"
         under = [bool(value) for value in shown.pop("Significant")]
@@ -261,11 +562,234 @@ def scan_shown(table: pd.DataFrame, correction: str) -> tuple[pd.DataFrame, str,
             f"an adjusted p-value under 0.05 ({correction.replace(' (FDR)', '')} over the {n} "
             f"test{'' if n == 1 else 's'})."
         )
-        note = "Every test performed is listed. An association is not a cause."
+        first = "Every test performed is listed."
     k = sum(under)
     shown.insert(list(shown.columns).index(after) + 1, flag, ["Yes" if value else "No" for value in under])
     sentence = f"{k} of {n} test{'' if n == 1 else 's'} {'has' if k == 1 else 'have'} {said}"
-    return shown, sentence, note
+    sparse = sparse_said(int((shown["Test Used"] == MONTE_CARLO_TEST).sum()))
+    caution = "An association is not a cause."
+    if not any(u for u, way in zip(under, shown["Dependency Type"], strict=True) if way == VALUES):
+        caution = f"{NO_PROOF.format('a' if correction == 'None' else 'an adjusted')} {caution}"
+    parts = (f"{first} {not_tested}".strip(), dates, sparse, caution)
+    return shown, sentence, "\n\n".join(part for part in parts if part)
+
+
+# The scan's columns on screen, in the order a row is read: the pair and the way, the p-values, then the effect and its
+# direction; the test and the counts after them. In the engine's order, the effect of 87 of the tutorial's 167 rows was
+# cut on a 1,440-px screen's first view, and the direction was off it. "Compared" restates the pair and the way: in the
+# downloaded file only, which keeps every column in the engine's order
+SCAN_SHOWN = (
+    "Target Variable", "Predictor Variable", "Dependency Type", "P-Value", "P-Value (Adj)", "Adjusted p < 0.05",
+    "p < 0.05", "Effect", "Direction", "Test Used", "n_missing", "n_observed",
+)
+WAY_HELP = (
+    "Values: do the predictor's values differ between the rows where the target is missing and those where it is "
+    "recorded? Missingness: are the two missing in the same rows more often, or less often, than chance would give?"
+)
+
+
+def scan_table(shown: pd.DataFrame) -> None:
+    """
+    The scan's table on screen, in the order of ``SCAN_SHOWN``: a Monte Carlo row's test by its short name (the note
+    gives its tables and seed, the downloaded file the engine's name), the way in the introduction's words (the table
+    said "Value association" where the introduction and the list say "Values"), the counts by what they count,
+    p-values as the house writes them ("< 0.001" where "0.0000" stood), "Test Used", "Effect" and "Direction" given
+    room (the grid sized them on their first rows and cut them: "Cramer's V (bias-corrected) = 0.33" lost its value
+    under a first row's "phi = 0.54"), no index. The p-values are formatted, not turned into text, so that a click on
+    their header still sorts them by value. A Styler draws at most pandas' "styler.render.max_elements" cells (262,144
+    unless set: about 21,800 tests of the scan), and beyond them raised, the download under the table lost with it: a
+    larger table gives its p-values to three significant figures, still sorted by value.
+    """
+    on_screen = shown.replace(
+        {
+            "Test Used": {MONTE_CARLO_TEST: MONTE_CARLO_SHOWN},
+            "Dependency Type": {VALUES: _WAYS[VALUES], GAPS: _WAYS[GAPS]},
+        }
+    )
+    p_columns = [column for column in ("P-Value", "P-Value (Adj)") if column in on_screen.columns]
+    styled = on_screen.size <= pd.get_option("styler.render.max_elements")
+    plain = {column: st.column_config.NumberColumn(column, format="%.3g") for column in p_columns}
+    st.dataframe(
+        on_screen.style.format(dict.fromkeys(p_columns, _p_cell)) if styled else on_screen,
+        width="stretch",
+        hide_index=True,
+        column_order=[column for column in SCAN_SHOWN if column in on_screen.columns],
+        column_config={
+            **({} if styled else plain),
+            "Dependency Type": st.column_config.TextColumn("Way", help=WAY_HELP),
+            "Test Used": st.column_config.TextColumn("Test Used", width="medium"),
+            "Effect": st.column_config.TextColumn("Effect", width=250),
+            "Direction": st.column_config.TextColumn("Direction", width="large"),
+            "n_missing": st.column_config.NumberColumn(
+                "Rows, target missing",
+                format="%d",
+                help=(
+                    "Of the rows the test compares, those where the target is missing. A test of values compares the "
+                    "rows where the predictor is recorded."
+                ),
+            ),
+            "n_observed": st.column_config.NumberColumn(
+                "Rows, target recorded",
+                format="%d",
+                help="Of the rows the test compares, those where the target is recorded.",
+            ),
+        },
+    )
+
+
+def _p_cell(p) -> str:
+    return p_text(p).removeprefix("= ")
+
+
+def _single_variable(df: pd.DataFrame, target, predictors: list, preference: str, correction: str) -> None:
+    """
+    The single-variable mode: the scan's value tests of one target, by the same engine and rules as the scan of the
+    whole dataset, with its sentence, note and table; then the variable with the smallest p-value, when it is under
+    0.05, and its values by group. It ran tests of its own, which crossed a date by day and headlined it: "Top
+    Influencer: enrol_date" for hf_phenotype on the tutorial (p = 6 x 10^-7 over 727 days, where the times differ by 4
+    days, p = 0.94), "most strongly associated" ranking by a p-value, which measures evidence, not strength.
+    """
+    found = detected_dates(get_state())
+    read = dates_for_scan(df, found, predictors)
+    progress = st.progress(0.0)
+    result = scan_missingness_dependencies(
+        df,
+        [target],
+        list(predictors),
+        test_preference=preference,
+        correction=SCAN_CORRECTIONS[correction],
+        progress_callback=progress.progress,
+        dates=read,
+        cooccurrence=False,
+    )
+    progress.empty()
+    dates_text = dates_said(df, read, found)
+    dated = [c for c in predictors if str(c) in found and c not in read]
+    clauses = left_out(result.not_tested, [target], dated)
+    not_tested = not_tested_said(clauses)
+    if result.table.empty:
+        st.info("None of the selected variables could be tested.")
+        caption = "\n\n".join(part for part in (not_tested, dates_text) if part)
+        if caption:
+            st.caption(caption)
+        tests_not_run(clauses, one_target=True)
+        return
+    shown, sentence, note = scan_shown(result.table, correction, dates=dates_text, not_tested=not_tested)
+    st.info(sentence)
+    st.caption(note)
+    # one target, value tests only: the columns that say the same on every row are left out
+    scan_table(shown.drop(columns=["Target Variable", "Dependency Type", "Compared"]))
+    # the list after the table's reading: between them, once opened, its rows pushed the reading down
+    _smallest(df, read, shown, target, correction)
+    tests_not_run(clauses, one_target=True)
+
+
+def _smallest(df: pd.DataFrame, read: dict, shown: pd.DataFrame, target, correction: str) -> None:
+    """
+    Under the one-variable table, when its smallest p-value is under 0.05: the variable that gave it, and its values
+    where the target is missing and where it is recorded, drawn or as a table of shares.
+    """
+    flag = "p < 0.05" if correction == "None" else "Adjusted p < 0.05"
+    top = shown.iloc[0]
+    if top[flag] != "Yes":
+        return
+    variable = top["Predictor Variable"]
+    which = "smallest p-value" if correction == "None" else "smallest adjusted p-value"
+    # under the panel's own heading (level 4): a level 3 read as a new section
+    st.markdown(f"##### {which[:1].upper()}{which[1:]}: {as_code(variable)}")
+    st.caption(
+        f"The values of {as_code(variable)} differ most clearly between the rows where {as_code(target)} is missing "
+        f"and those where it is recorded (the {which}): the clearest evidence, not necessarily the strongest "
+        "association, which each row's effect size measures on its own scale. An association is not a cause."
+    )
+    values, gaps = read.get(variable, df[variable]), df[target].isnull()
+    if drawn(values):
+        st.plotly_chart(values_figure(values, gaps, variable, target), width="stretch")
+        return
+    st.caption(
+        f"{as_code(variable)} has {values.nunique():,} values, too many to draw: each value's share of the rows where "
+        f"{as_code(target)} is missing, and of those where it is recorded (each column adds up to 100)."
+    )
+    st.dataframe(value_shares(values, gaps, variable, target), width="stretch", hide_index=True)
+
+
+# the two groups the figure compares, the rows where the target is missing first
+GROUPS = ("Missing", "Recorded")
+# the template's colours: a category of more values is given as a table of shares (40 values drew 40 bars a group in 8
+# colours repeated, under a legend of 40 entries)
+MOST_BARS = 8
+SHARE_LABEL = "Share of the group's rows (%)"
+# The figure's own columns, each named on screen by the variable it holds (Plotly's labels): a variable named "Rows"
+# or "Share", or a target and a variable of the same name once written as text, would have met them
+_GROUP, _VALUE = "group", "value"
+
+
+def _measured(values: pd.Series) -> bool:
+    """A number, a date or a duration, which the engine compares as numbers: drawn as a box."""
+    return (
+        pd.api.types.is_datetime64_any_dtype(values)
+        or pd.api.types.is_timedelta64_dtype(values)
+        or (pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values))
+    )
+
+
+def drawn(values: pd.Series) -> bool:
+    """Whether a variable is drawn by group (a box, or bars of at most MOST_BARS values), or given as a table of shares."""
+    return _measured(values) or values.nunique() <= MOST_BARS
+
+
+def _shares(values: pd.Series, gaps: pd.Series) -> pd.DataFrame:
+    """
+    Each value's rows in each group (``gaps``: where the target is missing), and its share of the group's rows where
+    the variable is recorded: the rows the engine's table counts.
+    """
+    chart = pd.DataFrame({_GROUP: gaps.map({True: GROUPS[0], False: GROUPS[1]}), _VALUE: values}).dropna()
+    counts = chart.groupby([_GROUP, _VALUE], observed=True).size().reset_index(name="Rows")
+    counts["Share"] = 100 * counts["Rows"] / counts.groupby(_GROUP)["Rows"].transform("sum")
+    return counts
+
+
+def values_figure(values: pd.Series, gaps: pd.Series, variable, target) -> go.Figure:
+    """
+    A variable's values where the target is missing (``gaps``) and where it is recorded, the groups named by the target,
+    "Missing" first: a box for a number, a date or a duration (a date was drawn as one bar per day, 727 colours on the
+    tutorial; a duration in days), and for a category the share of each value within each group, its rows in the
+    hover (counted, the bars showed the groups' sizes: 266 rows against 940). No title: the heading and the caption
+    above give it, and the template drew the legend's title over it; no legend on the box, whose colours repeat its
+    axis.
+    """
+    name = str(variable)
+    order = {_GROUP: list(GROUPS)}
+    if _measured(values):
+        if pd.api.types.is_timedelta64_dtype(values):
+            values, name = values / pd.Timedelta(days=1), f"{name} (days)"
+        chart = pd.DataFrame({_GROUP: gaps.map({True: GROUPS[0], False: GROUPS[1]}), _VALUE: values})
+        return px.box(
+            chart, x=_GROUP, y=_VALUE, color=_GROUP, category_orders=order, labels={_GROUP: str(target), _VALUE: name}
+        ).update_layout(showlegend=False)
+    return px.bar(
+        _shares(values, gaps),
+        x=_GROUP,
+        y="Share",
+        color=_VALUE,
+        barmode="group",
+        hover_data=["Rows"],
+        category_orders=order,
+        labels={_GROUP: str(target), _VALUE: name, "Share": SHARE_LABEL},
+    )
+
+
+def value_shares(values: pd.Series, gaps: pd.Series, variable, target) -> pd.DataFrame:
+    """A category of too many values to draw: each value's share of the rows where the target is missing, and of those
+    where it is recorded, the commonest first. Each column is a group: its header said "Where lab is missing (%)",
+    which reads as the share of a value's rows where lab is missing (19.5 for a ward where lab is missing in 60% of
+    its rows)."""
+    counts = _shares(values, gaps)
+    wide = counts.pivot(index=_VALUE, columns=_GROUP, values="Share").reindex(columns=list(GROUPS)).fillna(0.0)
+    wide = wide.loc[counts.groupby(_VALUE, observed=True)["Rows"].sum().sort_values(ascending=False).index]
+    wide.columns = [f"Share of the rows where {target} is missing (%)", f"Share of the rows where {target} is recorded (%)"]
+    wide.index.name = str(variable)
+    return wide.round(1).reset_index()
 
 
 def render_dashboard(df, config):
@@ -691,158 +1215,68 @@ def render_dashboard(df, config):
                                         dependency scan as well. Estimates use the EM mean and covariance (Little 1988).
 """)
                 st.markdown("#### Missing At Random (MAR) Indicator")
-                st.markdown("Checks if the missingness of a specific variable is influenced by the values of other variables.")
-                
-                # the second mode under one name: the option read "Global Dependency Scan", its heading "Scan of the
-                # whole dataset" and its button "Run Global Scan" (the option's value is the one the session keeps)
+                st.markdown(MAR_LINE)
+
+                # the options are the values the session keeps, each shown as the page names its mode (MAR_MODES)
                 mar_mode = st.radio(
-                    "Analysis Mode", ["Single Variable Analysis", "Global Dependency Scan"], key="dq_mar_mode",
-                    persist_state="page", horizontal=True,
-                    format_func=lambda name: "Scan of the whole dataset" if name == "Global Dependency Scan" else name,
+                    "Analysis Mode", list(MAR_MODES), key="dq_mar_mode",
+                    persist_state="page", horizontal=True, format_func=MAR_MODES.get,
                 )
 
                 if mar_mode == "Single Variable Analysis":
-                    target_col = st.selectbox("Select Variable to Analyze (Target)", options=missing_counts.index, persist_state="page", key="mar_target")
-                    
+                    # the scan's engine, so the scan's words: what is tested, its rules, its choice of test
+                    st.markdown(SINGLE_INTRO)
+                    target_col = st.selectbox("Variable to analyse (the target)", options=missing_counts.index, persist_state="page", key="mar_target")
+
                     if target_col:
-                        # Create temporary dataframe for analysis
-                        temp_df = df.copy()
-                        temp_df['Missingness_Status'] = temp_df[target_col].isnull().map({True: 'Missing', False: 'Observed'})
-                        
                         # Configuration
                         with st.expander("Analysis Configuration", expanded=True):
-                            # Predictors
-                            all_cols = [c for c in df.columns if c != target_col and c != 'Missingness_Status']
-                            predictors = st.multiselect("Select Predictor Variables", key="dq_mar_predictors", persist_state="page", options=all_cols, default=all_cols[:5] if len(all_cols) > 5 else all_cols)
-                            
-                            # Test Preference
+                            # Predictors: the first 20, as the scan offers (the first 5 held on the tutorial an
+                            # identifier, a date and three variables of one value or a few: every target read "0 of 4")
+                            all_cols = [c for c in df.columns if c != target_col]
+                            predictors = st.multiselect("Select Predictor Variables", key="dq_mar_predictors", persist_state="page", options=all_cols, default=all_cols[:20])
+
+                            # Test Preference, as the scan's: the values the session keeps, each shown as what it runs
                             c1, c2 = st.columns(2)
                             with c1:
-                                test_pref = st.selectbox("Test Preference", ["Auto-Detect", "Force Parametric", "Force Non-Parametric"], key="dq_mar_test_preference", persist_state="page")
+                                test_pref = st.selectbox("Test Preference", list(SCAN_TESTS), format_func=SCAN_TESTS.get, key="dq_mar_test_preference", persist_state="page", help=SCAN_TESTS_HELP)
                             with c2:
-                                correction = st.selectbox("Multiple Testing Correction", ["None", "Bonferroni", "Benjamini-Hochberg (FDR)"], key="dq_mar_correction", persist_state="page", index=2)
-    
-                        if st.button("Run Dependency Check"):
-                            results = []
-                            progress = st.progress(0)
-                            
-                            # Identify col types for analyzer
-                            numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
-                            categorical_cols = df.select_dtypes(include=['object', 'string', 'category']).columns.tolist()
-                            binary_cols = [c for c in df.columns if df[c].nunique() == 2]
-                            
-                            for i, pred in enumerate(predictors):
-                                # A forced preference is for the numeric predictors. A table keeps the rule's test
-                                # (Pearson's chi-square, or Fisher's exact test for a sparse 2x2 table), as in the
-                                # scan: it was sent to the chi-square whatever its expected counts
-                                manual_test = "Auto-Detect"
-                                if pred in numeric_cols and test_pref == "Force Parametric":
-                                    manual_test = "Welch's t-test"
-                                elif pred in numeric_cols and test_pref == "Force Non-Parametric":
-                                    manual_test = "Mann-Whitney U"
-                                    
-                                # Call analyze_variable
-                                try:
-                                    res = au.analyze_variable(
-                                        temp_df, 
-                                        'Missingness_Status', 
-                                        pred, 
-                                        numeric_cols, 
-                                        categorical_cols, 
-                                        binary_cols, 
-                                        manual_test=manual_test
-                                    )
-                                    results.append(res)
-                                except Exception as e:
-                                    st.error(f"Error analyzing {plain(pred)}: {plain(e, limit=500)}")
-                                    
-                                progress.progress((i + 1) / len(predictors))
-                                
-                            progress.empty()
-                            
-                            # Display Results
-                            if results:
-                                res_df = pd.DataFrame(results)
-                                
-                                # Correction
-                                if correction != "None":
-                                    p_values = res_df["P-Value"].fillna(1.0).values
-                                    if correction == "Bonferroni":
-                                        reject, pvals_corrected, _, _ = smt.multipletests(p_values, method='bonferroni')
-                                    else:  # Benjamini-Hochberg (FDR), the last correction offered
-                                        reject, pvals_corrected, _, _ = smt.multipletests(p_values, method='fdr_bh')
-                                    
-                                    res_df["P-Value (Adj)"] = pvals_corrected
-                                    res_df["Significant"] = ["Yes" if p < 0.05 else "No" for p in pvals_corrected]
-                                else:
-                                    res_df["Significant"] = ["Yes" if p < 0.05 else "No" for p in res_df["P-Value"]]
-                                
-                                # Sort by significance
-                                sort_col = "P-Value (Adj)" if correction != "None" else "P-Value"
-                                res_df = res_df.sort_values(sort_col)
-                                
-                                st.dataframe(
-                                    res_df.style.format({"P-Value": "{:.4f}", "P-Value (Adj)": "{:.4f}", "Statistic": "{:.2f}", "Effect Size": "{:.3f}"}),
-                                    width='stretch'
-                                )
-                                
-                                # Visualization of Top Result
-                                if not res_df.empty:
-                                    top_res = res_df.iloc[0]
-                                    is_sig = top_res['P-Value (Adj)'] < 0.05 if correction != "None" else top_res['P-Value'] < 0.05
-                                    
-                                    if is_sig:
-                                        st.markdown(f"### Top Influencer: {top_res['Variable']}")
-                                        st.caption(f"Missingness in **{target_col}** is most strongly associated with **{top_res['Variable']}**.")
-                                        
-                                        if top_res['Variable'] in numeric_cols:
-                                            fig = px.box(
-                                                temp_df, 
-                                                x='Missingness_Status', 
-                                                y=top_res['Variable'], 
-                                                color='Missingness_Status', 
-                                                title=f"{top_res['Variable']} Distribution by Missingness of {target_col}"
-                                            )
-                                            st.plotly_chart(fig, width='stretch')
-                                        else:
-                                            # Bar chart
-                                            counts = temp_df.groupby(['Missingness_Status', top_res['Variable']]).size().reset_index(name='count')
-                                            fig = px.bar(
-                                                counts, 
-                                                x='Missingness_Status', 
-                                                y='count', 
-                                                color=top_res['Variable'], 
-                                                barmode='group', 
-                                                title=f"{top_res['Variable']} Distribution by Missingness of {target_col}"
-                                            )
-                                            st.plotly_chart(fig, width='stretch')
-                                    else:
-                                        st.success(f"No strong statistical evidence that missingness in **{target_col}** depends on the selected predictors.")
+                                correction = st.selectbox("Multiple Testing Correction", list(SCAN_CORRECTIONS), key="dq_mar_correction", persist_state="page", index=2)
+                            st.caption(SCAN_TESTS_NOTE)
+
+                        if st.button("Run the analysis"):
+                            if not predictors:
+                                st.error("Please select at least one predictor.")
+                            else:
+                                _single_variable(df, target_col, predictors, test_pref, correction)
 
                 else: # Global Dependency Scan
-                    st.markdown("""
+                    st.markdown(f"""
                     **Scan of the whole dataset**
 
                     Each variable with missing values is tested against each selected variable, in two ways:
-                    1.  **Values**: do the values of the second variable differ between the rows where the first is missing and those where it is observed?
+                    1.  **Values**: do the values of the second variable differ between the rows where the first is missing and those where it is recorded?
                     2.  **Missingness**: are the two variables missing in the same rows more often, or less often, than chance would give?
+
+                    {SCAN_RULES}
                     """)
-                    
+
                     with st.expander("Scan Configuration", expanded=True):
-                        # Targets: Variables with missing data
+                        # Targets: Variables with missing data. The helps spoke of explaining the missingness, where
+                        # the panel tests an association
                         scan_targets = st.multiselect(
                             "Select Target Variables (Missing Data)",
                             key="dq_scan_targets", persist_state="page", options=missing_counts.index,
                             default=missing_counts.index.tolist(),
-                            help="Variables whose missingness you want to explain."
+                            help="Variables with missing values, each tested against the variables below."
                         )
-                        
+
                         # Predictors: All variables
                         scan_predictors = st.multiselect(
                             "Select Predictor Variables",
                             key="dq_scan_predictors", persist_state="page", options=df.columns,
                             default=df.columns.tolist()[:min(20, len(df.columns))], # Default to top 20 to avoid overwhelming
-                            help="Variables that might explain the missingness."
+                            help="Variables whose values, and whose gaps, are compared with the gaps of each target."
                         )
                         
                         # Test Preference
@@ -859,44 +1293,54 @@ def render_dashboard(df, config):
                         if not scan_targets or not scan_predictors:
                             st.error("Please select at least one target and one predictor.")
                         else:
+                            # the text columns Clean > Dates converts without asking, read as it reads them: a date
+                            # is compared as a time (crossed by day, 727 levels of one or two rows, a date read as
+                            # associated with the gaps at p = 6 x 10^-7 where the times differ by 4 days, p = 0.94)
+                            found = detected_dates(get_state())
+                            read = dates_for_scan(df, found, scan_predictors)
                             progress_bar = st.progress(0)
                             status_text = st.empty()
-                            
+
                             def update_progress(p):
                                 progress_bar.progress(p)
                                 status_text.text(f"Scanning... {int(p*100)}%")
-                                
+
                             with st.spinner("Scanning the whole dataset... (This may take a moment)"):
                                 # the engine adjusts over every test it performed (biostats.missing): the page once
                                 # computed the correction again on its table
-                                scan_results = au.scan_missingness_dependencies(
+                                result = scan_missingness_dependencies(
                                     df,
-                                    target_cols=scan_targets,
-                                    predictor_cols=scan_predictors,
+                                    list(scan_targets),
+                                    list(scan_predictors),
                                     test_preference=scan_test_pref,
                                     progress_callback=update_progress,
                                     correction=SCAN_CORRECTIONS[scan_correction],
+                                    dates=read,
                                 )
 
                             status_text.empty()
                             progress_bar.empty()
+                            dates_text = dates_said(df, read, found)
+                            dated = [c for c in scan_predictors if str(c) in found and c not in read]
+                            clauses = left_out(result.not_tested, list(scan_targets), dated)
+                            not_tested = not_tested_said(clauses)
 
-                            if scan_results.empty:
-                                st.info("No testable target/predictor pairs (groups too small or too few observed values).")
+                            if result.table.empty:
+                                st.info("None of the selected pairs could be tested.")
+                                caption = "\n\n".join(part for part in (not_tested, dates_text) if part)
+                                if caption:
+                                    st.caption(caption)
+                                tests_not_run(clauses)
                             else:
-                                scan_results, sentence, note = scan_shown(scan_results, scan_correction)
+                                scan_results, sentence, note = scan_shown(
+                                    result.table, scan_correction, dates=dates_text, not_tested=not_tested
+                                )
                                 st.info(sentence)
                                 st.caption(note)
+                                scan_table(scan_results)
+                                tests_not_run(clauses)
 
-                                # Display Table. "Direction" is given room: the grid sized it on its first rows, which
-                                # are short or empty, and cut a numeric row's sentence
-                                st.dataframe(
-                                    scan_results.style.format({"P-Value": "{:.4f}", "P-Value (Adj)": "{:.4f}"}),
-                                    width='stretch',
-                                    column_config={"Direction": st.column_config.TextColumn("Direction", width="large")},
-                                )
-                                
-                                # Download
+                                # Download: the table with the engine's names of the tests and unrounded p-values
                                 csv = scan_results.to_csv(index=False).encode('utf-8')
                                 st.download_button(
                                     "Download Results CSV",
