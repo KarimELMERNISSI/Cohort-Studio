@@ -1,6 +1,6 @@
 # Variable map — Taxonomy (Knowledge Graph)
 
-The **Variable map** page (Knowledge > Variable map) generates, visualises, and refines a **Taxonomy** (knowledge graph) from your dataset's variables. The Taxonomy captures how variables relate to clinical domains, computed formulas, and broader scientific concepts. It is built with retrieval-augmented generation (RAG) by the AI engine chosen in Settings > AI engine (local Ollama by default; cloud providers need an API key and your consent).
+The **Variable map** page (Knowledge > Variable map) generates, visualises, and refines a **Taxonomy** (knowledge graph) from your dataset's variables. The Taxonomy captures how variables relate to clinical domains, computed formulas, and broader scientific concepts. It is built with retrieval-augmented generation (RAG) by the AI engine chosen in Settings > AI engine (local Ollama by default; cloud providers need an API key and your confirmation that data may be sent to them).
 
 Once a taxonomy is open, the page has six tabs: **Knowledge Graph**, **Overview** (counts, the variable table and the enrichment proposals), **Variable Details**, **Formulas Details**, **Population Clustering** and **Refinement**. The sidebar holds the saved versions, the *Graph Actions*, the variable and formula searches, the category filter and the JSON export.
 

@@ -6,19 +6,25 @@ import pytest
 
 from core.progress import revision_labels
 from explore.data_quality_auditor import DETAIL_COLUMNS, DataQualityAuditor
-from explore.quality_score import DEFAULT_WEIGHTS, band, interpretation, weighted_score
+from explore.quality_score import (
+    DEFAULT_WEIGHTS,
+    OUTLIER_FREE,
+    band,
+    interpretation,
+    weighted_score,
+)
 from ui.quality_charts import LOST_COLOR, history_figure, loss_figure, ring_figure
 
-METRICS = {"Completeness": 98.0, "Uniqueness": 100.0, "Statistical Validity": 90.0, "Consistency": 100.0}
+METRICS = {"Completeness": 98.0, "Uniqueness": 100.0, OUTLIER_FREE: 90.0, "Consistency": 100.0}
 
 
 def test_global_score_is_100_minus_the_points_lost() -> None:
-    q = weighted_score(METRICS, {"Completeness": 1, "Uniqueness": 1, "Statistical Validity": 2, "Consistency": 1})
+    q = weighted_score(METRICS, {"Completeness": 1, "Uniqueness": 1, OUTLIER_FREE: 2, "Consistency": 1})
     shares = {d.name: d.share for d in q.dimensions}
-    assert shares["Statistical Validity"] == pytest.approx(0.4) and shares["Completeness"] == pytest.approx(0.2)
+    assert shares[OUTLIER_FREE] == pytest.approx(0.4) and shares["Completeness"] == pytest.approx(0.2)
     assert q.total == pytest.approx((98 + 100 + 2 * 90 + 100) / 5)
     assert q.total == pytest.approx(100 - q.lost)
-    assert [d.name for d in q.by_loss()][:2] == ["Statistical Validity", "Completeness"]
+    assert [d.name for d in q.by_loss()][:2] == [OUTLIER_FREE, "Completeness"]
     assert q.by_loss()[0].lost == pytest.approx(4.0)
 
 
@@ -27,12 +33,34 @@ def test_missing_dimensions_and_zero_weights() -> None:
     assert "Domain Validity" not in {d.name for d in q.dimensions}  # no rules: left out, not counted as 0
     zero = weighted_score(METRICS, dict.fromkeys(METRICS, 0.0))
     assert zero.total == 0.0 and all(d.share == 0 for d in zero.dimensions)
-    assert [d.name for d in q.dimensions] == ["Completeness", "Statistical Validity", "Consistency", "Uniqueness"]
+    assert [d.name for d in q.dimensions] == ["Completeness", OUTLIER_FREE, "Consistency", "Uniqueness"]
 
 
 def test_bands_and_interpretation() -> None:
     assert [band(s) for s in (95, 85, 60, 10)] == ["excellent", "good", "fair", "poor"]
-    assert interpretation(99.6).startswith("Excellent")
+    # the sentence says where the score lies and what the index found: the band's word read as a verdict
+    assert interpretation(99.6).startswith(
+        "A score of 90 or more: the index found few of the issues it counts."
+    )
+    assert interpretation(85.0).startswith("A score of 80 to under 90:")
+    assert interpretation(60.0).startswith("A score of 50 to under 80:")
+    assert interpretation(10.0).startswith("A score under 50:")
+    # one dimension at 0 is enough for a score between 50 and 80: "several dimensions lose points" was not always so
+    assert interpretation(71.4) == (
+        "A score of 50 to under 80: the index loses more than a fifth of its points; start with the dimension that "
+        "loses most."
+    )
+
+
+def test_the_sentence_reads_the_score_as_it_is_printed() -> None:
+    """89.96 is printed "90.0": the sentence beside it read "80 to under 90", from the band of the unrounded score."""
+    from explore.quality_score import score_text, shown_band
+
+    assert score_text(89.96) == "90.0" and band(89.96) == "good" and shown_band(89.96) == "excellent"
+    assert interpretation(89.96).startswith("A score of 90 or more:")
+    assert interpretation(79.97).startswith("A score of 80 to under 90:")
+    assert interpretation(49.96).startswith("A score of 50 to under 80:")
+    assert shown_band(89.94) == "good" and interpretation(89.94).startswith("A score of 80 to under 90:")
 
 
 def test_auditor_records_where_points_are_lost() -> None:
@@ -53,7 +81,7 @@ def test_auditor_records_where_points_are_lost() -> None:
     completeness = details["Completeness"]
     assert completeness.iloc[0].tolist()[:3] == ["sbp", "empty cells", 2]
     assert details["Uniqueness"].iloc[0]["Count"] == 1
-    validity = details["Statistical Validity"]
+    validity = details[OUTLIER_FREE]
     assert "age" in set(validity["Where"]) and validity.set_index("Where").loc["age", "Count"] >= 1
     assert details["Consistency"].iloc[0][["Where", "Issue"]].tolist() == ["code", "numbers stored as text"]
     assert details["Uniformity"].iloc[0]["Where"] == "sex"
@@ -80,12 +108,14 @@ def test_ring_is_built_from_the_dimensions() -> None:
     texts = [a.text for a in fig.layout.annotations]
     assert texts[0] == f"<b>{q.total:.1f}</b>" and any("▲ 1.0 since the last check" in t for t in texts)
     assert len(ring_figure(q).layout.annotations) == 2  # no previous check, no delta
+    # the score and "/ 100" take the theme's text colour: a fixed one read on one background only
+    assert [a.font.color for a in ring_figure(q).layout.annotations] == [None, None]
 
 
 def test_loss_bars_and_history() -> None:
     q = weighted_score(METRICS, DEFAULT_WEIGHTS)
     bars = loss_figure(q)
-    assert bars is not None and list(bars.data[0].y) == ["Statistical Validity", "Completeness"]
+    assert bars is not None and list(bars.data[0].y) == [OUTLIER_FREE, "Completeness"]
     assert loss_figure(weighted_score(dict.fromkeys(METRICS, 100.0))) is None
 
     checks = [
@@ -129,6 +159,36 @@ def test_a_failing_score_never_prints_100() -> None:
     assert ring_figure(q).layout.annotations[0].text == "<b>99.99</b>"
 
 
-def test_no_ready_for_analysis_beside_a_high_priority_advice() -> None:
-    assert interpretation(97.0) == "Excellent: ready for analysis."
-    assert "ready for analysis" not in interpretation(97.0, high_advice=True)
+def test_the_score_s_sentence_is_never_a_verdict_on_the_analysis() -> None:
+    """It read "Excellent: ready for analysis." and "Fair: fix the main issues before reliable analysis.": the index
+    counts empty cells, flagged outliers, declared rules, text formats and duplicate rows, and knows nothing of what
+    an analysis needs."""
+    for score in np.arange(0.0, 100.5, 0.5):
+        for high in (False, True):
+            said = interpretation(float(score), high_advice=high).lower()
+            for word in ("ready", "excellent", "reliable", "clean"):
+                assert word not in said, (score, high, said)
+    assert interpretation(97.0).endswith("It does not judge whether the data suit an analysis.")
+    assert interpretation(97.0, high_advice=True) == (
+        "A score of 90 or more: review the high-priority advice below before analysis."
+    )
+
+
+def test_an_outcome_two_fifths_missing_is_not_called_ready() -> None:
+    """Twenty columns, the outcome 40% missing: Completeness 98, a global score of 99.5, "Excellent: ready for
+    analysis.", and for only advice "Great job! Your dataset looks clean and ready for analysis."."""
+    rng = np.random.default_rng(1)
+    df = pd.DataFrame({f"x{i}": rng.normal(0, 1, 500) for i in range(19)})
+    df["outcome"] = rng.normal(0, 1, 500)
+    df.loc[rng.random(500) < 0.40, "outcome"] = np.nan
+    auditor = DataQualityAuditor(df)
+    quality = weighted_score(auditor.run_audit())
+    assert quality.total > 99 and df["outcome"].isna().mean() > 0.35
+    (advice,) = auditor.advice
+    assert advice["severity"] == "success" and advice["message"].startswith("No advice from these checks.")
+    assert "they do not judge whether the data suit your analysis" in advice["message"]
+    texts = (advice["message"] + " " + interpretation(quality.total)).lower()
+    for word in ("ready", "clean", "great job", "excellent"):
+        assert word not in texts, word
+    # the ring gives the score and no word for its band
+    assert [a.text for a in ring_figure(quality).layout.annotations] == [f"<b>{quality.total:.1f}</b>", "/ 100"]

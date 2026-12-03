@@ -14,6 +14,7 @@ from core.population import family_checks, family_masks, family_operator
 from core.registry import as_code
 from enrich.derived import CANNOT, DISAGREES, MIN_ROWS, MOSTLY, TOO_FEW, check_derived
 from enrich.recode import MAX_VALUES, CleanCopy, level_counts
+from explore.quality_score import OUTLIER_FREE
 
 logger = logging.getLogger(__name__)
 
@@ -160,7 +161,7 @@ class DataQualityAuditor:
         method = method or "iqr"
         logger.debug("compute_validity method=%s, params=%s", method, params)
         numeric_cols = list(self.df.select_dtypes(include=[np.number]).columns)
-        self.details["Statistical Validity"] = _details([])
+        self.details[OUTLIER_FREE] = _details([])
         if not numeric_cols:
             return 100.0  # No numeric columns to be invalid
 
@@ -192,7 +193,7 @@ class DataQualityAuditor:
                     )
                 )
 
-        self.details["Statistical Validity"] = _details(detail_rows)
+        self.details[OUTLIER_FREE] = _details(detail_rows)
         if total_numeric_values == 0:
             logger.debug("compute_validity total_numeric_values=0, returning 100")
             return 100.0
@@ -522,116 +523,6 @@ class DataQualityAuditor:
             )
         return text
 
-    # --- Advanced Completeness Analysis ---
-
-    def compute_nullity_correlation(self):
-        """
-        Calculates the correlation between the missingness of variables.
-        Returns a DataFrame where 1 means variables tend to be missing together.
-        """
-        return self.df.isnull().corr()
-
-    def check_mar_dependency(self, target_col):
-        """
-        Checks if missingness in `target_col` is dependent on other observed variables (MAR).
-        Returns a list of dependencies found.
-        """
-        from scipy import stats
-        
-        dependencies = []
-        if target_col not in self.df.columns:
-            return dependencies
-            
-        missing_mask = self.df[target_col].isnull()
-        if int(missing_mask.sum()) in (0, len(self.df)):
-            return dependencies # Cannot test if all or none are missing
-            
-        # Split data
-        group_missing = self.df[missing_mask]
-        group_observed = self.df[~missing_mask]
-        
-        # Test against other numerical columns
-        numeric_cols = self.df.select_dtypes(include=[np.number]).columns
-        
-        for col in numeric_cols:
-            if col == target_col:
-                continue
-                
-            # Get values for both groups, dropping NaNs in the predictor column
-            vals_missing = group_missing[col].dropna()
-            vals_observed = group_observed[col].dropna()
-            
-            if len(vals_missing) < 2 or len(vals_observed) < 2:
-                continue
-                
-            # Perform T-test (ind)
-            try:
-                t_stat, p_val = stats.ttest_ind(vals_missing, vals_observed, equal_var=False)
-                
-                if p_val < 0.05:
-                    dependencies.append({
-                        "Predictor": col,
-                        "p_value": p_val,
-                        "Mean_Missing": vals_missing.mean(),
-                        "Mean_Observed": vals_observed.mean(),
-                        "Difference": vals_missing.mean() - vals_observed.mean()
-                    })
-            except Exception as exc:
-                logger.debug("MAR check: t-test of %s by missingness of %s skipped (%s)", col, target_col, type(exc).__name__)
-                
-        return sorted(dependencies, key=lambda x: x['p_value'])
-
-    def perform_mcar_test(self):
-        """
-        Performs a heuristic Little's MCAR test by aggregating pairwise MAR checks.
-        If we find significant dependencies between missingness and observed values, 
-        we reject the MCAR hypothesis.
-        """
-        from scipy import stats
-        
-        p_values = []
-        cols_with_missing = [col for col in self.df.columns if bool(self.df[col].isnull().any())]
-        
-        if not cols_with_missing:
-            return {"p_value": 1.0, "interpretation": "No missing data (MCAR trivially true)", "is_mcar": True}
-            
-        numeric_cols = self.df.select_dtypes(include=[np.number]).columns
-        
-        for target_col in cols_with_missing:
-            missing_mask = self.df[target_col].isnull()
-            group_missing = self.df[missing_mask]
-            group_observed = self.df[~missing_mask]
-            
-            for col in numeric_cols:
-                if col == target_col: continue
-                
-                vals_missing = group_missing[col].dropna()
-                vals_observed = group_observed[col].dropna()
-                
-                if len(vals_missing) >= 2 and len(vals_observed) >= 2:
-                    try:
-                        _, p_val = stats.ttest_ind(vals_missing, vals_observed, equal_var=False)
-                        p_values.append(p_val)
-                    except Exception as exc:
-                        logger.debug("MCAR check: t-test of %s by missingness of %s skipped (%s)", col, target_col, type(exc).__name__)
-        
-        if not p_values:
-             return {"p_value": 1.0, "interpretation": "Insufficient data to test MCAR", "is_mcar": True}
-             
-        # Combine p-values (Fisher's method would be better, but simple min with Bonferroni is conservative)
-        # Here we just return the minimum p-value as a signal of the strongest dependency found.
-        # If min_p < 0.05/N, we reject MCAR.
-        min_p = min(p_values)
-        
-        # Simple interpretation for the UI
-        is_mcar = min_p > 0.05 
-        
-        return {
-            "p_value": min_p,
-            "interpretation": "Likely MCAR (Missing Completely At Random)" if is_mcar else "Likely Not MCAR (MAR or MNAR detected)",
-            "is_mcar": is_mcar
-        }
-
     def run_audit(
         self, 
         validity_method: str | None = None, 
@@ -642,14 +533,14 @@ class DataQualityAuditor:
         Parameters:
         -----------
         validity_method : str, optional
-            Method to use for Statistical Validity calculation
+            Method that flags the outliers the Outlier-free values score counts
         validity_params : dict, optional
             Parameters for the validity method
         """
         self.metrics = {
             "Completeness": self.compute_completeness(),
             "Uniqueness": self.compute_uniqueness(),
-            "Statistical Validity": self.compute_validity(method=validity_method, params=validity_params),
+            OUTLIER_FREE: self.compute_validity(method=validity_method, params=validity_params),
             "Consistency": self.compute_consistency(),
             "Uniformity": self.compute_uniformity()
         }
@@ -692,8 +583,8 @@ class DataQualityAuditor:
                 "severity": "medium"
             })
 
-        # 3. Statistical Validity Advice (Outliers)
-        if self.metrics["Statistical Validity"] < 90:
+        # 3. Outlier-free values: advice
+        if self.metrics[OUTLIER_FREE] < 90:
             # Quick check for top outlier columns
             numeric_cols = self.df.select_dtypes(include=[np.number]).columns
             outlier_cols = []
@@ -714,7 +605,7 @@ class DataQualityAuditor:
             msg += " Use the **Outlier Detection** module to inspect and handle them (Clip or Remove)."
 
             self.advice.append({
-                "category": "Statistical Validity",
+                "category": OUTLIER_FREE,
                 "message": msg,
                 "severity": "medium"
             })
@@ -790,9 +681,13 @@ class DataQualityAuditor:
             self.advice.append(derived)
 
         if not self.advice:
+            # no advice is what these checks found, not a verdict: the message read "Great job! Your dataset looks
+            # clean and ready for analysis." for a table whose outcome was 40% missing among twenty columns
             self.advice.append({
                 "category": "General",
-                "message": "Great job! Your dataset looks clean and ready for analysis.",
+                "message": "No advice from these checks. They cover empty cells, duplicate rows, outliers, text "
+                           "formats and the plausibility rules you declared; they do not judge whether the data "
+                           "suit your analysis.",
                 "severity": "success"
             })
 

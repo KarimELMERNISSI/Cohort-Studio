@@ -171,20 +171,13 @@ class TestDataQualityAuditor:
 
         assert "Completeness" in metrics
         assert "Uniqueness" in metrics
-        assert "Statistical Validity" in metrics
+        assert "Outlier-free values" in metrics and "Statistical Validity" not in metrics
         assert "Consistency" in metrics
         assert "Uniformity" in metrics
 
         assert len(auditor.advice) > 0
         categories = [a["category"] for a in auditor.advice]
         assert "Completeness" in categories or "Uniqueness" in categories
-
-    def test_mcar_missingness_test(self) -> None:
-        """Evaluates heuristic Little's MCAR missingness analysis."""
-        df_no_missing = pd.DataFrame({"a": [1, 2, 3], "b": [4, 5, 6]})
-        res = DataQualityAuditor(df_no_missing).perform_mcar_test()
-        assert res["is_mcar"] is True
-        assert "No missing data" in res["interpretation"]
 
 
 def _bmi_frame(n: int = 120) -> pd.DataFrame:

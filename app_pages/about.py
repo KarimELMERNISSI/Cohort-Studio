@@ -4,7 +4,7 @@ import streamlit as st
 
 FEATURES = (
     (":material/fact_check:", "Data quality & monitoring", (
-        "**Global quality score** across completeness, consistency, statistical validity, uniformity, domain validity and uniqueness.",
+        "**Global quality score** across completeness, outlier-free values, domain validity, consistency, uniformity and uniqueness.",
         "**Drill-down** on every flag: outlier detection (z-score, IQR, quantiles, Isolation Forest, local outlier "
         "factor, DBSCAN), integrity checks, version comparison.",
         "**Plausibility rules and inclusion criteria** as declared rules that you tick to define the analysis "
@@ -29,7 +29,7 @@ FEATURES = (
     (":material/account_tree:", "AI & knowledge discovery", (
         "**Document intelligence**: chat with your literature and extract a knowledge graph.",
         "**Variable taxonomy** and formula suggestions grounded in your documents.",
-        "**Local first**: Ollama by default; cloud providers only after explicit consent.",
+        "**Local first**: Ollama by default; nothing goes to a cloud provider until you confirm, in each browser tab, what it receives.",
     )),
     (":material/history:", "Reproducibility & reporting", (
         "**Versioned datasets** and a hash-chained trace of every transformation, replayed and checked step by step.",
@@ -62,8 +62,9 @@ def app():
   time (an internet connection is required) and anonymised, non-textual information about the structure of the graphs you
   create is reported to yWorks. yWorks may change or discontinue the component. Choose the offline engine in Settings
   (or set `CMP_GRAPH_RENDERER=plotly` / `CMP_OFFLINE=1`) to avoid any outbound connection.
-- **AI providers**: Ollama runs on your server; Google Gemini, OpenAI, Mistral and Anthropic Claude are cloud services
-  that only receive data after an explicit confirmation in Settings.
+- **AI providers**: Ollama on your server by default. Google Gemini, OpenAI, Mistral and Anthropic Claude, an Ollama
+  cloud model (it runs on ollama.com) and an Ollama or Qdrant server outside your network receive data only after you
+  confirm it in Settings, in each browser tab.
 - Full dependency licences: `documentation/developer/License_Dependencies.md`.
 """)
 

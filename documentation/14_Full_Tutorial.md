@@ -39,7 +39,7 @@ Open **Data > Validate**.
 
 ### 2.1 Data Quality Dashboard
 
-The global score is about **98/100** (*excellent*). Hover the segments of the ring, then click the bars of
+The global score is about **98/100**. Hover the segments of the ring, then click the bars of
 **Where the score loses points**:
 
 - **Uniqueness 99.5%**: 6 rows are exact duplicates of another row.
@@ -280,7 +280,7 @@ On the **Analysis** tab:
 1. Set **Select Grouping Variable** to `arm` and **Select Variables to Test** to `sbp_6m`, `hf_hospitalisation`,
    `n_hospital_visits` and `age`.
 2. Read **Before you run: the plan**. Each numeric variable gets Welch's t-test, `hf_hospitalisation` gets a
-   chi-square test, and Holm is the suggested correction for 4 tests.
+   Pearson chi-square test, and Holm is the suggested correction for 4 tests.
 3. Click **Run analysis**.
 4. In the detailed view, choose `hf_hospitalisation`. Set the reference group to *Control*, the event level to
    *Yes*, and **How did the participants enter the study?** to *Followed over time, groups formed by chance
@@ -293,7 +293,7 @@ On the **Analysis** tab:
 | Risk ratio | 0.74 |
 | Odds ratio | 0.64 |
 | Risk difference | -9.8 percentage points (NNT about 10) |
-| p-value (chi-square) | 0.0015 |
+| p-value (Pearson chi-square) | 0.0015 |
 
 ### 5.2 Adjust for the baseline (ANCOVA)
 

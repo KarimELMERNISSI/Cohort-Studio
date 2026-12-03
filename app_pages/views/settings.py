@@ -1,4 +1,4 @@
-"""Settings page: AI engine and consent, graph engine, import defaults, workspace maintenance."""
+"""Settings page: AI engine and data sharing, graph engine, import defaults, workspace maintenance."""
 
 import streamlit as st
 
@@ -9,7 +9,7 @@ from ui.state import get_state
 from utils.optional import extra_installed, missing_message
 
 state = get_state()
-page_header("Settings", "AI engine and data-sharing consent, graph engine, import defaults and your workspace.")
+page_header("Settings", "AI engine and data sharing, graph engine, import defaults and your workspace.")
 
 tab_ai, tab_graph, tab_import, tab_workspace = st.tabs(
     [":material/smart_toy: AI engine", ":material/hub: Graph engine", ":material/upload_file: Import defaults",

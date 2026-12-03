@@ -33,11 +33,11 @@ REFERENCES.setdefault(
 )
 
 # The AUC of a logistic model is computed on the data the model was fitted to: it overstates the discrimination to
-# expect in new patients, so it is always shown with this label.
+# expect in new participants, so it is always shown with this label.
 APPARENT_AUC = "apparent AUC (in-sample)"
 APPARENT_AUC_NOTE = (
     "The apparent AUC is computed on the data the model was fitted to, so it overstates how well the model would "
-    "discriminate in new patients; that needs internal validation (bootstrap or cross-validation) or an external "
+    "discriminate in new participants; that needs internal validation (bootstrap or cross-validation) or an external "
     "dataset."
 )
 

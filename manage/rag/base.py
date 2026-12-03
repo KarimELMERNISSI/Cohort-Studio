@@ -69,7 +69,7 @@ class BaseLLMConnector(BaseChatModel):
         """
         The model's answer to ``prompt`` about the document at ``path``, sent to the provider as a file. Only a
         provider that declares ``sends_files`` (manage.rag.providers.declarations) implements it: the others are given
-        the document's text, which the consent notice says. ``progress`` receives a percentage and a message. Raises
+        the document's text, which the data-sharing notice says. ``progress`` receives a percentage and a message. Raises
         on any failure: never returns an error as text, as a chat answer does.
         """
         raise NotImplementedError(f"{self._llm_type} is given the text of a document, not the file")

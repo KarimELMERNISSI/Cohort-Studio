@@ -14,6 +14,7 @@ from statsmodels.stats.oneway import anova_oneway
 
 from biostats._types import CI, AssumptionCheck, EffectSize, TestResult
 from biostats.effect_sizes import cohens_d, eta_squared, eta_squared_h, rank_biserial
+from biostats.multiplicity import adjust
 from biostats.normality import normality_check
 from biostats.rank_intervals import disagreement, hodges_lehmann
 from biostats.references import cite
@@ -351,11 +352,90 @@ def compare_groups(
     )
 
 
+# A screen of many features: the tests of each family, by the number of groups, as its labels name them
+SCREEN_TESTS = {
+    "rank": ("Mann-Whitney", "Kruskal-Wallis"),
+    "welch": ("Welch t", "Welch ANOVA"),
+}
+SCREEN_COLUMNS = ["feature", "test", "p_raw", "p_adj", "note"]
+
+
+def screen_features(
+    df: pd.DataFrame,
+    features: Sequence[str],
+    group_col: str,
+    *,
+    test: str = "rank",
+    correction: str | None = "fdr_bh",
+) -> pd.DataFrame:
+    """
+    One test per feature between the groups of ``group_col``, the p-values adjusted over the features tested: a
+    screen of many features (the rows of a heat map), not the analysis of one of them.
+
+    ``test`` is "rank" (Mann-Whitney for two groups, Kruskal-Wallis for more) or "welch" (Welch's t-test, Welch's
+    ANOVA); ``correction`` is a method of :mod:`biostats.multiplicity` ("fdr_bh", "holm", "none"...). One row per
+    feature, in the order given: its test's name, ``p_raw``, ``p_adj`` and a ``note`` that says why a feature was not
+    tested ("one group", "a group of one value", "no variation", "a group with no variation"): it then has no
+    p-value and is not part of the family. Each feature is tested on the rows where it and the group are recorded.
+    With 200 features and no true difference, about ten raw p-values fall under 0.05.
+    """
+    if test not in SCREEN_TESTS:
+        raise ValueError(f"Unknown screen test {test!r}. Use one of {tuple(SCREEN_TESTS)}.")
+    rows: list[dict[str, object]] = []
+    for feature in features:
+        clean = df[[feature, group_col]].dropna()
+        values = pd.to_numeric(clean[feature], errors="coerce")
+        arrays = [
+            group[~np.isnan(group)]
+            for group in (
+                values[clean[group_col] == level].to_numpy(dtype=float)
+                for level in pd.unique(clean[group_col])
+            )
+        ]
+        arrays = [group for group in arrays if len(group) > 0]
+        name, p, note = "", float("nan"), ""
+        if len(arrays) < 2:
+            note = "one group"
+        elif test == "welch" and min(len(group) for group in arrays) < 2:
+            note = "a group of one value"
+        else:
+            name = SCREEN_TESTS[test][0 if len(arrays) == 2 else 1]
+            try:
+                if test == "rank":
+                    res = (
+                        stats.mannwhitneyu(*arrays, alternative="two-sided")
+                        if len(arrays) == 2
+                        else stats.kruskal(*arrays)
+                    )
+                elif len(arrays) == 2:
+                    res = stats.ttest_ind(*arrays, equal_var=False)
+                else:
+                    res = anova_oneway(arrays, use_var="unequal", welch_correction=True)
+                p = float(res.pvalue)
+            except ValueError, ZeroDivisionError, FloatingPointError:
+                p = float("nan")
+            # no p-value: every value identical, or (Welch's tests) one group whose values are all equal, such as a
+            # marker at its detection limit in every control. The second varies, and a rank test takes it: said apart
+            if np.isnan(p):
+                varies = float(np.ptp(np.concatenate(arrays))) > 0
+                name, note = "", "a group with no variation" if varies else "no variation"
+        rows.append(
+            {"feature": feature, "test": name, "p_raw": p, "p_adj": float("nan"), "note": note}
+        )
+    table = pd.DataFrame(rows, columns=SCREEN_COLUMNS)
+    if not table.empty:
+        table["p_adj"] = adjust(table["p_raw"].tolist(), correction or "none")
+    return table
+
+
 __all__ = [
     "DISPLAY_NAMES",
     "KINDS",
     "LEGACY_NAMES",
+    "SCREEN_COLUMNS",
+    "SCREEN_TESTS",
     "compare_groups",
     "groups_from_frame",
     "recommend",
+    "screen_features",
 ]

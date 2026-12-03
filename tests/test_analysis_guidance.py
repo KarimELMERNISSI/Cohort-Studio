@@ -11,6 +11,8 @@ import pytest
 import utils.analysis_utils as au
 from ui.guidance.analysis import (
     HELP,
+    POWER_CALCULATORS,
+    POWER_KEYS,
     TAB_GUIDE,
     TEST_NOTES,
     ancova_check,
@@ -20,6 +22,7 @@ from ui.guidance.analysis import (
     p_superiority_from_d,
     parse_numbers,
     plan_group_comparison,
+    power_prefill,
     power_sentence,
     recommend_correction,
     sample_size_sentence,
@@ -61,7 +64,7 @@ def test_two_groups_plan_tests_and_advice() -> None:
     assert plan.group_sizes == {"A": 30, "B": 30}
     assert tests["x"].test == "Welch's t-test" and "Welch" in tests["x"].reason
     # the detail shows the measures of the study design asked there: the plan promises no risk ratio
-    assert tests["event"].test == "Chi-square" and "what the design supports" in tests["event"].reason
+    assert tests["event"].test == "Pearson chi-square" and "what the design supports" in tests["event"].reason
     assert tests["constant"].kind == "skipped" and tests["note"].kind == "skipped"
     assert tests["lab"].missing_share == pytest.approx(20 / 60)
     texts = " ".join(a.text for a in plan.advice)
@@ -138,6 +141,199 @@ def test_planning_effect_sizes() -> None:
         cohens_w_from_proportions([0.2, 1.0])
     with pytest.raises(ValueError):
         cohens_d_from_means(1, 2, 0)
+
+
+def _engine_row(test: str, groups: int) -> dict:
+    """A summary row as the Analysis tab computes it, for a numeric outcome and the test named."""
+    draw = np.random.default_rng(21)
+    arms = ["A", "B", "C"][:groups]
+    df = pd.DataFrame(
+        {
+            "arm": np.repeat(arms, 40),
+            "y": np.concatenate([draw.normal(10 + 1.5 * i, 2 + i, 40) for i in range(groups)]),
+        }
+    )
+    return au.analyze_variable(df, "arm", "y", ["y"], [], [], manual_test=test)
+
+
+@pytest.mark.parametrize(
+    ("test", "groups", "calculator", "scale"),
+    [
+        ("Welch's t-test", 2, "T-Test (Independent)", "es_ttest"),
+        ("Student's t-test", 2, "T-Test (Independent)", "es_ttest"),
+        ("Mann-Whitney U", 2, "Mann-Whitney U (Non-parametric)", "es_input_Rank-Biserial r"),
+        ("Welch ANOVA", 3, "ANOVA (One-way)", "es_anova"),
+        ("ANOVA", 3, "ANOVA (One-way)", "es_anova"),
+        ("Kruskal-Wallis", 3, "Kruskal-Wallis (Non-parametric)", "es_kw"),
+    ],
+)
+def test_the_power_tab_knows_every_test_and_effect_the_engine_gives(
+    test: str, groups: int, calculator: str, scale: str
+) -> None:
+    """The import compared names the engine never gives ("Rank-Biserial r", "ANOVA", "Epsilon Squared"): a
+    rank-biserial r was loaded as P(X < Y), eta squared (H) as Cohen's f, and an ANOVA opened no calculator."""
+    row = _engine_row(test, groups)
+    prefill = power_prefill(row)
+    assert prefill is not None and prefill.calculator == calculator and calculator in POWER_CALCULATORS
+    effect = abs(float(row["Effect Size"]))
+    # the size of the effect was loaded, and the import says so, with the result's name for it: the page reran
+    # without a word (the note's wording by case: the test below)
+    assert prefill.loaded and prefill.note.startswith(
+        f"Loaded into the {calculator} calculator below: the effect size ("
+    )
+    assert f" {effect:.3f}" in prefill.note and str(row["Effect Type"]) in prefill.note
+    assert prefill.note.endswith(") and the sample sizes.")
+    assert prefill.state[scale] == pytest.approx(effect) and effect > 0
+    if groups == 2:
+        assert prefill.state["n1_mwu" if "Mann" in test else "n1_ttest"] == 40
+    else:
+        suffix = scale.removeprefix("es_")
+        assert prefill.state[f"k_{suffix}"] == 3 and prefill.state[f"n_per_group_{suffix}"] == 40
+        # the calculator's own input for a share of variance, which it turns into Cohen's f
+        assert prefill.state[f"es_type_{suffix}"] == ("Epsilon Squared" if suffix == "kw" else "Eta Squared")
+
+
+def test_every_key_the_power_import_writes_is_declared() -> None:
+    """The page writes what the import returns through a variable, which the gate on undeclared session keys cannot
+    read: every key the import can write, for every calculator, is named once (POWER_KEYS) and declared in
+    ui/keys.py."""
+    from ui.keys import BY_NAME
+
+    table = {"N_Cats": 3, "N_Total": 200, "Min_Dim": 2}
+    sizes = {"N1": 20, "N2": 20, "Ratio": 1.0}
+    groups = {"k_Groups": 3, "N_Total": 90}
+    rows = [
+        _engine_row("Welch's t-test", 2),
+        _engine_row("Mann-Whitney U", 2),
+        _engine_row("Welch ANOVA", 3),
+        _engine_row("Kruskal-Wallis", 3),
+        # a rank test whose row holds a standardised effect, and the effects of a table (one no input takes)
+        {"Test Used": "Mann-Whitney U", "Effect Size": 0.5, "Effect Type": "Cohen's d", "Sample Info": sizes},
+        {"Test Used": "Chi-Square", "Effect Size": 0.2, "Effect Type": "Cramer's V", "Sample Info": table},
+        {"Test Used": "Chi-Square", "Effect Size": 2.4, "Effect Type": "Odds Ratio", "Sample Info": table},
+        {"Test Used": "Fisher's Exact", "Effect Size": 2.4, "Effect Type": "Odds Ratio", "Sample Info": table},
+        # each calculator again for a result without an effect it takes: the sizes are written all the same
+        *(
+            {"Test Used": test, "Effect Size": float("nan"), "Effect Type": "N/A", "Sample Info": info}
+            for test, info in (
+                ("Welch's t-test", sizes),
+                ("Mann-Whitney U", sizes),
+                ("One-way ANOVA", groups),
+                ("Kruskal-Wallis", groups),
+                ("Chi-Square", table),
+            )
+        ),
+    ]
+    written: set[str] = set()
+    for row in rows:
+        prefill = power_prefill(row)
+        assert prefill is not None
+        assert set(prefill.state) <= POWER_KEYS, sorted(set(prefill.state) - POWER_KEYS)
+        written |= set(prefill.state)
+    # every key named is reached by a row above, and each is declared: a new key joins POWER_KEYS, a row here and
+    # ui/keys.py
+    assert written == POWER_KEYS, sorted(POWER_KEYS - written)
+    assert set(BY_NAME) >= POWER_KEYS, sorted(POWER_KEYS - set(BY_NAME))
+    assert len(POWER_KEYS) == 24
+
+
+def test_the_import_names_the_value_as_its_field_does() -> None:
+    """The page showed "Effect size: -0.043 (Hedges' g)", the import's note "Hedges' g 0.043", and the field it had
+    filled "Effect Size (Cohen's d)": the note now names the field, the result's own name and the sign left out."""
+    sizes = {"N1": 30, "N2": 30, "Ratio": 1.0}
+
+    def note(test: str, value: float, name: str, info: dict | None = None) -> str:
+        prefill = power_prefill(
+            {"Test Used": test, "Effect Size": value, "Effect Type": name, "Sample Info": info or sizes}
+        )
+        assert prefill is not None and prefill.loaded
+        return prefill.note
+
+    t_test = "Loaded into the T-Test (Independent) calculator below: the effect size "
+    assert note("Welch's t-test", -0.043, "Hedges' g") == (
+        t_test + "(Cohen's d 0.043: the result's Hedges' g, without its sign) and the sample sizes."
+    )
+    assert note("Welch's t-test", 0.5, "Hedges' g") == (
+        t_test + "(Cohen's d 0.500: the result's Hedges' g) and the sample sizes."
+    )
+    # the field's name is the result's: the value alone, and a word on its sign when one was left out
+    assert note("Student's t-test", 0.5, "Cohen's d") == t_test + "(Cohen's d 0.500) and the sample sizes."
+    rank = "Loaded into the Mann-Whitney U (Non-parametric) calculator below: the effect size "
+    assert note("Mann-Whitney U", -0.6, "rank-biserial r") == (
+        rank + "(rank-biserial r 0.600: the result's value, without its sign) and the sample sizes."
+    )
+    assert note("Mann-Whitney U", 0.4, "Hedges' g") == (
+        rank + "(Cohen's d (approx) 0.400: the result's Hedges' g) and the sample sizes."
+    )
+    assert note("Welch ANOVA", 0.187, "eta squared", {"k_Groups": 3, "N_Total": 90}) == (
+        "Loaded into the ANOVA (One-way) calculator below: the effect size (eta squared 0.187) and the sample sizes."
+    )
+
+
+def test_the_power_tab_loads_an_effect_on_its_own_scale() -> None:
+    sizes = {"N1": 25, "N2": 50, "Ratio": 2.0}
+    rank = power_prefill(
+        {"Test Used": "Mann-Whitney U", "Effect Size": -0.6, "Effect Type": "rank-biserial r", "Sample Info": sizes}
+    )
+    assert rank is not None and rank.state["es_type_mwu"] == "Rank-Biserial r"
+    assert rank.state["mwu_p_xy"] == pytest.approx(0.8)  # (|r| + 1) / 2: it was loaded as P(X < Y) = 0.6
+    assert rank.state["ratio_mwu"] == 2.0 and rank.state["n1_mwu"] == 25
+    share = power_prefill(
+        {
+            "Test Used": "Kruskal-Wallis",
+            "Effect Size": 0.187,
+            "Effect Type": "eta squared (H)",
+            "Sample Info": {"k_Groups": 3, "N_Total": 90},
+        }
+    )
+    assert share is not None and share.state["es_kw"] == pytest.approx(0.187)
+    # what the calculator computes from it, where 0.187 itself was taken for f
+    assert np.sqrt(0.187 / (1 - 0.187)) == pytest.approx(0.480, abs=5e-4)
+    assert share.state["es_type_kw"] == "Epsilon Squared" and share.state["n_per_group_kw"] == 30
+
+
+def test_the_power_tab_says_what_it_could_not_load() -> None:
+    table = {"N_Cats": 2, "N_Total": 200, "Min_Dim": 1}
+    odds = power_prefill(
+        {"Test Used": "Chi-Square", "Effect Size": 2.4, "Effect Type": "Odds Ratio", "Sample Info": table}
+    )
+    assert odds is not None and odds.calculator == "Chi-Square" and not odds.loaded
+    # the note says that the w in the field is not this result's, and how to get one: "over its number of rows"
+    # read as the two rows of the table
+    assert odds.note.startswith(
+        "An odds ratio does not give Cohen's w, so none was loaded: the w below is not this result's."
+    )
+    assert "w = √(χ² / N), with N its number of participants;" in odds.note  # no statistic in the row: no example
+    worked = power_prefill(
+        {
+            "Test Used": "Chi-Square",
+            "Statistic": 10.07,
+            "Effect Size": 0.64,
+            "Effect Type": "Odds Ratio",
+            "Sample Info": {"N_Cats": 2, "N_Total": 928, "Min_Dim": 1},
+        }
+    )
+    assert worked is not None and "(here √(10.07 / 928) = 0.10)" in worked.note
+    exact = power_prefill(
+        {"Test Used": "Fisher's Exact", "Statistic": 0.5, "Effect Size": 0.5, "Effect Type": "Odds Ratio", "Sample Info": table}
+    )
+    assert exact is not None and "here √" not in exact.note  # Fisher's test has no chi-square statistic
+    # no effect is loaded in its place (0.3 was), the table's shape is
+    assert not {"chi2_w", "es_chi2_input", "es_type_chi2"} & set(odds.state)
+    assert odds.state["df_chi2"] == 1 and odds.state["n_total_chi2"] == 200
+    fisher = power_prefill(
+        {"Test Used": "Fisher's Exact", "Effect Size": 0.3, "Effect Type": "Cramer's V", "Sample Info": table}
+    )
+    assert fisher is not None and fisher.loaded and fisher.state["chi2_w"] == pytest.approx(0.3)
+    assert fisher.note.startswith("Loaded into the Chi-Square calculator below: the effect size (Cramer's V 0.300)")
+    unknown = power_prefill(
+        {"Test Used": "Welch's t-test", "Effect Size": float("nan"), "Effect Type": "Hedges' g", "Sample Info": {}}
+    )
+    assert unknown is not None and "es_ttest" not in unknown.state  # 0.5 was loaded in its place
+    assert not unknown.loaded and "none was loaded: the value below is the default or the last one entered" in unknown.note
+    # a result whose test was not computed, or that no calculator serves
+    for name in ("not computed", "Unknown", "Paired t-test"):
+        assert power_prefill({"Test Used": name, "Effect Size": 0.4, "Effect Type": "Hedges' g"}) is None
 
 
 def test_result_sentences() -> None:

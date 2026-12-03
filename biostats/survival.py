@@ -374,6 +374,17 @@ def compare_survival(
     )
 
 
+# The concordance of a Cox model is computed on the data the model was fitted to: it overstates how well the model
+# would order event times in new participants, so a document always writes it with this label and this note (as the
+# apparent AUC of a logistic model, biostats.regression). The page reads "Concordance (apparent)"; the dossier
+# wrote "concordance" alone.
+APPARENT_CONCORDANCE = "apparent concordance (in-sample)"
+APPARENT_CONCORDANCE_NOTE = (
+    "The apparent concordance is computed on the data the model was fitted to, so it overstates how well the model "
+    "would order event times in new participants."
+)
+
+
 @dataclass
 class CoxResult:
     table: pd.DataFrame  # term, log_hr, se, hr, ci_low, ci_high, z, p
@@ -551,6 +562,8 @@ def cox_regression(
 
 
 __all__ = [
+    "APPARENT_CONCORDANCE",
+    "APPARENT_CONCORDANCE_NOTE",
     "CI",
     "CoxResult",
     "KMCurve",

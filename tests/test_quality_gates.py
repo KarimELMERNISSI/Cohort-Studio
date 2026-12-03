@@ -285,8 +285,13 @@ def test_undeclared_session_keys_are_ratcheted_down() -> None:
     A key that the code writes into the session is declared in ui/keys.py, with its owner, its readers and its
     lifetime, from which AppState knows when to clear it (M5b). The keys written without a declaration can only become
     fewer: 54 when the cleared keys were first derived from the declarations, 52 once setdefault() and an alias were
-    counted and the six keys AppState and the preferences write were declared. A key is written with [...] =, with
-    setdefault(), or through a name the session is bound to (ss = st.session_state).
+    counted and the six keys AppState and the preferences write were declared, 31 once every key that the Power tab's
+    import fills was declared. A key is written with [...] =, with setdefault(), or through a name the session is
+    bound to (ss = st.session_state).
+
+    A key written through a variable is not seen here. The Power tab's import is the one place that does it (it
+    writes what ui.guidance.analysis.power_prefill returns): tests/test_analysis_guidance.py holds every key it can
+    write to the declarations.
     """
     from ui.keys import BY_NAME
 
@@ -296,7 +301,7 @@ def test_undeclared_session_keys_are_ratcheted_down() -> None:
     for file in _files("app_pages", "ui"):
         written = _session_writes(file.read_text(encoding="utf-8", errors="replace"))
         undeclared |= {key for key in written if key not in BY_NAME}
-    assert len(undeclared) <= 52, f"{len(undeclared)} undeclared session keys (ceiling 52): {sorted(undeclared)[:5]}"
+    assert len(undeclared) <= 31, f"{len(undeclared)} undeclared session keys (ceiling 31): {sorted(undeclared)[:5]}"
 
 
 def test_stored_analysis_results_are_cleared_when_the_dataset_changes() -> None:

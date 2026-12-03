@@ -10,6 +10,9 @@ from matplotlib.colors import to_rgba
 from scipy import stats
 from scipy.stats import zscore
 
+from biostats.descriptive import mean_interval_bounds
+from utils.numbers import p_text
+
 logger = logging.getLogger(__name__)
 
 
@@ -71,7 +74,8 @@ def compute_significant_pairs(data_list, test_type="Auto-Detect", correction_met
 def create_clustermap_streamlit(df, value_cols, sample_col=None, group_col=None, row_group_map=None, transformation='log_zscore', 
                                 cluster_cols=True, cluster_rows=True, 
                                 show_row_dendrogram=False, show_col_dendrogram=False,
-                                show_row_labels=True, show_col_labels=True, figsize=None, font_scale=1.0, cmap='vlag'):
+                                show_row_labels=True, show_col_labels=True, figsize=None, font_scale=1.0, cmap='vlag',
+                                row_group_title=None):
     """
     Generates a clustermap figure for Streamlit using Plotly.
     Supports wide format:
@@ -79,6 +83,8 @@ def create_clustermap_streamlit(df, value_cols, sample_col=None, group_col=None,
     - sample_col: Column identifying samples (Columns of heatmap)
     - group_col: Column for grouping/coloring samples
     - row_group_map: Dict or Series mapping feature names to groups (for row coloring)
+    - row_group_title: The title of the legend of those groups (lines broken with <br>), or None: what the groups
+      are is said once there, so that each entry stays short and the legend leaves the map its width
     - figsize: Tuple (width, height) or None for auto-size (interpreted as relative scale for Plotly)
     - font_scale: Scaling factor for fonts
     - cmap: Colormap name
@@ -479,7 +485,8 @@ def create_clustermap_streamlit(df, value_cols, sample_col=None, group_col=None,
                     marker=dict(size=10, symbol='square', color=row_group_color_map[g_name]),
                     name=str(g_name),
                     showlegend=True,
-                    legendgroup="row_groups"
+                    legendgroup="row_groups",
+                    legendgrouptitle_text=row_group_title,
                 ))
 
         # Add Row Dendrogram Traces
@@ -586,80 +593,118 @@ def create_clustermap_streamlit(df, value_cols, sample_col=None, group_col=None,
     except Exception as e:
         return None, str(e)
 
-def add_significance_annotations(fig, data_list, significant_pairs, row=None, col=None):
+BRACKET_COLOR = "#6B8290"  # reads on the light and on the dark background
+BRACKET_STEP_PX = 22  # between two levels of brackets, for a label of 12 px
+MAX_BRACKETS = 4  # beyond, no bracket is drawn: they would cover the figure, and the pairs are in their table
+
+
+def bracket_levels(pairs):
     """
-    Adds significance brackets and stars to an existing figure.
+    Each pair ``(i, j, p)`` with the level its bracket is drawn on: ``(low, high, p, level)``. The shortest spans are
+    lowest, and two pairs whose spans do not meet share a level (a bracket is drawn 0.1 short of its two boxes, so
+    the pairs of neighbours a-b and b-c stand side by side, and a-c above them).
     """
+    placed = []
+    for i, j, p in sorted(pairs, key=lambda pair: (abs(pair[1] - pair[0]), min(pair[0], pair[1]))):
+        low, high = min(i, j), max(i, j)
+        level = 0
+        while any(other == level and low < b - 0.2 and a < high - 0.2 for a, b, _, other in placed):
+            level += 1
+        placed.append((low, high, p, level))
+    return placed
+
+
+def too_many_pairs_text(pairs, adjusted=False):
+    """
+    What a box or violin plot writes in place of its brackets when the pairs under 0.05 are more than MAX_BRACKETS:
+    their number, on which p-value, and that they are not drawn. On two short lines: it stands in one plot of a row.
+    """
+    return f"{pairs} pairs with {'adj. p' if adjusted else 'p'} < 0.05<br>not drawn: see the table"
+
+
+def add_significance_annotations(fig, data_list, significant_pairs, row=None, col=None, plot_height=240, adjusted=False):
+    """
+    The brackets of the pairs given, each with its p-value above it ("p = 0.012", "p < 0.001"), and the number of
+    pairs drawn. ``adjusted`` says that the p-values given are adjusted for the number of pairs: each label then
+    reads "adj. p = 0.012", on the figure itself, which is exported without the page's caption. The lines are in a
+    colour that reads on the light and on the dark background, and the labels take the figure's own text colour. The
+    levels (``bracket_levels``) are at least BRACKET_STEP_PX apart in a plot ``plot_height`` pixels high. With more
+    than MAX_BRACKETS pairs none is drawn and 0 is returned: the figure then says so above its boxes, with the
+    number of pairs (the sentence was under the figure on the page only, and an exported figure without a bracket
+    read as no pair under 0.05).
+
+    The brackets and their labels were black: on the dark background they could not be seen, so a figure read as
+    marking no pair. Each pair took a level of its own, 7% of the data's range apart, in the order of the p-values:
+    with three pairs each label lay on the bracket above it. The stars repeated the p-value beside them.
+    """
+    pairs = list(significant_pairs or [])
     non_empty_data = [d for d in data_list if len(d) > 0]
-    if not non_empty_data:
-        return 
-    
+    if not non_empty_data or not pairs:
+        return 0
+
     max_y = max([max(d) for d in non_empty_data])
     min_y = min([min(d) for d in non_empty_data])
     y_range = max_y - min_y
     if y_range == 0:
         y_range = abs(max_y) * 0.1 if max_y != 0 else 1.0
+    name = "adj. p" if adjusted else "p"
 
-    # Calculate y-positions for brackets to avoid overlap
-    step = y_range * 0.07
-    base_y = max_y + y_range * 0.05
-
-    for idx, (i, j, p) in enumerate(significant_pairs):
-        y_bracket = base_y + step * idx
-        y_star = y_bracket + y_range * 0.01  # Star above bracket
-
-        # Draw bracket
-        fig.add_shape(
-            type="line",
-            x0=i, x1=j,
-            y0=y_bracket, y1=y_bracket,
-            line=dict(color="black", width=1),
-            layer="above",
-            row=row, col=col
-        )
-        fig.add_shape(
-            type="line",
-            x0=i, x1=i,
-            y0=y_bracket - y_range * 0.01, y1=y_bracket,
-            line=dict(color="black", width=1),
-            layer="above",
-            row=row, col=col
-        )
-        fig.add_shape(
-            type="line",
-            x0=j, x1=j,
-            y0=y_bracket - y_range * 0.01, y1=y_bracket,
-            line=dict(color="black", width=1),
-            layer="above",
-            row=row, col=col
-        )
-
-        # Add star above bracket; below 0.001 the p-value is reported as "p < 0.001", not in scientific notation
-        if p < 0.001:
-            sig_text = "*** p < 0.001"
-        elif p < 0.01:
-            sig_text = f"** p = {p:.3f}"
-        elif p < 0.05:
-            sig_text = f"* p = {p:.3f}"
-        else:
-            sig_text = "ns"
-
+    if len(pairs) > MAX_BRACKETS:
+        # above the highest value, in the data's units: the axis then makes room for it, as it does for a bracket
         fig.add_annotation(
-            x=(i + j) / 2,
-            y=y_star,
-            text=sig_text,
+            x=0.5,
+            xref="x domain",
+            y=max_y + 0.04 * y_range,
+            text=too_many_pairs_text(len(pairs), adjusted),
             showarrow=False,
-            font=dict(size=12, color="black"),
+            font=dict(size=12),
             yanchor="bottom",
             xanchor="center",
             row=row, col=col
         )
+        return 0
 
-def create_boxplot_with_significance_streamlit(df, group_col, value_col, significant_pairs=None, title="Box Plot with Significance", y_label="Value", palette=None, width=800, height=500, font_family="Arial", font_size=12, template="plotly_white"):
+    levels = bracket_levels(pairs)
+    n_levels = 1 + max(level for *_, level in levels)
+    # the step between two levels in the data's units, for BRACKET_STEP_PX on the screen: the levels add to the
+    # range the plot shows, so the share of one level is taken of the whole
+    share = min(BRACKET_STEP_PX / max(plot_height, 1), 0.8 / n_levels)
+    step = share * y_range * 1.1 / (1 - share * n_levels)
+    base_y = max_y + 0.5 * step
+    leg = 0.2 * step
+
+    for low, high, p, level in levels:
+        y_bracket = base_y + step * level
+        left, right = low + 0.1, high - 0.1
+        for x0, x1, y0 in ((left, right, y_bracket), (left, left, y_bracket - leg), (right, right, y_bracket - leg)):
+            fig.add_shape(
+                type="line",
+                x0=x0, x1=x1,
+                y0=y0, y1=y_bracket,
+                line=dict(color=BRACKET_COLOR, width=1),
+                layer="above",
+                row=row, col=col
+            )
+        # the p-value as a sentence writes it (utils.numbers.p_text): "< 0.001" below that, and next to 0.05 the
+        # decimals that tell it from 0.05: a pair marked at 0.04996 read "p = 0.050"
+        fig.add_annotation(
+            x=(low + high) / 2,
+            y=y_bracket,
+            text=f"{name} {p_text(p)}",
+            showarrow=False,
+            font=dict(size=12),
+            yanchor="bottom",
+            xanchor="center",
+            row=row, col=col
+        )
+    return len(pairs)
+
+
+def create_boxplot_with_significance_streamlit(df, group_col, value_col, significant_pairs=None, title="Box Plot with Significance", y_label="Value", palette=None, width=800, height=500, font_family="Arial", font_size=12, template="plotly_white", adjusted=False):
     """
-    Create box plot with significance stars for Streamlit.
+    Create box plot with significance brackets for Streamlit.
     Uses df, group_col, value_col instead of lists.
-    Significant pairs are pre-computed externally.
+    Significant pairs are pre-computed externally; ``adjusted`` says that their p-values are adjusted ones.
     """
     # Get unique groups
     groups = df[group_col].dropna().unique()
@@ -687,37 +732,22 @@ def create_boxplot_with_significance_streamlit(df, group_col, value_col, signifi
             showlegend=False
         ))
 
-    # Calculate ranges for annotations (significance or sample size)
-    non_empty_data = [d for d in data_list if len(d) > 0]
-    if not non_empty_data:
-        return fig 
-    
-    max_y = max([max(d) for d in non_empty_data])
-    min_y = min([min(d) for d in non_empty_data])
-    y_range = max_y - min_y
-    if y_range == 0:
-        y_range = abs(max_y) * 0.1 if max_y != 0 else 1.0
+    if not [d for d in data_list if len(d) > 0]:
+        return fig
 
-    # Add significance annotations
-    add_significance_annotations(fig, data_list, significant_pairs)
+    # The brackets of the pairs given, for a plot about this high (the figure less its margins)
+    add_significance_annotations(
+        fig, data_list, significant_pairs, plot_height=max(height - 140, 150), adjusted=adjusted
+    )
 
-    # Add sample sizes
-    for i, data in enumerate(data_list):
-        fig.add_annotation(
-            x=i,
-            y=min_y - y_range * 0.05,
-            text=f"n={len(data)}",
-            showarrow=False,
-            font=dict(size=10, color="gray"),
-            yanchor="top",
-            xanchor="center",
-            bgcolor="rgba(255,255,255,0.7)"
-        )
+    # Each group's number of values under its name, as the figure of the means writes it: it stood in a white box
+    # under each box, which hid part of it on the dark background
+    ticks = [f"{label}<br>n = {len(data)}" for label, data in zip(group_labels, data_list, strict=True)]
 
     fig.update_layout(
         title=dict(text=title, font=dict(size=font_size + 2, family=font_family), x=0.5),
         yaxis_title=y_label,
-        xaxis=dict(tickmode='array', tickvals=list(range(len(groups))), ticktext=group_labels, tickfont=dict(size=font_size)),
+        xaxis=dict(tickmode='array', tickvals=list(range(len(groups))), ticktext=ticks, tickfont=dict(size=font_size)),
         showlegend=False,
         template=template,
         width=width,
@@ -780,6 +810,108 @@ def convert_to_datetime_or_timedelta(df, col):
         df[col] = pd.to_timedelta(df[col], errors='coerce')
     return df
 
+def _resample_frequency(df, x_col, time_granularity):
+    """The pandas frequency of a period of the line plot: of durations, or of dates."""
+    if pd.api.types.is_timedelta64_dtype(df[x_col]):
+        if time_granularity == "Hour":
+            return 'h'  # 'H' is no frequency for pandas any more: a duration axis by hour stopped on an error
+        if time_granularity == "Day":
+            return 'D'
+        if time_granularity == "Month":
+            return '30D'
+        return '365D'  # Year, the last of the four granularities the page offers
+    if time_granularity == "Hour":
+        return 'h'
+    if time_granularity == "Day":
+        return 'D'
+    if time_granularity == "Month":
+        return 'ME'
+    return 'YE'  # Year, the last of the four granularities the page offers
+
+
+def resample_means(df, x_col, y_col, color_col, time_granularity, level=0.95):
+    """
+    The mean of ``y_col`` in each period of ``x_col`` (and in each group of ``color_col``, unless it is "None"), with
+    the confidence interval of that mean: mean +/- t(1 - alpha / 2, n - 1) x SD / sqrt(n) of the period's own values.
+    One row per period: ``x_col``, the group, ``y_col`` (the mean), ``n`` (its number of values), ``ci_low`` and
+    ``ci_high``. A period with one value, or whose values are all equal, has a mean and no interval; a period with no
+    value has neither, and keeps its row, so that the line breaks there. The interval is the one the Analyze page
+    draws for a group (``biostats.descriptive.mean_interval_bounds``).
+
+    The line plot drew, around every point, one band of half-width z x SD(the plotted points) / sqrt(their number):
+    the standard error of the whole series' mean, which is the interval of no plotted value (for 24 monthly means of 5
+    values of SD 15 it gave +/- 3.0 where a monthly mean's interval was about +/- 18.6).
+    """
+    freq = _resample_frequency(df, x_col, time_granularity)
+    indexed = df.set_index(x_col)
+    values = indexed.groupby(color_col)[y_col] if color_col != "None" else indexed[y_col]
+    table = values.resample(freq).agg(["mean", "count", "std"])
+    table.columns = ["__mean", "__n", "__sd"]  # names no column of the data holds, until the index comes back
+    table = table.reset_index()
+    table["ci_low"], table["ci_high"] = mean_interval_bounds(table["__mean"], table["__sd"], table["__n"], level)
+    return table.rename(columns={"__mean": y_col, "__n": "n"}).drop(columns="__sd")
+
+
+def mean_interval_figure(table, x_col, y_col, color_col, colors, level=0.95, title=""):
+    """
+    The line of each period's mean with the confidence interval of that mean as a band, from ``resample_means``. The
+    band covers each run of periods that have an interval; a period on its own shows it as a vertical line. A period
+    with a single value, or with values that are all equal, has a point and no interval, which its tooltip says. A
+    period with no value has no point: the line and the band break there, as the plot without the interval does
+    (the rows without a value were dropped, and the band ran from March to May over an April with no value).
+    """
+    fig = go.Figure()
+    groups = list(table.groupby(color_col, sort=False)) if color_col != "None" else [(None, table)]
+    percent = f"{level:.0%}"
+    for i, (group_name, rows) in enumerate(groups):
+        line_color = colors[i % len(colors)]
+        name = str(group_name) if group_name is not None else y_col
+        said = [
+            ""
+            if pd.isna(mean)  # no value in the period: no point, so no tooltip
+            else f"mean {mean:.4g}<br>{percent} CI {low:.4g} to {high:.4g}<br>n = {int(n)}"
+            if pd.notna(low)
+            else f"mean {mean:.4g}<br>n = {int(n)}{'' if n < 2 else ', all values equal'}: no interval"
+            for mean, low, high, n in zip(rows[y_col], rows["ci_low"], rows["ci_high"], rows["n"], strict=True)
+        ]
+        fig.add_trace(go.Scatter(
+            x=rows[x_col], y=rows[y_col], mode="lines+markers", name=name, legendgroup=name,
+            line=dict(color=line_color, width=2), marker=dict(size=5),
+            text=said, hovertemplate="%{x}<br>%{text}<extra>" + name + "</extra>",
+        ))
+        # one filled area per run of consecutive periods that have an interval
+        runs, run = [], []
+        for x, low, high in zip(rows[x_col], rows["ci_low"], rows["ci_high"], strict=True):
+            if pd.notna(low) and pd.notna(high):
+                run.append((x, low, high))
+            elif run:
+                runs.append(run)
+                run = []
+        if run:
+            runs.append(run)
+        band = f"{name}: {percent} CI of the mean" if group_name is not None else f"{percent} CI of the mean"
+        for j, points in enumerate(runs):
+            xs = [x for x, _, _ in points]
+            fig.add_trace(go.Scatter(
+                x=xs + xs[::-1],
+                y=[high for *_, high in points] + [low for _, low, _ in points][::-1],
+                mode="lines", fill="toself", fillcolor=adjust_color_to_rgba(line_color, transparency=0.2),
+                line=dict(color=line_color, width=1 if len(points) == 1 else 0),
+                name=band, legendgroup=name, showlegend=j == 0, hoverinfo="skip",
+            ))
+    fig.update_layout(title=title, xaxis_title=x_col, yaxis_title=f"Mean {y_col}", template="plotly_white")
+    # The scale from the means and from the intervals of the periods of three values or more: one period of two values
+    # (t = 12.7) set it, and flattened every other period into a fifth of the height. A wider interval runs off the
+    # chart, and its limits are in its point's tooltip.
+    steady = table[table["n"] >= 3]
+    span = pd.concat([table[y_col], steady["ci_low"], steady["ci_high"]]).dropna()
+    if len(span):
+        low, high = float(span.min()), float(span.max())
+        pad = 0.05 * (high - low) if high > low else max(abs(high) * 0.05, 1.0)
+        fig.update_yaxes(range=[low - pad, high + pad])
+    return fig
+
+
 def resample_data(df, x_col, y_col, color_col, time_granularity, agg):
     if color_col != "None":
         df_grouped = df.set_index(x_col).groupby(color_col)
@@ -797,24 +929,7 @@ def resample_data(df, x_col, y_col, color_col, time_granularity, agg):
     if agg_mapping[agg] is None:
         agg_result = df
     else:
-        if pd.api.types.is_timedelta64_dtype(df[x_col]):
-            if time_granularity == "Hour":
-                freq = 'H'
-            elif time_granularity == "Day":
-                freq = 'D'
-            elif time_granularity == "Month":
-                freq = '30D'
-            else:  # Year, the last of the four granularities the page offers
-                freq = '365D'
-        else:
-            if time_granularity == "Hour":
-                freq = 'h'
-            elif time_granularity == "Day":
-                freq = 'D'
-            elif time_granularity == "Month":
-                freq = 'ME'
-            else:  # Year, the last of the four granularities the page offers
-                freq = 'YE'
+        freq = _resample_frequency(df, x_col, time_granularity)
 
         def custom_agg(series):
             if agg == "Count":

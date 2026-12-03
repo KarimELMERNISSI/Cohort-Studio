@@ -27,7 +27,8 @@ you know the page.
   - non-normality matters for a test of means only in small groups (fewer than 30 values), and never for a rank
     test.
 - **Figures of the detailed view** — four figures in a two-column grid, one colour per group throughout:
-  - the box plot with the significance brackets and n;
+  - the box plot with n and brackets on the pairs that the result above it gives under 0.05 (its test for two
+    groups; for three or more the adjusted p-values of its pairwise table, labelled "adj. p");
   - the mean of each group with its 95% CI;
   - the histograms as the percentage of each group, so that groups of different sizes compare;
   - a normal Q-Q plot of each group, standardised within the group, which matches the normality lines of the
@@ -66,8 +67,8 @@ The application guides test selection based on the analysis configuration:
 | **Welch ANOVA** | Multi-group comparison of means (the default; does not assume equal variances). |
 | **One-way ANOVA** | Multi-group comparison of means assuming equal variances (chosen by hand in the detailed view). |
 | **Kruskal-Wallis** | Multi-group comparison (non-parametric). |
-| **Chi-squared** | Categorical vs categorical association. |
-| **Fisher's Exact** | Categorical association with small samples. |
+| **Pearson chi-square** | Categorical vs categorical association (without continuity correction). A test family forced for the numeric variables does not change a table's test. |
+| **Fisher's Exact** | A 2x2 table with an expected count below 5 (chosen automatically), or chosen by hand in the detailed view. The 2x2 panel always gives its p-value beside Pearson's and the Yates-corrected one. |
 | **Pearson Correlation** | Linear relationship between two continuous variables. |
 | **Spearman Correlation** | Monotonic relationship (non-parametric). |
 
@@ -245,7 +246,7 @@ alike. Each outcome keeps its choices while another is open.
 | Kaplan-Meier | survival curve per group with pointwise 95% Greenwood (log-log) intervals, median survival | Kaplan & Meier 1958 |
 | Log-rank test | chi-square test of equal survival across groups | Mantel 1966 |
 | Cox proportional hazards | hazard ratios with Wald intervals (Efron ties); Grambsch-Therneau proportional-hazards test and concordance when the `survival` extra (lifelines) is installed | Cox 1972 |
-| Logistic regression | adjusted odds ratios with Wald intervals, pseudo-R2, the apparent (in-sample) DeLong AUC, which overstates the discrimination in new patients; warns below 10 events per parameter | Hosmer et al. 2013 |
+| Logistic regression | adjusted odds ratios with Wald intervals, pseudo-R2, the apparent (in-sample) DeLong AUC, which overstates the discrimination in new participants; warns below 10 events per parameter | Hosmer et al. 2013 |
 | Poisson / negative binomial | incidence-rate ratios with an optional person-time offset; over-dispersion check | Cameron & Trivedi 2013 |
 
 Categorical covariates are one-hot coded with their first (alphabetical) level as reference; the page states it.

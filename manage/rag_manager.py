@@ -933,7 +933,7 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
         columns_info = ", ".join(columns)
         
         # What the model is told about the data: a summary of each column and date-format hints worked out here,
-        # never a row (manage.ai_payload; the consent notice of Settings lists it)
+        # never a row (manage.ai_payload; the data-sharing notice of Settings lists it)
         sample_str = ""
         if sample_data is not None:
             try:

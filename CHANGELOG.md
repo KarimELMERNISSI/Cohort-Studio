@@ -6,6 +6,190 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### Statistics: the application says what its methods support
+
+A biostatistical read of every text the application shows found numbers that could mislead and wordings that
+claimed more than their method gives. The twelve most serious findings and the texts already known are corrected
+here, with what the reviews of the correction found; the others are on file for a later round.
+
+**Numbers that change**
+
+- **A 2x2 table has one main p-value.** On *Analyze > Hypothesis tests*, the summary row showed the chi-square with
+  Yates' continuity correction (SciPy's default for a 2x2 table) and the 2x2 panel under it Pearson's chi-square
+  without it: 0.074 and 0.044 for a table of 16/24 against 25/15, both called chi-square. The row now shows the
+  panel's test: Pearson's chi-square without continuity correction, or Fisher's exact test when an expected count
+  is below 5. The run's adjusted p-values and the study dossier read the row, so they follow. The panel names its
+  three tests: the main one, then the two others with their p-values (Fisher's exact test, the chi-square with
+  Yates' correction), written with two significant figures under 0.01. Fisher's exact test is used where it was:
+  chosen automatically below 5, or by hand in the detailed view, whose line then says that the row and the panel
+  keep the rule's test. A table larger than 2x2 keeps its numbers; when Fisher's test is asked for one, the row
+  reads "Chi-Square" with a note, where it read "Chi-Square (Fisher N/A for >2x2)". At step 5.1 of the tutorial
+  (its 928 participants) the row of `hf_hospitalisation` by `arm` reads 0.0015, as the tutorial's table already did
+  (it read 0.0019).
+- **A test family forced for the numeric variables no longer chooses a table's test.** With "Force Parametric" or
+  "Force Non-Parametric", the summary run gave its numeric test to every variable, and a table took the name for a
+  choice by hand: a 2x2 table with an expected count below 5 went to the chi-square, where the plan above the run
+  and the panel under the row give Fisher's exact test (for 6/4 against 1/9, 0.019 on the row and 0.057 in the
+  panel). The same held on *Validate > Data Quality Dashboard > Completeness*, in the analysis of one variable. A
+  table's test now follows the rule unless one of its own two tests is chosen by hand. An outcome with a single
+  value in the groups reads "not computed", as the plan says (it read "Chi-Square", p = 1). It has no p-value, so
+  the run's correction no longer counts it among its tests: with five variables under Bonferroni, a p-value of
+  0.012 beside it read 0.060 and reads 0.048.
+- **The missing-data scan's "Auto-Detect" follows the rule of the group comparisons** (*Validate > Data Quality
+  Dashboard > Completeness*): Welch's t-test, and the Mann-Whitney test only when a group has fewer than 15 values
+  and one is strongly skewed. It chose each test by a Shapiro-Wilk test in the two groups: a test chosen by a
+  pre-test on the same data no longer has the error rate it states, and two mildly skewed groups of 500 values
+  went to Mann-Whitney every time. The rule and its reason are written under the option, and the two other choices
+  read as what they run (Welch's t-test, or Mann-Whitney, for every numeric variable). The page no longer computes
+  the correction a second time on the scan's table: the scan adjusts over every test it performed. In the analysis
+  of one variable beside it, a 2x2 table's p-value follows the rule above.
+- **The box plot of the detailed view marks the pairs of the result shown above it**: for two groups the test of
+  the result card, for three or more the adjusted p-values of the pairwise table. Its brackets came from pairwise
+  Welch t-tests of their own, under the summary table's correction (none at all when that correction was "None"),
+  whatever test the result used: a figure marked a pair at p = 0.046 that the Games-Howell table beside it gave
+  at 0.11.
+- **The brackets can be read, in both themes.** They were black with black labels, lost on the dark background, so
+  that a figure read as marking no pair; with three pairs each label lay on the bracket above it. They are drawn in
+  a grey that reads on both backgrounds, the shortest spans lowest and two pairs that do not meet on one level,
+  each with its p-value and no star ("p = 0.012", "p < 0.001"), and each group's number of values stands under its
+  name. A p-value adjusted for the number of pairs reads "adj. p = 0.012" on the figure itself, which is exported
+  without the caption; next to 0.05 a label takes the decimals that tell it from 0.05 ("p = 0.0496", where a pair
+  marked as under 0.05 read "* p = 0.050"). With more than four pairs under 0.05 none is drawn: the figure says so
+  above its boxes, with their number, and the caption says where they are. The same on *Explore > Visualize*, for
+  box and violin plots.
+- **The Power tab loads a result's effect size on its own scale** (*Import from Analysis Results*). The import
+  compared names the statistics never give: a rank-biserial r of 0.6 was loaded as P(X < Y) = 0.6, where it stands
+  for 0.8; eta squared (H) = 0.187 as Cohen's f = 0.187, where it is 0.48; and a Welch or one-way ANOVA opened no
+  calculator. The sample sizes that followed were wrong, by several times in these cases. An effect that no input
+  takes (an odds ratio), or that the result does not have, is now left to you and said: 0.3 or 0.5 was loaded in
+  its place. The import says what it did: which calculator it opened and what it loaded, or that no effect size
+  was loaded, under the import and again under the calculator's field, which keeps the default or the last value
+  entered. For an odds ratio the note gives the way to Cohen's w, with the row's own numbers when its test is
+  Pearson's chi-square. The Kruskal-Wallis calculator calls its share of variance "Eta squared (H)", as the
+  results do.
+- **Explore > Visualize, the heat map's features grouped by a test between the sample groups** (the option read
+  "P-value (Sample Group)"): one test per feature, with the p-values now adjusted over the features tested, by
+  Benjamini-Hochberg unless you choose Holm or "None", and a short text says why. The legend says what was done:
+  its title names the test, the correction and the number of features it was taken over ("Mann-Whitney,
+  Benjamini-Hochberg over 200 features", or "unadjusted"), and its entries read "adjusted p < 0.05" and "adjusted
+  p ≥ 0.05". The rows read "Sig" and "Not Sig" from unadjusted tests: with 200 features and no true difference, 14
+  rows were labelled "Sig". The tests are named for what they are: rank tests (the option "Auto-Detect (Robust)"
+  ran them whatever the data), or Welch's t-test and Welch's ANOVA (the "Parametric" choice ran the classic ANOVA,
+  which assumes equal variances). A feature that Welch's ANOVA cannot test because one group does not vary says
+  so, apart from a feature that does not vary at all.
+- **Explore > Visualize, the line plot draws the confidence interval of each period's mean**, from that period's
+  own values (mean ± t × SD / √n), offered when the plot shows means. "Add Confidence Interval" drew one band
+  around every point, the standard error of the whole series' mean, which is the interval of no plotted value:
+  ±3.0 for 24 monthly means of 5 values of SD 15, where a monthly mean's interval was about ±18.6. A period with a
+  single value, or whose values are all equal, has a point and no interval; a period with no value leaves a gap in
+  the line and the band. The note says that the interval takes a period's values as independent (several values
+  of one participant make it too narrow). The scale is set by the means and by the intervals of periods of three
+  values or more: one period of two values no longer flattens all the others, and its limits are in its tooltip.
+  A duration axis by hour no longer stops on an error.
+- **The figure of the group means on Analyze takes the same interval**: a group of one participant, or whose
+  values are all equal, has its mean and no interval, where a bar of no width was drawn and the tooltip read "95%
+  CI 150 to 150".
+- **The ANCOVA's Model Diagnostics tab opens with fewer than 10 complete rows**: it says that the checks were not
+  run. It stopped on an error, after printing "No evidence against residual normality" for a check that had not
+  run. A test of parallel slopes that has no p-value (no residual degree of freedom left: 12 rows, three groups,
+  three covariates) is said not to be computed: it read "Evidence against parallel slopes (p n/a)", in a warning.
+- **The individual z-score profile counts the values present**: a variable the participant has no value for was
+  labelled "nan" and counted as within 1 SD of the reference mean. It now reads "no value" and is counted apart.
+
+**Texts**
+
+- **ANCOVA, Model Diagnostics.** A test that does not reject is "no evidence against", with what that leaves open:
+  the tab read "The covariate effect is uniform across groups; standard ANCOVA adjusted means are statistically
+  valid" on p >= 0.05, in a green box, under the heading "Methodological Assumptions Verification". The residual
+  checks name their test and say to read the plot as well.
+- **The guide tab of Hypothesis tests** gives the application's own rule (Welch first; a rank test for a small,
+  strongly skewed group; the checks shown as diagnostics, which never choose the test), with a link to *Which
+  test?*. It taught the tree the application dropped in October: Shapiro-Wilk p > 0.05 "Normal", Levene's test
+  choosing Student's t-test, "n ≥ 30" making parametric tests safe. Its tables on effect sizes, errors, odds
+  ratios and sample sizes are corrected: a p-value no longer "tells you if there is a difference", an odds ratio
+  of 1 no longer means that "exposure does not affect outcome", the "strength of association" bands of an odds
+  ratio and the minimum sample sizes, which had no source, are gone, and the table of sizes for 80% power gives
+  394, 64 and 26 per group. The tables read in the dark theme.
+- **The z-score tab** describes where a value lies in the reference chosen, which can be the cohort itself: no
+  "Abnormally High", "Outside normal range" or "Borderline", and no "Clinical Decision Rules" for an individual
+  profile. Its introduction says what each reference is for, where it listed growth charts and laboratory values
+  "comparing to reference ranges". The individual profile draws a value more than 2 SD from the reference mean in
+  one colour and the others in grey, on a grey band, with a line under the chart saying that it is a position and
+  not a clinical reading: green, orange and red bars on a green band read as a laboratory's flags. The summary's
+  columns read "n with |Z| > 2" and "% with |Z| > 2", and its sentence gives the share beside the 4.6% it is set
+  against. The guides say how often a value lies beyond ±2 by chance (4.6% on one variable; about 37% of
+  participants on at least one of ten unrelated ones).
+- **The quality score is not a verdict on the analysis.** Its sentence said "Excellent: ready for analysis." for a
+  table whose outcome was 40% missing among twenty columns, and the audit's only advice was "Great job! Your
+  dataset looks clean and ready for analysis." The sentence now says where the score lies and what the index
+  counts ("A score of 90 or more: the index found few of the issues it counts. It does not judge whether the data
+  suit an analysis."), read on the score as it is printed; an audit with nothing to advise says so, under "NO
+  ADVICE"; the ring gives the score without a word or a colour for its band.
+- **The dimension "Statistical Validity" is "Outlier-free values"**, and its tab "Outliers": it is the share of
+  numeric values not flagged as outliers by the method chosen, and says nothing of the validity of a statistic.
+  The screenshots of the README and the website show the former name until they are taken again.
+- **The missing-data scan says "adjusted" only when it adjusted, and concludes nothing on a row.** Its sentence
+  read "Found N significant dependencies (Adjusted p < 0.05)" whatever the correction chosen, "None" included.
+  Without a correction it now says so, and how many tests fall under 0.05 by chance alone. The table's column
+  reads "Adjusted p < 0.05" or "p < 0.05", and its last column, "Compared", says what a row tests: "Conclusion"
+  stated a difference on every row, whatever its p-value, and so did "Direction" for a categorical variable
+  ("distribution of site differs when ldl is missing", at p = 0.58), which is now empty there. For a numeric
+  variable "Direction" says which of the two means is the higher ("higher mean of age in the rows where ldl is
+  missing"). A row on the gaps of two variables gives the rows missing both beside the number expected if the gaps
+  were unrelated ("0 rows missing both (48.0 expected if unrelated)"): its test is two-sided and phi is given
+  without its sign, so two variables that are never missing together have a small p-value as well. The mode has
+  one name, "Scan of the whole dataset".
+- **Explore, the descriptive statistics.** The column "Kolmogorov-Smirnov p-value" is "Lilliefors p-value", which
+  is the test it always computed; "Shapiro-Wilk p-value" says that it is D'Agostino's K² above 5,000 values; the
+  three "Not Normal" columns read "p < 0.05 (...)", and are empty, not False, for a column that has no p-value. A
+  line under the table says what such a p-value does and does not show.
+- **Enrich, the logarithm.** "Natural Logarithm Transformation" computes ln(x + 1): the page shows it as "Natural
+  logarithm of x + 1, ln(x + 1)", says how to go back and how to compute ln(x), and the step's description and
+  the trace report say what was computed. The name a trace records and the new column's name do not change.
+- **The study dossier** writes a Cox model's concordance as "apparent concordance (in-sample)", with a line that
+  says why, as the page does, and a table's test as "Pearson chi-square (no continuity correction)": a reader who
+  checks its p-value with R's `chisq.test`, which applies Yates' correction to a 2x2 table, finds another. The
+  note on a logistic model's apparent AUC says "new participants".
+- **Your confirmation is called a confirmation**: the Settings page's header and the About page said "consent",
+  which in a study is the participants'. The About page says who confirms and for how long (you, in each browser
+  tab), and names every recipient that needs it: the cloud providers, an Ollama cloud model, which runs on
+  ollama.com, and an Ollama or Qdrant server outside your network. It read "Ollama runs on your server".
+- Removed: three methods of the quality audit that no page called, a "heuristic Little's MCAR test" among them.
+
+**Changed in the files you download**
+
+A script that reads one of these files by its column names needs the new names.
+
+- *Explore*, the Excel files of the descriptive statistics: "Kolmogorov-Smirnov p-value" is "Lilliefors p-value";
+  "Shapiro-Wilk p-value" is "Shapiro-Wilk p-value (K² above 5,000 values)"; "Not Normal (Shapiro-Wilk)", "Not
+  Normal (D'Agostino K²)" and "Not Normal (KS)" are "p < 0.05 (Shapiro-Wilk)", "p < 0.05 (D'Agostino K²)" and
+  "p < 0.05 (Lilliefors)".
+- *Analyze > Z-Score & Reference*, `z_score_summary.xlsx`: "n Abnormal (|Z|>2)" is "n with |Z| > 2", and
+  "% Abnormal" is "% with |Z| > 2".
+- *Validate*, `missingness_dependencies.csv`: "Conclusion" is "Compared"; "Significant" is "Adjusted p < 0.05",
+  or "p < 0.05" when no correction was chosen. Two columns change place: "P-Value (Adj)" is the sixth (it was the
+  eleventh), and the column that says whether it is under 0.05 follows it (it was the last). "Direction" reads
+  "higher mean of age in the rows where ldl is missing" (it read "higher age when ldl is missing"), is empty for
+  a categorical variable, and for the gaps of two variables gives the number expected beside the rows missing
+  both.
+- The study dossier's table of a group comparison: "Chi-Square" is "Pearson chi-square (no continuity
+  correction)", and "Fisher's Exact" is "Fisher's exact test". The line of a Cox model reads "apparent concordance
+  (in-sample) =" where it read "concordance =".
+
+**For developers**
+
+- `biostats.descriptive` (`mean_ci`, `mean_interval_bounds`): the interval of a mean, in one place.
+  `biostats.inference.screen_features` (one test per feature, adjusted over the features);
+  `utils.visualization_utils.resample_means`, `mean_interval_figure` and `bracket_levels`;
+  `ui.guidance.analysis.power_prefill`; `app_pages.group_figures.pairs_of_the_result`;
+  `explore.quality_score.OUTLIER_FREE` and `shown_band`; `enrich.transformation_logic.transformation_label`.
+- `utils.epidemiology_utils.ANCOVADiagnosticsResult`: the three flags are `bool | None`, None when their test was
+  not run or gave no p-value. `biostats.missing`: the scan's column "Conclusion" is "Compared".
+- `tests/test_statistical_claims.py` reads every text the code can show, and the chapters the Handbook page
+  renders, and refuses the wordings removed here; a wording that still stands in the texts on file has a ceiling,
+  which only falls. The session keys written without a declaration fall from 52 to 31: every key the Power tab's
+  import fills is declared, and a test holds the import to the declarations.
+
 ### Dependency updates: NumPy 2.5.5, DuckDB 2.0.1, pydantic 2.14.4 and seven others
 
 - Updated in `uv.lock`, as Dependabot proposed: NumPy 2.5.5, pydantic 2.14.4, DuckDB 2.0.1, PyYAML 6.0.4 and

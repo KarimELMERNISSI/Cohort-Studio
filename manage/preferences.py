@@ -4,7 +4,7 @@ The user's preferences: the choices made in Settings, kept for the next session 
 A preference is not a setting. A setting is the server's (utils.settings, read from the environment); a preference is
 the user's choice among what the server allows: the day-first reading of dates on import, the AI engine and its
 models, the graph renderer, the vector database, and the Ollama address and the Qdrant server chosen among those the
-server offers (manage.server_addresses: never one a user typed). No key, password or consent is ever stored: a cloud
+server offers (manage.server_addresses: never one a user typed). No key, password or confirmation is ever stored: a cloud
 provider saved here starts nothing until the user confirms again in the session (audit E6), and a kept address that
 the server no longer offers is named and not used.
 

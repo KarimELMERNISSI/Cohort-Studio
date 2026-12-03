@@ -11,6 +11,7 @@ from scipy import stats
 import utils.export_utils as eu
 import utils.visualization_utils as vu
 from app_pages import data_monitoring as dm
+from biostats.inference import screen_features
 from ui.components import no_dataset
 from ui.components.text import plain
 from ui.state import get_state
@@ -45,6 +46,78 @@ ROWS_HELP = (
     "Every column of the rows behind this figure (the analysis population, after the Outliers Handler), not only the "
     "columns drawn. Share it only where the dataset itself may go."
 )
+
+# The heat map's grouping of its features by a test between the sample groups: what each choice runs, as it is shown
+FEATURE_TESTS = {
+    "Rank tests (Mann-Whitney / Kruskal-Wallis)": "rank",
+    "Welch tests (t-test / ANOVA)": "welch",
+}
+FEATURE_CORRECTIONS = {"Benjamini-Hochberg (FDR)": "fdr_bh", "Holm": "holm", "None": "none"}
+FEATURE_TEST_HELP = (
+    "One test per feature between the groups of 'Group Samples by', on the values as recorded (before the map's "
+    "transformation). The labels are a screen, read on the same data as the picture: not findings."
+)
+FEATURE_CORRECTION_NOTE = (
+    "With many features, some p-values fall under the threshold by chance alone: about 1 in 20 at 0.05 when no "
+    "feature differs. A correction adjusts the p-values over all the features tested: Benjamini-Hochberg limits the "
+    "expected share of chance findings among the features labelled, Holm the chance of even one. With None the "
+    "p-values are unadjusted, and the labels say so."
+)
+
+
+# under the line plot's interval of each mean
+MEAN_INTERVAL_NOTE = (
+    "The band is the confidence interval of each period's mean, from that period's own values: mean ± t × SD / √n. "
+    "It takes the values of a period as independent: with several values of one participant in a period it is too "
+    "narrow. A period with a single value, or whose values are all equal, has a point and no interval. An interval "
+    "from two or three values is very wide; one from two values may run off the chart: hover its point for its limits."
+)
+
+
+def bracket_overflow_note(variable: str, pairs: int, correction: str) -> str:
+    """
+    Under a box or violin plot that draws no bracket because its pairs are too many: how many lie under 0.05, on
+    which p-value (the adjusted one when a correction is chosen), and where they are listed. It read "pairs under
+    0.05" whatever the correction.
+    """
+    which = "p" if correction == "None" else "adjusted p"
+    return f"{variable}: {pairs} pairs with {which} < 0.05, too many for brackets. They are in the table below."
+
+
+def feature_test_labels(screen: pd.DataFrame, threshold: float, correction: str) -> dict[str, str]:
+    """
+    The group of each feature of the heat map, from the screen of its features (biostats.inference.screen_features):
+    under or over ``threshold``, on the adjusted p-value, or on the p-value when ``correction`` is "None" (a choice
+    of FEATURE_CORRECTIONS). The labels are short, so that the legend leaves the map its width: the test and the
+    correction are said once, in the legend's title (``feature_test_title``). The rows read "Sig (MWU, p<0.05)" and
+    "Not Sig (p>=0.05)" from p-values that nothing adjusted: 14 of 200 features with no true difference.
+    """
+    labels: dict[str, str] = {}
+    for feature, _, p_raw, p_adj, note in screen.itertuples(index=False, name=None):
+        if pd.isna(p_raw):
+            labels[feature] = f"not tested ({note})"
+        elif correction == "None":
+            labels[feature] = f"p < {threshold:g}" if p_raw < threshold else f"p ≥ {threshold:g}"
+        else:
+            labels[feature] = f"adjusted p < {threshold:g}" if p_adj < threshold else f"adjusted p ≥ {threshold:g}"
+    return labels
+
+
+def feature_test_title(screen: pd.DataFrame, group_col: str, correction: str) -> str:
+    """
+    The title of the heat map's legend of feature groups, on short lines (it is exported with the image): what was
+    tested, by which test, and the correction with the number of features it was taken over, or "unadjusted". Each
+    label carried all of it ("adjusted p < 0.05 (Mann-Whitney, Benjamini-Hochberg over 8 features)"), and the
+    legend took three quarters of the figure's width.
+    """
+    tests = [name for name in dict.fromkeys(screen["test"]) if name]
+    tested = int(screen["p_raw"].notna().sum())
+    how = (
+        "unadjusted"
+        if correction == "None"
+        else f"{correction.replace(' (FDR)', '')}<br>over {tested} feature{'' if tested == 1 else 's'}"
+    )
+    return f"Test between the {group_col} groups:<br>{' / '.join(tests) or 'no feature tested'},<br>{how}"
 
 
 def hover_columns_input(df: pd.DataFrame) -> list[str] | None:
@@ -483,12 +556,17 @@ def app():
                                 sig_pairs = []
                                 if not stats_df.empty:
                                     for _, row in stats_df.iterrows():
-                                        if row["Significant"]:
+                                        if bool(row["Significant"]):
                                             sig_pairs.append((row["g1_index"], row["g2_index"], row["P-Value (Adj)"]))
                                     sig_pairs.sort(key=lambda x: x[2])
                                 
-                                vu.add_significance_annotations(fig, data_list, sig_pairs, row=1, col=i+1)
-                                
+                                # with a correction the pairs carry adjusted p-values, and each bracket says so
+                                drawn = vu.add_significance_annotations(
+                                    fig, data_list, sig_pairs, row=1, col=i+1, adjusted=correction_method != "None"
+                                )
+                                if sig_pairs and not drawn:  # more pairs than the figure can carry
+                                    st.caption(bracket_overflow_note(y_col, len(sig_pairs), correction_method))
+
                                 # Display Table
                                 if sig_pairs:
                                     expander_title = f"**:green[Statistical Results for {y_col} (Significant)]**"
@@ -608,12 +686,17 @@ def app():
                                 sig_pairs = []
                                 if not stats_df.empty:
                                     for _, row in stats_df.iterrows():
-                                        if row["Significant"]:
+                                        if bool(row["Significant"]):
                                             sig_pairs.append((row["g1_index"], row["g2_index"], row["P-Value (Adj)"]))
                                     sig_pairs.sort(key=lambda x: x[2])
                                 
-                                vu.add_significance_annotations(fig, data_list, sig_pairs, row=1, col=i+1)
-                                
+                                # with a correction the pairs carry adjusted p-values, and each bracket says so
+                                drawn = vu.add_significance_annotations(
+                                    fig, data_list, sig_pairs, row=1, col=i+1, adjusted=correction_method != "None"
+                                )
+                                if sig_pairs and not drawn:  # more pairs than the figure can carry
+                                    st.caption(bracket_overflow_note(y_col, len(sig_pairs), correction_method))
+
                                 # Display Table
                                 if sig_pairs:
                                     expander_title = f"**:green[Statistical Results for {y_col} (Significant)]**"
@@ -746,81 +829,38 @@ def app():
                 else:
                     agg_result = vu.resample_data(df, x_col, y_col, color_col, time_granularity, agg)
 
-                show_ci = st.checkbox("Add Confidence Interval", False)
+                # The interval of each period's mean, offered where the plot shows means. The band drawn before, "Add
+                # Confidence Interval", was the standard error of the whole series' mean around every point: the
+                # interval of no plotted value (utils.visualization_utils.resample_means)
+                show_ci = agg == "Mean" and st.checkbox("Add the confidence interval of each mean", False)
 
-                # one point per row only without aggregation and without the interval band
-                hover_cols = hover_columns_input(df) if agg == "None" and not show_ci else None
-
-                if color_col != "None":
-                    if show_ci:
-                        fig = go.Figure()
-                    else:
-                        fig = px.line(
-                            agg_result,
-                            x=x_col,
-                            y=y_col,
-                            color=color_col,
-                            color_discrete_sequence=selected_color,
-                            hover_data=hover_cols,
-                        )
-                else:
-                    if show_ci:
-                        fig = go.Figure()
-                    else:
-                        fig = px.line(
-                            agg_result,
-                            x=x_col,
-                            y=y_col,
-                            color_discrete_sequence=selected_color,
-                            hover_data=hover_cols,
-                        )
+                # one point per row only without aggregation
+                hover_cols = hover_columns_input(df) if agg == "None" else None
 
                 if show_ci:
                     confidence_level = st.slider("Confidence Level (%)", min_value=80, max_value=99, value=95, step=1)
-                    alpha = 1 - (confidence_level / 100)
-                    z_score = stats.norm.ppf(1 - alpha / 2)
-
-                    if color_col != "None":
-                        agg_result["y_upper"] = agg_result.groupby(color_col)[y_col].transform(
-                            lambda y: y + z_score * (np.std(y) / np.sqrt(len(y)))
-                        )
-                        agg_result["y_lower"] = agg_result.groupby(color_col)[y_col].transform(
-                            lambda y: y - z_score * (np.std(y) / np.sqrt(len(y)))
-                        )
-                    else:
-                        std_err = np.std(agg_result[y_col]) / np.sqrt(len(agg_result[y_col]))
-                        agg_result["y_upper"] = agg_result[y_col] + z_score * std_err
-                        agg_result["y_lower"] = agg_result[y_col] - z_score * std_err
-
-                    unique_groups = agg_result[color_col].unique() if color_col != "None" else [None]
-                    color_map = {group: selected_color[i % len(selected_color)] for i, group in enumerate(unique_groups)}
-
-                    for i, (group_name, group_df) in enumerate(agg_result.groupby(color_col) if color_col != "None" else [(None, agg_result)]):
-                        line_color = color_map[group_name]
-                        fillcolor = vu.adjust_color_to_rgba(line_color, transparency=0.2)
-
-                        fig.add_trace(go.Scatter(
-                            x=group_df[x_col],
-                            y=group_df[y_col],
-                            mode="lines",
-                            name=str(group_name) if group_name else y_col,
-                            line=dict(color=line_color, width=2)
-                        ))
-
-                        fig.add_trace(go.Scatter(
-                            x=pd.concat([group_df[x_col], group_df[x_col][::-1]]),
-                            y=pd.concat([group_df["y_upper"], group_df["y_lower"][::-1]]),
-                            fill="toself",
-                            fillcolor=fillcolor,
-                            line=dict(width=0),
-                            name=f"{group_name} Confidence Interval" if group_name else "Confidence Interval"
-                        ))
-
-                    fig.update_layout(
-                        title="Line Plot with Confidence Interval",
-                        xaxis_title=x_col,
-                        yaxis_title=y_col,
-                        template="plotly_white"
+                    fig = vu.mean_interval_figure(
+                        vu.resample_means(df, x_col, y_col, color_col, time_granularity, level=confidence_level / 100),
+                        x_col, y_col, color_col, selected_color, level=confidence_level / 100,
+                        title=f"Mean of {y_col} per {time_granularity.lower()}, with its {confidence_level}% confidence interval",
+                    )
+                    st.caption(MEAN_INTERVAL_NOTE)
+                elif color_col != "None":
+                    fig = px.line(
+                        agg_result,
+                        x=x_col,
+                        y=y_col,
+                        color=color_col,
+                        color_discrete_sequence=selected_color,
+                        hover_data=hover_cols,
+                    )
+                else:
+                    fig = px.line(
+                        agg_result,
+                        x=x_col,
+                        y=y_col,
+                        color_discrete_sequence=selected_color,
+                        hover_data=hover_cols,
                     )
 
             elif plot_type == "Bar Plot":
@@ -996,6 +1036,7 @@ def app():
                     
                     # Feature Grouping Options for Wide Format
                     row_group_map = None
+                    row_group_title = None  # the title of their legend, where the groups come from a test
                     with st.expander("Advanced Options"):
                         col_a, col_b = st.columns(2)
                         with col_a:
@@ -1004,12 +1045,19 @@ def app():
                             
                             st.markdown("---")
                             st.markdown("**Feature Grouping**")
-                            row_group_option = st.selectbox("Group Features by", ["None", "Name Pattern (Separator)", "Correlation with Column", "P-value (Sample Group)", "Manual Selection"])
-                            
+                            # "P-value (Sample Group)" is the option's value; it is shown as what it does
+                            row_group_option = st.selectbox(
+                                "Group Features by",
+                                ["None", "Name Pattern (Separator)", "Correlation with Column", "P-value (Sample Group)", "Manual Selection"],
+                                format_func=lambda name: "Test between the sample groups" if name == "P-value (Sample Group)" else name,
+                            )
+
                             row_group_sep = "_"
                             corr_target_col = None
                             corr_threshold = 0.5
                             pval_threshold = 0.05
+                            feature_test = next(iter(FEATURE_TESTS))
+                            feature_correction = next(iter(FEATURE_CORRECTIONS))
                             manual_groups = {}
                             
                             if row_group_option == "Name Pattern (Separator)":
@@ -1023,13 +1071,17 @@ def app():
                                 if group_col == "None":
                                     st.warning("Please select a 'Group Samples by' column first.")
                                 else:
-                                    pval_threshold = st.number_input("P-value Threshold", 0.001, 0.5, 0.05, 0.001, format="%.3f")
-                                    test_method = st.selectbox(
-                                        "Statistical Test Method",
-                                        ["Auto-Detect (Robust)", "Parametric (ANOVA/T-test)", "Non-Parametric (Kruskal/Mann-Whitney)"],
-                                        help="Choose the statistical test to determine feature significance.\n- Auto: Uses Non-Parametric methods (Mann-Whitney/Kruskal-Wallis) which are robust to outliers.\n- Parametric: Uses T-test (2 groups) or ANOVA (>2 groups).\n- Non-Parametric: Uses Mann-Whitney (2 groups) or Kruskal-Wallis (>2 groups)."
+                                    # one test per feature, its p-value adjusted over the features unless the user
+                                    # chooses otherwise: the labels read "Sig" from p-values that nothing adjusted,
+                                    # and "Auto-Detect (Robust)" ran the rank tests whatever the data
+                                    feature_test = st.selectbox("Test", list(FEATURE_TESTS), help=FEATURE_TEST_HELP)
+                                    feature_correction = st.selectbox("Correction over the features", list(FEATURE_CORRECTIONS))
+                                    st.caption(FEATURE_CORRECTION_NOTE)
+                                    pval_threshold = st.number_input(
+                                        "Threshold on the p-value" if feature_correction == "None" else "Threshold on the adjusted p-value",
+                                        0.001, 0.5, 0.05, 0.001, format="%.3f",
                                     )
-                                    
+
                             elif row_group_option == "Manual Selection":
                                 n_groups = st.number_input("Number of Groups", 1, 10, 2)
                                 remaining_cols = list(value_cols)
@@ -1074,47 +1126,15 @@ def app():
                                         row_group_map[col] = "No Corr"
                             
                             elif row_group_option == "P-value (Sample Group)" and group_col != "None":
-                                row_group_map = {}
-                                # Calculate p-values for each feature against the sample group
-                                for col in value_cols:
-                                    try:
-                                        # Drop NaNs for this specific column and group
-                                        temp_df = df[[col, group_col]].dropna()
-                                        groups_data = [group[col].values for name, group in temp_df.groupby(group_col)]
-                                        
-                                        n_groups = len(groups_data)
-                                        if n_groups < 2:
-                                            row_group_map[col] = "Not Calculated (1 Group)"
-                                            continue
-                                            
-                                        p = 1.0
-                                        test_name = ""
-                                        
-                                        # Determine Test
-                                        use_parametric = test_method == "Parametric (ANOVA/T-test)"
-                                        
-                                        if use_parametric:
-                                            if n_groups == 2:
-                                                stat, p = stats.ttest_ind(*groups_data, equal_var=False) # Welch's t-test
-                                                test_name = "T-test"
-                                            else:
-                                                stat, p = stats.f_oneway(*groups_data)
-                                                test_name = "ANOVA"
-                                        else: # Non-Parametric or Auto (Default to robust)
-                                            if n_groups == 2:
-                                                stat, p = stats.mannwhitneyu(*groups_data)
-                                                test_name = "MWU"
-                                            else:
-                                                stat, p = stats.kruskal(*groups_data)
-                                                test_name = "KW"
-                                        
-                                        if p < pval_threshold:
-                                            row_group_map[col] = f"Sig ({test_name}, p<{pval_threshold})"
-                                        else:
-                                            row_group_map[col] = f"Not Sig (p>={pval_threshold})"
-                                    except Exception:
-                                        row_group_map[col] = "Error"
-                                        
+                                # one test per feature between the sample groups, adjusted over the features tested
+                                # (biostats.inference.screen_features); each label says the test and the correction
+                                screen = screen_features(
+                                    df, value_cols, group_col,
+                                    test=FEATURE_TESTS[feature_test], correction=FEATURE_CORRECTIONS[feature_correction],
+                                )
+                                row_group_map = feature_test_labels(screen, pval_threshold, feature_correction)
+                                row_group_title = feature_test_title(screen, group_col, feature_correction)
+
                             elif row_group_option == "Manual Selection" and manual_groups:
                                 row_group_map = manual_groups
 
@@ -1134,9 +1154,10 @@ def app():
                                     show_col_labels=show_sample_labels,
                                     figsize=None,
                                     font_scale=font_scale,
-                                    cmap=cmap
+                                    cmap=cmap,
+                                    row_group_title=row_group_title,
                                 )
-                                
+
                                 if fig_clustermap:
                                     st.session_state['fig_clustermap'] = fig_clustermap
                                     st.session_state['fig_clustermap_error'] = None

@@ -46,6 +46,7 @@ CONFIRMATIONS = ("mask_overwrite_", "ai_replace_", "_FREEZE_CONFIRM", "dates_con
 MIRRORS = (
     "rename_",
     "es_input_",
+    "MWU_EFFECT_INPUT[",  # the Mann-Whitney calculator's effect input, whose keys ("es_input_...") are named there
     "es_chi2_input",
     "power_chi2_min_dim",
     "family_box",  # the sidebar's population boxes, set from the ticked criteria on every run
@@ -346,6 +347,87 @@ def test_a_loaded_chi_square_result_reaches_the_calculator_on_screen(app: AppTes
     assert app.number_input(key="es_chi2_input").value == pytest.approx(0.25)
     assert app.session_state["chi2_w"] == pytest.approx(0.25 * 2**0.5)
     assert app.number_input(key="df_chi2").value == 2
+
+
+def test_a_loaded_result_reaches_its_calculator_on_its_own_scale(app: AppTest) -> None:
+    """The import compared names the engine never gives: a rank-biserial r was loaded as P(X < Y), eta squared (H) as
+    Cohen's f, a Welch ANOVA opened no calculator, and an odds ratio was replaced by w = 0.3 under a toast."""
+    _power_tab(app)
+    rank = {
+        "Variable": "crp",
+        "Test Used": "Mann-Whitney U",
+        "Effect Size": -0.6,
+        "Effect Type": "rank-biserial r",
+        "Sample Info": {"N1": 25, "N2": 50, "Ratio": 2.0},
+    }
+    groups = {"k_Groups": 3, "N_Total": 90, "N_Per_Group": 30.0}
+    share = {
+        "Variable": "ldl",
+        "Test Used": "Kruskal-Wallis",
+        "Effect Size": 0.187,
+        "Effect Type": "eta squared (H)",
+        "Sample Info": groups,
+    }
+    welch = {
+        "Variable": "sbp",
+        "Test Used": "Welch ANOVA",
+        "Effect Size": 0.2,
+        "Effect Type": "eta squared",
+        "Sample Info": groups,
+    }
+    odds = {
+        "Variable": "event",
+        "Test Used": "Chi-Square",
+        "Effect Size": 2.4,
+        "Effect Type": "Odds Ratio",
+        "Sample Info": {"N_Cats": 2, "N_Total": 200, "Min_Dim": 1},
+    }
+    none = {
+        "Variable": "note",
+        "Test Used": "not computed",
+        "Effect Size": float("nan"),
+        "Effect Type": "N/A",
+    }
+    app.session_state["epidemiology_results"] = [rank, share, welch, odds, none]
+    app.run()
+    _load(app, "crp (Mann-Whitney U)")
+    assert app.selectbox(key="power_test_type_selector").value == "Mann-Whitney U (Non-parametric)"
+    assert app.selectbox(key="es_type_mwu").value == "Rank-Biserial r"
+    assert app.session_state["mwu_p_xy"] == pytest.approx(
+        0.8
+    )  # (|r| + 1) / 2, where 0.6 was loaded
+    assert app.number_input(key="es_input_Rank-Biserial r").value == pytest.approx(0.6)
+    # the import says what it loaded (the page reran without a word), and no field is said to be left to the user
+    assert any(
+        "Loaded into the Mann-Whitney U (Non-parametric) calculator below: the effect size (rank-biserial r 0.600: "
+        "the result's value, without its sign)" in str(i.value)
+        for i in app.info
+    )
+    assert not [c.value for c in app.caption if "Not loaded from the result" in str(c.value)]
+    _load(app, "ldl (Kruskal-Wallis)")
+    assert app.selectbox(key="power_test_type_selector").value == "Kruskal-Wallis (Non-parametric)"
+    kruskal = app.selectbox(key="es_type_kw")
+    assert kruskal.value == "Epsilon Squared" and "Eta squared (H)" in kruskal.options
+    assert app.number_input(key="es_kw").value == pytest.approx(0.187)
+    assert app.number_input(key="k_kw").value == 3
+    _load(app, "sbp (Welch ANOVA)")
+    assert app.selectbox(key="power_test_type_selector").value == "ANOVA (One-way)"
+    assert app.selectbox(key="es_type_anova").value == "Eta Squared"
+    assert app.number_input(key="es_anova").value == pytest.approx(0.2)
+    # an odds ratio is no input of the calculator: said, and no effect loaded in its place
+    app.selectbox(key="power_test_type_selector").select("Chi-Square").run()
+    app.selectbox(key="es_type_chi2").select("Cohen's w").run()
+    app.number_input(key="es_chi2_input").set_value(0.12).run()
+    _load(app, "event (Chi-Square)")
+    assert any("odds ratio does not give Cohen's w" in str(i.value) for i in app.info)
+    assert app.number_input(key="es_chi2_input").value == pytest.approx(0.12)
+    # the field keeps the value that stood there: a line under it says that it is not this result's (the note
+    # stands a screen above the field)
+    assert any("Not loaded from the result" in str(c.value) for c in app.caption)
+    # a result whose test was not computed opens no calculator, and the page says so
+    _load(app, "note (not computed)")
+    assert any("no matching calculator" in str(i.value) for i in app.info)
+    assert app.selectbox(key="power_test_type_selector").value == "Chi-Square"
 
 
 def test_the_mann_whitney_effect_follows_its_scale(app: AppTest) -> None:

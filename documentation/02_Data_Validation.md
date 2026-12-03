@@ -224,7 +224,7 @@ Detect and manage outliers using six methods spanning statistical and machine le
 | **Isolation Forest** | ML | `n_estimators`, `max_samples` | Tree-based, isolates anomalous points via random partitions (seeded). |
 | **DBSCAN** | ML | `eps`, `min_samples` | Clustering-based, flags noise points not assigned to any cluster. |
 
-**The same rows on every screen.** This tab, the quality dashboard's outlier tab and the Statistical Validity score
+**The same rows on every screen.** This tab, the quality dashboard's *Outliers* tab and the *Outlier-free values* score
 use one detector (`biostats/outliers.py`) with the same defaults, so they flag the same rows for the same method
 and parameters.
 - **Statistical methods** analyse the continuous columns: numeric, nullable integers included, with more than two
@@ -326,7 +326,7 @@ The Data Quality Score aggregates results from all validation checks into a sing
 | Scorecard | What It Measures |
 | --- | --- |
 | **Completeness** | Percentage of non-missing values across the dataset. |
-| **Statistical Validity** | Proportion of non-outlier values (based on selected method). |
+| **Outlier-free values** | Share of numeric values not flagged as outliers by the method chosen (with a multivariate method: share of complete rows). It follows the method as much as the data: a flag is not an error. |
 | **Domain Validity** | Share of the plausibility checks that pass: each rule you declare is checked on the rows holding the values it reads, never on a missing or imputed value (Completeness counts those); a bounds rule makes one check per column. Each check counts once, so a rule that never fails raises the score: the scorecard and the Domain Validity tab say how many rows break a rule, and the tab lists them. A failing check never reads 100 % (the score stops at 99.99). |
 | **Consistency** | Percentage of columns with correct data type definitions. |
 | **Uniformity** | Percentage of text values with consistent formatting (case, whitespace). |

@@ -29,6 +29,7 @@ from explore.quality_score import (
     DEFAULT_WEIGHTS,
     DIMENSION_HELP,
     DIMENSIONS,
+    OUTLIER_FREE,
     interpretation,
     ordered,
     points_text,
@@ -146,7 +147,7 @@ def _score_breakdown(quality, details, checks, weights) -> None:
             )
 
 
-# The parameters of each detection method in the "Statistical Validity" settings: the widget key and the default
+# The parameters of each detection method in the Outliers tab's settings: the widget key and the default
 VALIDITY_PARAMS = {
     "iqr": {"multiplier": ("validity_iqr_mult", 1.5)},
     "zscore": {"threshold": ("validity_zscore_thresh", 3.0)},
@@ -207,6 +208,64 @@ def _domain_notes(auditor) -> dict[str, str]:
         return {}
     rows = domain[2]
     return {"Domain Validity": f"{rows:,} row{'s' if rows != 1 else ''} break{'s' if rows == 1 else ''} a rule"}
+
+
+# The scan's choice of test. The keys are the values the session keeps (and biostats.missing reads); each is shown as
+# what it runs. "Auto-Detect" is the rule of the group comparisons (biostats.inference.recommend), which the note
+# under the selector gives with its reason: the scan once chose by a Shapiro-Wilk test in each group.
+SCAN_TESTS = {
+    "Auto-Detect": "Auto-Detect (the rule of the group comparisons)",
+    "Force Parametric": "Welch's t-test for every numeric variable",
+    "Force Non-Parametric": "Mann-Whitney U for every numeric variable",
+}
+SCAN_TESTS_NOTE = (
+    "Auto-Detect runs Welch's t-test on a numeric variable, and the Mann-Whitney test only when a group has fewer "
+    "than 15 values and one is strongly skewed. No normality test chooses: a test chosen by a pre-test on the same "
+    "data no longer has the error rate it states. You can ask for one test for every numeric variable instead; each "
+    "row of the result names the test it ran."
+)
+SCAN_TESTS_HELP = (
+    "For the numeric variables. A categorical variable is tested by Pearson's chi-square test, or by Fisher's exact "
+    "test for a 2x2 table with an expected count below 5, whatever is chosen here."
+)
+# the corrections offered, and the names biostats.missing knows them by
+SCAN_CORRECTIONS = {"None": "none", "Bonferroni": "bonferroni", "Benjamini-Hochberg (FDR)": "fdr_bh"}
+
+
+def scan_shown(table: pd.DataFrame, correction: str) -> tuple[pd.DataFrame, str, str]:
+    """
+    The scan's table as the page shows it, with the sentence and the note above it. ``correction`` is the choice of
+    ``SCAN_CORRECTIONS``. The engine's "Significant" becomes "Adjusted p < 0.05", or "p < 0.05" when no correction was
+    asked for, and the sentence says which: it read "significant dependencies (Adjusted p < 0.05)" whatever the
+    choice, "None" included. Without a correction it also says how many tests fall under 0.05 by chance alone.
+    """
+    shown = table.copy()
+    n = len(shown)
+    if correction == "None":
+        flag, after = "p < 0.05", "P-Value"
+        under = (shown["P-Value"] < 0.05).tolist()
+        by_chance = f"about {n * 0.05:.0f}" if n >= 20 else "fewer than 1"
+        verb = "is" if by_chance in ("about 1", "fewer than 1") else "are"
+        said = (
+            f"p < 0.05, unadjusted: {by_chance} {verb} expected by chance alone if the missingness depends on "
+            "nothing."
+        )
+        note = (
+            "Every test performed is listed. No adjustment was asked for: read these p-values as a screen. "
+            "An association is not a cause."
+        )
+    else:
+        flag, after = "Adjusted p < 0.05", "P-Value (Adj)"
+        under = [bool(value) for value in shown.pop("Significant")]
+        said = (
+            f"an adjusted p-value under 0.05 ({correction.replace(' (FDR)', '')} over the {n} "
+            f"test{'' if n == 1 else 's'})."
+        )
+        note = "Every test performed is listed. An association is not a cause."
+    k = sum(under)
+    shown.insert(list(shown.columns).index(after) + 1, flag, ["Yes" if value else "No" for value in under])
+    sentence = f"{k} of {n} test{'' if n == 1 else 's'} {'has' if k == 1 else 'have'} {said}"
+    return shown, sentence, note
 
 
 def render_dashboard(df, config):
@@ -308,8 +367,9 @@ def render_dashboard(df, config):
                     """, unsafe_allow_html=True)
 
         high = any(a.get("severity") == "high" for a in advice_list)
-        st.info(f"**Global Score Interpretation:** Your dataset has a quality score of **{score_text(global_score)}/100** "
-                f"based on your custom weights. {interpretation(global_score, high_advice=high)}")
+        # "with the weights above": it read "based on your custom weights" when they were the defaults
+        st.info(f"**Global Score Interpretation:** Your dataset scores **{score_text(global_score)}/100** "
+                f"with the weights above. {interpretation(global_score, high_advice=high)}")
 
     _score_breakdown(quality, auditor.details, checks, weights)
 
@@ -329,7 +389,8 @@ def render_dashboard(df, config):
                         "high": ":red[**[HIGH]**]",
                         "medium": ":orange[**[MEDIUM]**]",
                         "low": ":blue[**[LOW]**]",
-                        "success": ":green[**[OPTIMAL]**]"
+                        # no advice from the checks: said as that, where a green "[OPTIMAL]" read as a verdict
+                        "success": ":gray[**[NO ADVICE]**]"
                     }.get(item['severity'], ":gray[**[INFO]**]")
                     
                     with st.container(border=True):
@@ -347,7 +408,7 @@ def render_dashboard(df, config):
                 **1. Completeness**
                 Aim for >95%. Use *MICE* or *MissForest* imputation for critical variables instead of dropping rows.
                 
-                **2. Statistical Validity**
+                **2. Outlier-free values**
                 Investigate all outliers. Are they errors or rare biological events? Use the *Outlier Detection* module to filter or cap them.
                 
                 **3. Consistency**
@@ -361,8 +422,8 @@ def render_dashboard(df, config):
 
     # --- 3. Detailed Analysis Tabs ---
     tab1, tab2, tab3, tab4 = st.tabs([
-        "Completeness (Missing)", 
-        "Statistical Validity (Outliers)", 
+        "Completeness (Missing)",
+        "Outliers",
         "Domain Validity",
         "Conformity"
     ])
@@ -632,7 +693,13 @@ def render_dashboard(df, config):
                 st.markdown("#### Missing At Random (MAR) Indicator")
                 st.markdown("Checks if the missingness of a specific variable is influenced by the values of other variables.")
                 
-                mar_mode = st.radio("Analysis Mode", ["Single Variable Analysis", "Global Dependency Scan"], key="dq_mar_mode", persist_state="page", horizontal=True)
+                # the second mode under one name: the option read "Global Dependency Scan", its heading "Scan of the
+                # whole dataset" and its button "Run Global Scan" (the option's value is the one the session keeps)
+                mar_mode = st.radio(
+                    "Analysis Mode", ["Single Variable Analysis", "Global Dependency Scan"], key="dq_mar_mode",
+                    persist_state="page", horizontal=True,
+                    format_func=lambda name: "Scan of the whole dataset" if name == "Global Dependency Scan" else name,
+                )
 
                 if mar_mode == "Single Variable Analysis":
                     target_col = st.selectbox("Select Variable to Analyze (Target)", options=missing_counts.index, persist_state="page", key="mar_target")
@@ -665,12 +732,14 @@ def render_dashboard(df, config):
                             binary_cols = [c for c in df.columns if df[c].nunique() == 2]
                             
                             for i, pred in enumerate(predictors):
-                                # Determine manual test
+                                # A forced preference is for the numeric predictors. A table keeps the rule's test
+                                # (Pearson's chi-square, or Fisher's exact test for a sparse 2x2 table), as in the
+                                # scan: it was sent to the chi-square whatever its expected counts
                                 manual_test = "Auto-Detect"
-                                if test_pref == "Force Parametric":
-                                    manual_test = "Welch's t-test" if pred in numeric_cols else "Chi-Square"
-                                elif test_pref == "Force Non-Parametric":
-                                    manual_test = "Mann-Whitney U" if pred in numeric_cols else "Chi-Square"
+                                if pred in numeric_cols and test_pref == "Force Parametric":
+                                    manual_test = "Welch's t-test"
+                                elif pred in numeric_cols and test_pref == "Force Non-Parametric":
+                                    manual_test = "Mann-Whitney U"
                                     
                                 # Call analyze_variable
                                 try:
@@ -752,11 +821,11 @@ def render_dashboard(df, config):
 
                 else: # Global Dependency Scan
                     st.markdown("""
-                    **Global Missingness Dependency Scan**
-                    
-                    This tool systematically tests all pairs of variables to identify:
-                    1.  **Value Impacts**: Does the *value* of a predictor affect the missingness of a target?
-                    2.  **Pattern Correlations**: Is the *missingness* of a predictor linked to the missingness of a target?
+                    **Scan of the whole dataset**
+
+                    Each variable with missing values is tested against each selected variable, in two ways:
+                    1.  **Values**: do the values of the second variable differ between the rows where the first is missing and those where it is observed?
+                    2.  **Missingness**: are the two variables missing in the same rows more often, or less often, than chance would give?
                     """)
                     
                     with st.expander("Scan Configuration", expanded=True):
@@ -779,11 +848,14 @@ def render_dashboard(df, config):
                         # Test Preference
                         c1, c2 = st.columns(2)
                         with c1:
-                            scan_test_pref = st.selectbox("Test Preference", ["Auto-Detect", "Force Parametric", "Force Non-Parametric"], persist_state="page", key="scan_test_pref")
+                            # the values are those the session keeps; each is shown as what it runs, and the first
+                            # is the rule of the group comparisons, said with its reason (SCAN_TESTS_HELP)
+                            scan_test_pref = st.selectbox("Test Preference", list(SCAN_TESTS), format_func=SCAN_TESTS.get, persist_state="page", key="scan_test_pref", help=SCAN_TESTS_HELP)
                         with c2:
-                            scan_correction = st.selectbox("Multiple Testing Correction", ["None", "Bonferroni", "Benjamini-Hochberg (FDR)"], index=2, persist_state="page", key="scan_correction")
-                        
-                    if st.button("Run Global Scan"):
+                            scan_correction = st.selectbox("Multiple Testing Correction", list(SCAN_CORRECTIONS), index=2, persist_state="page", key="scan_correction")
+                        st.caption(SCAN_TESTS_NOTE)
+
+                    if st.button("Run the scan"):
                         if not scan_targets or not scan_predictors:
                             st.error("Please select at least one target and one predictor.")
                         else:
@@ -794,47 +866,34 @@ def render_dashboard(df, config):
                                 progress_bar.progress(p)
                                 status_text.text(f"Scanning... {int(p*100)}%")
                                 
-                            with st.spinner("Running Global Dependency Scan... (This may take a moment)"):
+                            with st.spinner("Scanning the whole dataset... (This may take a moment)"):
+                                # the engine adjusts over every test it performed (biostats.missing): the page once
+                                # computed the correction again on its table
                                 scan_results = au.scan_missingness_dependencies(
-                                    df, 
-                                    target_cols=scan_targets, 
+                                    df,
+                                    target_cols=scan_targets,
                                     predictor_cols=scan_predictors,
                                     test_preference=scan_test_pref,
-                                    progress_callback=update_progress
+                                    progress_callback=update_progress,
+                                    correction=SCAN_CORRECTIONS[scan_correction],
                                 )
-                                
+
                             status_text.empty()
                             progress_bar.empty()
-                            
+
                             if scan_results.empty:
                                 st.info("No testable target/predictor pairs (groups too small or too few observed values).")
                             else:
-                                # Apply Correction
-                                if scan_correction != "None":
-                                    p_values = scan_results["P-Value"].fillna(1.0).values
-                                    if scan_correction == "Bonferroni":
-                                        reject, pvals_corrected, _, _ = smt.multipletests(p_values, method='bonferroni')
-                                    else:  # Benjamini-Hochberg (FDR), the last correction offered
-                                        reject, pvals_corrected, _, _ = smt.multipletests(p_values, method='fdr_bh')
-                                    
-                                    scan_results["P-Value (Adj)"] = pvals_corrected
-                                    scan_results["Significant"] = ["Yes" if p < 0.05 else "No" for p in pvals_corrected]
-                                    
-                                    # Filter for significant after correction?
-                                    # Or just show all? The user asked for "big table of significant associations".
-                                    # Let's show all but sort by adjusted p-value.
-                                    scan_results = scan_results.sort_values("P-Value (Adj)")
-                                else:
-                                    scan_results["Significant"] = ["Yes" if p < 0.05 else "No" for p in scan_results["P-Value"]]
-                                    scan_results = scan_results.sort_values("P-Value")
+                                scan_results, sentence, note = scan_shown(scan_results, scan_correction)
+                                st.info(sentence)
+                                st.caption(note)
 
-                                st.success(f"Found {len(scan_results[scan_results['Significant'] == 'Yes'])} significant dependencies (Adjusted p < 0.05) out of {len(scan_results)} tests.")
-                                st.caption("Every performed test is listed; the adjustment controls the whole family shown here. Associations are not causal claims.")
-                                
-                                # Display Table
+                                # Display Table. "Direction" is given room: the grid sized it on its first rows, which
+                                # are short or empty, and cut a numeric row's sentence
                                 st.dataframe(
                                     scan_results.style.format({"P-Value": "{:.4f}", "P-Value (Adj)": "{:.4f}"}),
-                                    width='stretch'
+                                    width='stretch',
+                                    column_config={"Direction": st.column_config.TextColumn("Direction", width="large")},
                                 )
                                 
                                 # Download
@@ -853,7 +912,7 @@ def render_dashboard(df, config):
     # --- Tab 2: Validity (Outliers) ---
     with tab2:
         st.subheader("Numerical Outlier Detection")
-        st.markdown("Detect outliers using various statistical methods. The selected method will be used to calculate the **Statistical Validity** score.")
+        st.markdown(f"Flag outliers by one of six methods. The method chosen here is the one the **{OUTLIER_FREE}** score counts.")
         
         numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
         
@@ -962,10 +1021,12 @@ def render_dashboard(df, config):
                 
                 # Display the scorecard value (same as Health Scorecard above)
                 # This ensures alignment between Tab 2 and the scorecard
-                scorecard_validity = metrics.get("Statistical Validity", 100.0)
+                # no default of 100: a score that is not there (an audit kept under another name through a reload
+                # of the code) read "100.00%"
+                scorecard_validity = metrics.get(OUTLIER_FREE)
                 st.metric(
-                    "Statistical Validity Score (from Health Scorecard)", 
-                    f"{scorecard_validity:.2f}%",
+                    f"{OUTLIER_FREE} (the scorecard's score)",
+                    "not computed" if scorecard_validity is None else f"{scorecard_validity:.2f}%",
                     help=(
                         f"Based on the {detection_method} method, on every numeric column: the value of the Health "
                         "Scorecard above."

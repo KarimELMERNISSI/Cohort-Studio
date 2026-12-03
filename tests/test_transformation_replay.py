@@ -177,3 +177,27 @@ def test_famd_takes_an_integer_column_as_a_number_and_refuses_a_date() -> None:
     dated = df.assign(visit=pd.date_range("2024-01-01", periods=len(df), freq="D"))
     with pytest.raises(ValueError, match="a date"):
         apply_variable_transformation(dated, {**_params("famd"), "columns": ["age", "arm", "visit"]})
+
+
+def test_the_logarithm_says_that_it_is_of_x_plus_one() -> None:
+    """ "Natural Logarithm Transformation" computes ln(x + 1): a reader who goes back with exp(value) gets x + 1, and
+    ln(0.8) = -0.22 where the column holds 0.59. The recorded name stays (the traces hold it and the new column is
+    named after it); the page's label, the step's description and the trace report say what is computed."""
+    from enrich.transformation_logic import (
+        LOG_PLUS_ONE,
+        TRANSFORMATIONS,
+        report_params,
+        transformation_label,
+    )
+
+    assert LOG_PLUS_ONE == "Natural Logarithm Transformation" == CONFIGS["log"]["transformation"]
+    values = pd.Series([0.0, 0.8, 1.0, 9.0])
+    np.testing.assert_allclose(TRANSFORMATIONS[LOG_PLUS_ONE](values), np.log1p(values))
+    assert "x + 1" in transformation_label(LOG_PLUS_ONE) and "ln(x + 1)" in transformation_label(LOG_PLUS_ONE)
+    assert transformation_label("Z-Score Standardization") == "Z-Score Standardization"
+    # the column keeps the name a replay expects, and the report adds what the name leaves out
+    new = apply_variable_transformation(_cohort(), _params("log"))
+    assert list(new) == ["weight_Natural_Logarithm_Transformation"]
+    shown = report_params(_params("log"))
+    assert shown["transformation"] == LOG_PLUS_ONE and shown["computes"] == "ln(x + 1)"
+    assert "computes" not in report_params(_params("z_score"))

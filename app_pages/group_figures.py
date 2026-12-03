@@ -1,6 +1,6 @@
 """
 The figures of a group comparison (Analyze > Hypothesis tests, the detailed view), built to be read side by side:
-- the distribution of each group (box plot, with the significance brackets and n);
+- the distribution of each group (box plot, with n and the brackets of the pairs the result above it gives under 0.05);
 - the mean of each group with its 95% confidence interval;
 - the histograms, as the percentage of each group, so that groups of different sizes compare;
 - a normal Q-Q plot of each group, standardised within the group, which matches the normality check of each group
@@ -19,6 +19,7 @@ import plotly.graph_objects as go
 from scipy import stats
 
 import utils.visualization_utils as vu
+from biostats.descriptive import mean_ci
 from ui.theme import OKABE_ITO, PLOTLY_TEMPLATE_NAME, plotly_template
 
 HEIGHT = 380
@@ -42,6 +43,36 @@ def _values(df: pd.DataFrame, group: str, target: str) -> dict[str, np.ndarray]:
     }
 
 
+def pairs_of_the_result(
+    levels: list[str],
+    *,
+    p_value: float | None = None,
+    pairwise: pd.DataFrame | None = None,
+    alpha: float = 0.05,
+) -> list[tuple[int, int, float]]:
+    """
+    The brackets of the box plot, taken from the result shown above it, as ``(first group, second group, p)`` with the
+    groups by their place in ``levels`` (the box plot's order): for two groups the p-value of the test in the result
+    card; for three or more the adjusted p-values of the pairwise table (``group_1``, ``group_2``, ``p_adj``). Only
+    the pairs under ``alpha``, the smallest p-value first.
+
+    The brackets were computed apart, by pairwise Welch t-tests adjusted with the summary table's correction (not at
+    all when that correction was "None"), whatever test the result used: a figure marked a pair at p = 0.046 that
+    the Games-Howell table beside it gave at 0.11.
+    """
+    place = {level: i for i, level in enumerate(levels)}
+    pairs: list[tuple[int, int, float]] = []
+    if pairwise is not None and len(levels) > 2:
+        for first, second, p in zip(
+            pairwise["group_1"], pairwise["group_2"], pairwise["p_adj"], strict=True
+        ):
+            if str(first) in place and str(second) in place and pd.notna(p) and float(p) < alpha:
+                pairs.append((place[str(first)], place[str(second)], float(p)))
+    elif len(levels) == 2 and p_value is not None and pd.notna(p_value) and float(p_value) < alpha:
+        pairs.append((0, 1, float(p_value)))
+    return sorted(pairs, key=lambda pair: pair[2])
+
+
 def _style(fig: go.Figure, title: str) -> go.Figure:
     plotly_template()
     fig.update_layout(
@@ -59,7 +90,8 @@ def _style(fig: go.Figure, title: str) -> go.Figure:
 def box_figure(
     df: pd.DataFrame, group: str, target: str, *, significant_pairs=None, reference: float | None = None
 ) -> go.Figure | None:
-    """Each group's distribution, its mean as a dashed line, the significance brackets and n under each box."""
+    """Each group's distribution, its mean as a dashed line, the significance brackets and n under each box. The
+    pairs of three groups or more carry adjusted p-values (``pairs_of_the_result``), and their brackets say so."""
     plotly_template()  # registered before the helper below names it
     levels = group_order(df, group)
     colors = group_colors(levels)
@@ -68,6 +100,7 @@ def box_figure(
         group_col=group,
         value_col=target,
         significant_pairs=significant_pairs or [],
+        adjusted=len(levels) > 2,
         title="",
         y_label=target,
         palette=[colors[level] for level in levels],
@@ -86,23 +119,39 @@ def box_figure(
 
 
 def means_figure(df: pd.DataFrame, group: str, target: str, *, reference: float | None = None) -> go.Figure:
-    """The mean of each group with its 95% confidence interval (t distribution)."""
+    """
+    The mean of each group with its 95% confidence interval (t distribution; biostats.descriptive.mean_ci, the
+    interval the line plot of Visualize draws for a period). A group of one value, or whose values are all equal, has
+    its mean and no interval: it drew a bar of no width, and its tooltip read "95% CI 150 to 150".
+    """
     rows = []
     for level, values in _values(df, group, target).items():
-        n = len(values)
-        mean = float(np.mean(values)) if n else float("nan")
-        half = float(stats.t.ppf(0.975, n - 1) * np.std(values, ddof=1) / np.sqrt(n)) if n > 1 else 0.0
-        rows.append((level, n, mean, half))
+        mean, n, low, high = mean_ci(values)
+        rows.append((level, n, mean, low, high))
     colors = group_colors([r[0] for r in rows])
+    said = [
+        f"mean {mean:.3g}<br>95% CI {low:.3g} to {high:.3g}"
+        if np.isfinite(low)
+        else f"mean {mean:.3g}<br>no interval: {'one value' if n < 2 else 'all values equal'}"
+        for _, n, mean, low, high in rows
+    ]
     fig = go.Figure(
         go.Scatter(
-            x=[f"{level}<br>n = {n}" for level, n, _, _ in rows],
-            y=[mean for _, _, mean, _ in rows],
-            error_y={"type": "data", "array": [half for *_, half in rows], "thickness": 2, "width": 8},
+            x=[f"{level}<br>n = {n}" for level, n, *_ in rows],
+            y=[mean for _, _, mean, _, _ in rows],
+            # no bar where there is no interval (a missing value draws none); in the brackets' grey, which reads on
+            # the dark background (the default did not)
+            error_y={
+                "type": "data",
+                "array": [high - mean if np.isfinite(high) else None for _, _, mean, _, high in rows],
+                "thickness": 2,
+                "width": 8,
+                "color": vu.BRACKET_COLOR,
+            },
             mode="markers",
             marker={"size": 12, "color": [colors[level] for level, *_ in rows]},
-            customdata=[[mean - half, mean + half] for _, _, mean, half in rows],
-            hovertemplate="%{x}<br>mean %{y:.3g}<br>95% CI %{customdata[0]:.3g} to %{customdata[1]:.3g}<extra></extra>",
+            text=said,
+            hovertemplate="%{x}<br>%{text}<extra></extra>",
             showlegend=False,
         )
     )
@@ -177,5 +226,6 @@ __all__ = [
     "group_order",
     "histogram_figure",
     "means_figure",
+    "pairs_of_the_result",
     "qq_figure",
 ]

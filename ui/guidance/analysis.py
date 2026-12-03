@@ -11,8 +11,9 @@ categorical ones), so the plan says exactly what Run will do.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -44,8 +45,9 @@ HELP: dict[str, str] = {
     "variables); Bonferroni is the conservative classic. Raw and adjusted p-values are both shown.",
     "detail_variable": "Opens the full result for one variable: estimate with its confidence interval, effect size, "
     "pairwise comparisons, the 2x2 measures for a binary outcome, plots and assumption checks.",
-    "detail_test": "Auto-Detect repeats the choice made above. Pick another test only to check robustness (for "
-    "example a rank test next to Welch's test) and report the pre-specified one.",
+    "detail_test": "Auto-Detect runs the application's rule: the summary row's test, unless a family was forced "
+    "there for the numeric variables. Pick another test only to check robustness (for example a rank test next to "
+    "Welch's test) and report the pre-specified one.",
     "ref_value": "Clinical threshold or normal-range limit drawn on the plots, in the variable's unit.",
     "ref_label": "Text shown next to the reference line.",
     "ref_show": "Draws the reference line on the distribution and means charts.",
@@ -56,7 +58,9 @@ HELP: dict[str, str] = {
     "Do not adjust for consequences of the group (mediators). Rule of thumb: at least 10 to 20 complete "
     "observations per model parameter.",
     # z-scores
-    "z_mean": "Published reference mean, in the variable's unit (population norm tables, growth charts).",
+    # one value for every participant: a reference that changes with age or sex (growth charts) is not this tab's
+    "z_mean": "Published reference mean, in the variable's unit, for a population like these participants: one value "
+    "for all of them.",
     "z_sd": "Published reference standard deviation, in the same unit; must be positive.",
     "z_group_by": "Splits the Z-score comparison by this variable.",
     "z_sort": "Order of the participants (rows) in the heatmap.",
@@ -91,7 +95,7 @@ HELP: dict[str, str] = {
     "es_anova_scale": "Cohen's f (0.10 small, 0.25 medium, 0.40 large) or eta squared, the share of the outcome's "
     "variance explained by the groups (0.01, 0.06, 0.14).",
     "es_anova": "The smallest effect worth detecting, on the chosen scale.",
-    "es_kw_scale": "Cohen's f equivalent (0.10 small, 0.25 medium, 0.40 large) or epsilon squared, the rank-based "
+    "es_kw_scale": "Cohen's f equivalent (0.10 small, 0.25 medium, 0.40 large) or eta squared (H), the rank-based "
     "share of variance explained (0.01, 0.06, 0.14).",
     "es_chi2_scale": "Cohen's w (0.1 small, 0.3 medium, 0.5 large) or Cramer's V, converted with the table "
     "dimension.",
@@ -144,18 +148,19 @@ TAB_GUIDE: tuple[TabGuide, ...] = (
     TabGuide(
         "Z-Score & Reference",
         "How far are values from a reference population?",
-        "Lab or growth values against controls or published norms.",
+        "A marker against the cohort's controls, or against a published mean and SD.",
     ),
     TabGuide(
         "Test Guide & Education",
         "Which test fits my question, and how do I read the results?",
-        "Decision tree, effect-size conventions, p-values and errors.",
+        "How the application chooses a test, effect-size conventions, p-values and errors.",
     ),
 )
 
 # Notes shown when a test is chosen by hand in the detailed view.
 TEST_NOTES: dict[str, str] = {
-    "Auto-Detect": "Same choice as the summary table.",
+    "Auto-Detect": "The application's rule. For a numeric variable, the summary row differs if a family was forced "
+    "there.",
     "Student's t-test": "Assumes equal variances in both groups; prefer Welch's test unless they are known to be equal.",
     "Welch's t-test": "Compares means without assuming equal variances; the default for two groups.",
     "Mann-Whitney U": "Rank-based: compares the distributions, robust to outliers and skew; reports the "
@@ -268,17 +273,21 @@ def _categorical_test(df: pd.DataFrame, group_col: str, target: str) -> tuple[st
             "Fisher's exact test",
             f"{small} expected count(s) below 5; the odds ratio and what the design supports, in the detail",
         )
+    # Pearson's, without continuity correction: the test the engine runs (utils.analysis_utils.analyze_variable)
     if small:
         return (
-            "Chi-square",
+            "Pearson chi-square",
             f"{small} of {expected.size} expected counts below 5: sparse table, merge categories if you can",
         )
     if table.shape == (2, 2):
         return (
-            "Chi-square",
+            "Pearson chi-square",
             "2x2 table; the odds ratio and what the design supports, in the detail",
         )
-    return "Chi-square", f"{table.shape[0]}x{table.shape[1]} table, all expected counts at least 5"
+    return (
+        "Pearson chi-square",
+        f"{table.shape[0]}x{table.shape[1]} table, all expected counts at least 5",
+    )
 
 
 def plan_group_comparison(
@@ -580,6 +589,211 @@ def p_superiority_from_d(d: float) -> float:
     return float(stats.norm.cdf(d / math.sqrt(2)))
 
 
+# ----------------------------------------------------------------------------- the Power tab's import
+
+# the calculators of the Power tab, as its "Statistical Test" selector names them
+POWER_T, POWER_MWU = "T-Test (Independent)", "Mann-Whitney U (Non-parametric)"
+POWER_ANOVA, POWER_KW, POWER_CHI2 = (
+    "ANOVA (One-way)",
+    "Kruskal-Wallis (Non-parametric)",
+    "Chi-Square",
+)
+POWER_CALCULATORS = (POWER_T, POWER_MWU, POWER_ANOVA, POWER_KW, POWER_CHI2)
+# the calculator a result opens, by the name its summary row gives the test: the engine's own names
+# (biostats.inference.DISPLAY_NAMES) and the two of a categorical outcome (utils.analysis_utils.analyze_variable)
+_POWER_CALCULATOR_OF = {
+    DISPLAY_NAMES["welch"]: POWER_T,
+    DISPLAY_NAMES["student"]: POWER_T,
+    DISPLAY_NAMES["mannwhitney"]: POWER_MWU,
+    DISPLAY_NAMES["welch_anova"]: POWER_ANOVA,
+    DISPLAY_NAMES["anova"]: POWER_ANOVA,
+    DISPLAY_NAMES["kruskal"]: POWER_KW,
+    "Chi-Square": POWER_CHI2,
+    "Fisher's Exact": POWER_CHI2,
+}
+NO_CALCULATOR = "This result has no matching calculator here: enter the effect size by hand."
+NO_EFFECT = (
+    "This result has no effect size the calculator takes, so none was loaded: the value below is the default or the "
+    "last one entered. Enter the smallest effect worth detecting."
+)
+# under the effect size of the calculator, while the last import loaded none into it: the field kept the default,
+# or the effect of the result imported before, and read as this result's (w = 0.300 for every 2x2 table)
+NOT_LOADED = "Not loaded from the result: this value is the default or the last one entered."
+# every session key the import can write, named once: each is declared in ui/keys.py, and a test holds what
+# power_prefill returns to this set (the page writes the keys through a variable, which the gate cannot read)
+POWER_KEYS = frozenset(
+    {
+        "es_ttest",
+        "ratio_ttest",
+        "n1_ttest",
+        "es_type_mwu",
+        "mwu_p_xy",
+        "es_input_Rank-Biserial r",
+        "es_input_Cohen's d (approx)",
+        "ratio_mwu",
+        "n1_mwu",
+        "es_type_anova",
+        "es_anova",
+        "k_anova",
+        "n_per_group_anova",
+        "es_type_kw",
+        "es_kw",
+        "k_kw",
+        "n_per_group_kw",
+        "es_type_chi2",
+        "chi2_w",
+        "es_chi2_input",
+        "n_total_chi2",
+        "min_dim_chi2",
+        "power_chi2_min_dim",
+        "df_chi2",
+    }
+)
+
+
+def odds_ratio_note(row: Mapping[str, Any]) -> str:
+    """What the import says of a 2x2 row, whose effect is an odds ratio: no input takes it, and how to get Cohen's
+    w, with the row's own numbers when its test is Pearson's chi-square (Fisher's exact test has no statistic)."""
+    worked = ""
+    info = row.get("Sample Info") or {}
+    if str(row.get("Test Used")) == "Chi-Square":
+        try:
+            chi2, n = float(row["Statistic"]), int(info["N_Total"])
+        except KeyError, TypeError, ValueError:
+            chi2, n = float("nan"), 0
+        if math.isfinite(chi2) and chi2 >= 0 and n > 0:
+            worked = f" (here √({chi2:.2f} / {n:,}) = {math.sqrt(chi2 / n):.2f})"
+    return (
+        "An odds ratio does not give Cohen's w, so none was loaded: the w below is not this result's. Enter yours: "
+        f"for a 2x2 table, w = √(χ² / N), with N its number of participants{worked}; or choose 'Expected event "
+        "proportions' and give the share with the event in each group."
+    )
+
+
+@dataclass(frozen=True)
+class PowerPrefill:
+    """What a result of the Analysis tab gives the Power tab: the calculator to open, the values of its inputs by
+    their session keys, whether its effect size was loaded, and what to say of the import (what was loaded, or why
+    the effect size is left to the user)."""
+
+    calculator: str
+    state: dict[str, object]
+    note: str = ""
+    loaded: bool = True
+
+
+def power_prefill(row: Mapping[str, Any]) -> PowerPrefill | None:
+    """
+    The Power tab's calculator and inputs for one summary row of the Analysis tab (``utils.analysis_utils.
+    analyze_variable``), or None when no calculator matches the row's test.
+
+    The effect is read by the name the engine gives it and loaded on its own scale: a rank-biserial r as r (the
+    calculator works with P(X < Y) = (|r| + 1) / 2), eta squared and eta squared (H) as shares of variance (the
+    calculator turns them into Cohen's f = sqrt(e / (1 - e))), Hedges' g or Cohen's d as d, Cramer's V with the
+    table's dimension. The page compared names the engine never gives ("Rank-Biserial r", "ANOVA", "Epsilon
+    Squared"): r = 0.6 was loaded as P(X < Y) = 0.6 where it stands for 0.8, eta squared (H) = 0.187 as f = 0.187
+    where it is f = 0.48, and a Welch or one-way ANOVA opened no calculator. An effect that is not known, or that no
+    input takes (an odds ratio), is left to the user and said: 0.5 or 0.3 was loaded in its place. The note says what
+    was loaded as well, and ``loaded`` whether the effect size was.
+
+    The note names the value as the calculator's field does, and says what the import changed: a Hedges' g of
+    -0.043 goes into the field "Cohen's d" as 0.043 (the calculators take the size of an effect, without its sign),
+    and the note read "Hedges' g 0.043" between the result's "-0.043" and the field's "Cohen's d".
+    """
+    calculator = _POWER_CALCULATOR_OF.get(str(row.get("Test Used", "")))
+    if calculator is None:
+        return None
+    try:
+        signed = float(row.get("Effect Size", float("nan")))
+    except TypeError, ValueError:
+        signed = float("nan")
+    effect = abs(signed)
+    known = math.isfinite(effect)
+    name = str(row.get("Effect Type", "")).lower()
+    standardised = "hedges" in name or "cohen" in name
+    info = row.get("Sample Info") or {}
+    state: dict[str, object] = {}
+    loaded, sized, note = False, False, ""
+    field = ""  # the calculator's name for the value loaded, where it may not be the result's
+
+    def structure(keys: Mapping[str, str]) -> None:
+        """The group sizes the row holds, under the calculator's keys."""
+        nonlocal sized
+        for source, key in keys.items():
+            if source in info:
+                state[key] = float(info[source]) if source == "Ratio" else int(info[source])
+                sized = True
+
+    if calculator == POWER_T:
+        if known and standardised:
+            state["es_ttest"], loaded, field = effect, True, "Cohen's d"
+        structure({"Ratio": "ratio_ttest", "N1": "n1_ttest"})
+    elif calculator == POWER_MWU:
+        if known and "rank-biserial" in name:
+            state |= {
+                "es_type_mwu": "Rank-Biserial r",
+                "mwu_p_xy": (effect + 1) / 2,
+                "es_input_Rank-Biserial r": effect,
+            }
+            loaded = True
+        elif known and standardised:
+            state |= {
+                "es_type_mwu": "Cohen's d (approx)",
+                "mwu_p_xy": p_superiority_from_d(effect),
+                "es_input_Cohen's d (approx)": effect,
+            }
+            loaded, field = True, "Cohen's d (approx)"
+        structure({"Ratio": "ratio_mwu", "N1": "n1_mwu"})
+    elif calculator in (POWER_ANOVA, POWER_KW):
+        rank = calculator == POWER_KW
+        # each calculator's keys, and the name its input has for a share of variance
+        scale, value, groups, per_group, share = (
+            ("es_type_kw", "es_kw", "k_kw", "n_per_group_kw", "Epsilon Squared")
+            if rank
+            else ("es_type_anova", "es_anova", "k_anova", "n_per_group_anova", "Eta Squared")
+        )
+        if known and effect < 1 and name == ("eta squared (h)" if rank else "eta squared"):
+            state |= {scale: share, value: effect}
+            loaded = True
+        structure({"k_Groups": groups})
+        if info.get("k_Groups") and "N_Total" in info:
+            state[per_group] = int(int(info["N_Total"]) / int(info["k_Groups"]))
+    else:
+        min_dim = int(info.get("Min_Dim", 1))
+        if known and "cramer" in name:
+            state |= {
+                "es_type_chi2": "Cramer's V",
+                "chi2_w": effect * math.sqrt(min_dim),
+                "es_chi2_input": effect,
+            }
+            loaded = True
+        elif "odds" in name:
+            note = odds_ratio_note(row)
+        structure({"N_Total": "n_total_chi2"})
+        # the two keys of the table's dimension: the value kept, and its input's own (an input already on screen
+        # ignores a default)
+        state |= {"min_dim_chi2": min_dim, "power_chi2_min_dim": min_dim}
+        if "N_Cats" in info:
+            state["df_chi2"] = max(1, int(info["N_Cats"]) - 1)
+    if loaded:
+        # said as well: the page reruns, and nothing told which calculator had opened or that fields a screen lower
+        # had changed. The value is named as its field names it, with the result's own name where that differs and
+        # a sign that was left out
+        result_name = str(row.get("Effect Type"))
+        unsigned = ", without its sign" if signed < 0 else ""
+        if field and field.lower() != result_name.lower():
+            what = f"{field} {effect:.3f}: the result's {result_name}{unsigned}"
+        elif unsigned:
+            what = f"{result_name} {effect:.3f}: the result's value{unsigned}"
+        else:
+            what = f"{result_name} {effect:.3f}"
+        note = (
+            f"Loaded into the {calculator} calculator below: the effect size ({what})"
+            f"{' and the sample sizes' if sized else ''}."
+        )
+    return PowerPrefill(calculator, state, note or NO_EFFECT, loaded)
+
+
 # ----------------------------------------------------------------------------- plain-language results
 
 
@@ -623,6 +837,10 @@ def power_sentence(effect: str, power: float, *, sample: str) -> str:
 
 __all__ = [
     "HELP",
+    "NOT_LOADED",
+    "NO_CALCULATOR",
+    "POWER_CALCULATORS",
+    "POWER_KEYS",
     "TAB_GUIDE",
     "TEST_NOTES",
     "Advice",
@@ -630,6 +848,7 @@ __all__ = [
     "AncovaCheck",
     "CorrectionAdvice",
     "PlannedTest",
+    "PowerPrefill",
     "TabGuide",
     "ancova_check",
     "cohens_d_from_means",
@@ -638,6 +857,7 @@ __all__ = [
     "p_superiority_from_d",
     "parse_numbers",
     "plan_group_comparison",
+    "power_prefill",
     "power_sentence",
     "recommend_correction",
     "sample_size_sentence",

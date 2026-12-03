@@ -14,12 +14,36 @@ from manage.report_tables import SMALL, _pooled_blocks, result_blocks
 
 
 def test_the_logistic_auc_is_reported_as_apparent() -> None:
-    # computed on the data the model was fitted to, the AUC overstates the discrimination in new patients (M5)
+    # computed on the data the model was fitted to, the AUC overstates the discrimination in new participants (M5)
     fitted = logistic_regression(spector.load_pandas().data, "GRADE", ["GPA", "TUCE", "PSI"], event_level="1.0")
     blocks = result_blocks(fitted)
     assert any(f"{APPARENT_AUC} = " in line for line in blocks.lines)
-    assert APPARENT_AUC_NOTE in blocks.lines
+    assert APPARENT_AUC_NOTE in blocks.lines and "new participants" in APPARENT_AUC_NOTE
     assert not any(line.startswith("AUC") or ", AUC =" in line for line in blocks.lines)
+
+
+def test_the_cox_concordance_is_reported_as_apparent() -> None:
+    """The page reads "Concordance (apparent)"; the dossier wrote "concordance = 0.71" with no word that it is
+    computed on the data the model was fitted to."""
+    from dataclasses import replace
+
+    from biostats.survival import APPARENT_CONCORDANCE, APPARENT_CONCORDANCE_NOTE, cox_regression
+
+    rows = pd.DataFrame(
+        {
+            "time": [*range(1, 13), 2, 5, 9, 14, 3, 7],
+            "event": [1, 0] * 6 + [1, 1, 1, 0, 1, 1],
+            "age": [50, 61, 47, 58, 66, 52, 70, 49, 55, 63, 59, 68, 72, 75, 69, 51, 77, 64],
+        }
+    )
+    fitted = cox_regression(rows, "time", "event", ["age"], diagnostics=False)
+    # the concordance is lifelines' (an optional library): the dossier's words are checked with a value set here
+    with_value = result_blocks(replace(fitted, concordance=0.71))
+    assert f", {APPARENT_CONCORDANCE} = 0.71" in with_value.lines[0]
+    assert ", concordance = " not in with_value.lines[0]
+    assert APPARENT_CONCORDANCE_NOTE in with_value.lines and "new participants" in APPARENT_CONCORDANCE_NOTE
+    without = result_blocks(replace(fitted, concordance=None))
+    assert "concordance" not in " ".join(without.lines)
 
 
 def _two_groups() -> pd.DataFrame:
@@ -81,6 +105,22 @@ def test_a_group_comparison_gives_the_number_analysed_of_each_variable() -> None
     before = [{k: v for k, v in row.items() if k not in ("N", "N per group")} for row in rows]
     earlier = result_blocks({"results": before, "group": "arm"}).tables[0][1]
     assert list(earlier["n"]) == ["", ""] and list(earlier["n by group"]) == ["", ""]
+
+
+def test_the_dossier_says_which_chi_square_a_table_s_p_value_is() -> None:
+    """The stored name, "Chi-Square", says nothing of the continuity correction: a reader who checks 0.0015 with R's
+    chisq.test, which applies Yates' correction to a 2x2 table, finds 0.0019."""
+    rows = [
+        {"Variable": "hf_hospitalisation", "Test Used": "Chi-Square", "P-Value": 0.0015},
+        {"Variable": "angioedema", "Test Used": "Fisher's Exact", "P-Value": 0.057},
+        {"Variable": "sbp_6m", "Test Used": "Welch's t-test", "P-Value": 0.01},
+    ]
+    table = result_blocks({"results": rows, "group": "arm", "correction": "None"}).tables[0][1]
+    assert list(table["Test"]) == [
+        "Pearson chi-square (no continuity correction)",
+        "Fisher's exact test",
+        "Welch's t-test",
+    ]
 
 
 def test_a_stamp_says_the_range_of_rows_of_a_result_of_several_analyses() -> None:

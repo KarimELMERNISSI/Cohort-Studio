@@ -371,7 +371,7 @@ component.
 | --- | --- |
 | **Z-Score Standardization** | Mean = 0, Std = 1. |
 | **Min-Max Normalization** | Scaled to [0, 1]. |
-| **Natural Logarithm Transformation** | log(x + 1). |
+| **Natural logarithm of x + 1** | ln(x + 1); back with exp(value) - 1. Recorded in the trace as *Natural Logarithm Transformation*. For ln(x), write the formula `np.log(x)` in *Variable Computation*. |
 
 #### Statistics
 

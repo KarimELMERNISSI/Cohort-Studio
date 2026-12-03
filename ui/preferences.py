@@ -8,7 +8,7 @@ which seeding never fires. A choice that is no longer offered (a model the provi
 server cannot run) is not used: the page says which, and the file keeps it until the user chooses again.
 
 The order of a choice is the session's (the control, or the running engine), then the preference, then the server's
-setting, then the default. No key, password or consent is ever saved (audit E6).
+setting, then the default. No key, password or confirmation is ever saved (audit E6).
 """
 
 from __future__ import annotations

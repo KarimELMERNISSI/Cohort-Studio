@@ -19,6 +19,7 @@ from scipy import stats
 from statsmodels.stats.multitest import multipletests
 
 from biostats.effect_sizes import cramers_v
+from biostats.inference import recommend
 
 Correction = Literal["none", "bonferroni", "holm", "fdr_bh"]
 TestPreference = Literal["auto", "parametric", "nonparametric"]
@@ -35,7 +36,7 @@ COLUMNS = [
     "Direction",
     "n_missing",
     "n_observed",
-    "Conclusion",
+    "Compared",
 ]
 
 _PREFERENCE_ALIASES = {
@@ -92,20 +93,24 @@ def _phi(table: pd.DataFrame) -> float:
 def _numeric_test(
     g_missing: pd.Series, g_observed: pd.Series, preference: str
 ) -> tuple[str, float]:
+    """
+    The test of a numeric variable between the rows where the target is missing and those where it is observed.
+
+    "auto" follows the rule of the group comparisons (:func:`biostats.inference.recommend`): Welch's t-test, and the
+    Mann-Whitney test only when a group has fewer than 15 values and one is strongly skewed. It once chose by a
+    Shapiro-Wilk test in each group: a test chosen by a pre-test on the same data no longer has the error rate it
+    states, and "Auto-Detect" then meant another rule here than on the analysis pages (two mildly skewed groups of
+    500 values went to Mann-Whitney every time).
+    """
     use_parametric = preference == "parametric"
     if preference == "auto":
-        normal = True
-        for g in (g_missing, g_observed):
-            if len(g) < 3 or len(g) > 5000:
-                normal = len(g) > 5000
-                if not normal:
-                    break
-                continue
-            try:
-                normal = normal and stats.shapiro(g)[1] >= 0.05
-            except Exception:
-                normal = False
-        use_parametric = normal
+        kind, _ = recommend(
+            {
+                "missing": g_missing.to_numpy(dtype=float),
+                "observed": g_observed.to_numpy(dtype=float),
+            }
+        )
+        use_parametric = kind == "welch"
     if use_parametric:
         stat, p = stats.ttest_ind(g_missing, g_observed, equal_var=False, nan_policy="omit")
         return "Welch's t-test", float(p)
@@ -168,9 +173,13 @@ def scan_missingness_dependencies(
                             g_observed = pd.to_numeric(values[~groups], errors="coerce").dropna()
                             test_name, p = _numeric_test(g_missing, g_observed, preference)
                             effect = _cohens_d(g_missing, g_observed)
+                            # which of the two sample means is the higher, whatever the p-value: a description,
+                            # where "higher {pred} when {target} is missing" read as a finding on every row. The
+                            # word stands first: a table that cuts the cell at its width keeps it
                             direction = (
-                                "higher" if g_missing.mean() > g_observed.mean() else "lower"
-                            ) + f" {pred} when {target} is missing"
+                                f"{'higher' if g_missing.mean() > g_observed.mean() else 'lower'} mean of {pred} "
+                                f"in the rows where {target} is missing"
+                            )
                             effect_text = f"d = {effect:.2f}" if np.isfinite(effect) else ""
                         else:
                             table = pd.crosstab(values.astype(str), groups)
@@ -184,7 +193,9 @@ def scan_missingness_dependencies(
                                 test_name = "Chi-square test"
                             # the bias-corrected V, as every other Cramer's V the app shows
                             effect = cramers_v(table.to_numpy(dtype=float), n_boot=0).estimate
-                            direction = f"distribution of {pred} differs when {target} is missing"
+                            # a categorical variable has no direction, and "Effect" gives its V: the column read
+                            # "distribution of {pred} differs when {target} is missing" on every row (at p = 0.58)
+                            direction = ""
                             effect_text = (
                                 f"Cramer's V (bias-corrected) = {effect:.2f}"
                                 if np.isfinite(effect)
@@ -201,7 +212,8 @@ def scan_missingness_dependencies(
                                 "Direction": direction,
                                 "n_missing": n_missing,
                                 "n_observed": n_observed,
-                                "Conclusion": f"Values of {pred} differ between rows where {target} is missing and rows where it is observed (association, not causation).",
+                                # what the row tests, not what it found: every test is listed, whatever its p-value
+                                "Compared": f"{pred}: rows with {target} missing vs observed",
                             }
                         )
                     except Exception:
@@ -223,6 +235,10 @@ def scan_missingness_dependencies(
                         else:
                             test_name = "Chi-square test"
                         both = int((t_missing & p_missing).sum())
+                        # the rows the two would share if their gaps were unrelated: the test is two-sided and
+                        # "Effect" gives |phi|, so a row under 0.05 can be two variables missing apart (two assays
+                        # never taken together read "missing in the same rows", with phi = 1.00)
+                        expected_both = float(t_missing.sum()) * float(p_missing.sum()) / len(df)
                         rows.append(
                             {
                                 "Target Variable": target,
@@ -231,10 +247,10 @@ def scan_missingness_dependencies(
                                 "Test Used": test_name,
                                 "P-Value": float(p),
                                 "Effect": f"phi = {_phi(table):.2f}",
-                                "Direction": f"{both} rows missing both",
+                                "Direction": f"{both} rows missing both ({expected_both:.1f} expected if unrelated)",
                                 "n_missing": int(p_missing.sum()),
                                 "n_observed": int((~p_missing).sum()),
-                                "Conclusion": f"Missingness of {pred} is associated with missingness of {target}.",
+                                "Compared": f"{pred} missing vs {target} missing",
                             }
                         )
                 except Exception:

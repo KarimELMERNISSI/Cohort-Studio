@@ -42,12 +42,19 @@ from biostats.power import (
 from biostats.study_designs import DIFFERENCE, NNT, NOT_STATED, OFFERED, RATIO, design_named
 from biostats.zscores import reference_zscores
 from core.fingerprint import frame_fingerprint
-from ui.components import error_card, linked_tabs, no_dataset, result_card
+from ui.components import error_card, linked_tabs, no_dataset, page_link, result_card
 from ui.components.levels import show_level
 from ui.components.text import plain
 from ui.guidance import measures
 from ui.guidance.analysis import (
     HELP,
+    NO_CALCULATOR,
+    NOT_LOADED,
+    POWER_ANOVA,
+    POWER_CHI2,
+    POWER_KW,
+    POWER_MWU,
+    POWER_T,
     ancova_check,
     cohens_d_from_means,
     cohens_f_from_means,
@@ -55,12 +62,15 @@ from ui.guidance.analysis import (
     p_superiority_from_d,
     parse_numbers,
     plan_group_comparison,
+    power_prefill,
     power_sentence,
     sample_size_sentence,
 )
+from ui.guidance.numbers import fixed
 from ui.progress import mark_step
 from ui.results import CURRENT, provenance, recall, remember, status
 from ui.state import get_state
+from ui.theme import TOKENS
 from utils.export_utils import to_excel
 
 
@@ -71,6 +81,24 @@ def _effect_ok(effect_size) -> bool:
         return False
     return True
 
+
+
+def _import_said() -> dict | None:
+    """What the Power tab's last import said, while the result it loaded is the one selected in "Select Result to
+    Import": the calculator it opened, its note and whether the effect size was loaded."""
+    said = st.session_state.get("power_import_said")
+    if isinstance(said, dict) and said.get("result") == st.session_state.get("power_import_result"):
+        return said
+    return None
+
+
+def _not_loaded_here(calculator: str) -> None:
+    """Under the effect size of ``calculator``, when the last import opened it without an effect size: the field
+    keeps the default, or the effect of a result imported before, and read as this result's (w = 0.300 for every 2x2
+    table, a screen below the note that says so)."""
+    said = _import_said()
+    if said and said["calculator"] == calculator and not said["loaded"]:
+        st.caption(NOT_LOADED)
 
 
 def _prefilled_number_input(label, default, *, key, help, **kwargs):
@@ -127,6 +155,38 @@ def _render_twobytwo_controls(df, group_col, outcome_col, default_epi):
     except Exception as exc:
         st.error(f"2x2 analysis failed: {plain(exc, limit=500)}")
         return None
+
+
+def table_p_text(p) -> str:
+    """
+    A table's p-value as a sentence writes it after "p", with two significant figures from 0.001 to 0.01
+    ("= 0.0015"). To three decimals the three tests of the tutorial's own table all read "p = 0.002" (Pearson's
+    0.0015 and the Yates-corrected 0.0019 among them): the panel's line could not show which of them the summary row
+    holds, and the row and the tutorial read 0.0015.
+    """
+    try:
+        value = float(p)
+    except TypeError, ValueError:
+        return p_text(p)
+    return f"= {fixed(value, 4)}" if 0.001 <= value < 0.01 else p_text(p)
+
+
+def twobytwo_tests_line(epi) -> str:
+    """
+    The tests of a 2x2 table, under its measures: the main one first (Pearson's chi-square, or Fisher's exact test
+    when an expected count is below 5), which is the summary row's too, then the two others, each under its name.
+    The row once held the chi-square with Yates' correction and the panel Pearson's: two p-values for one table,
+    both called chi-square.
+    """
+    main = f"Test: {epi['primary_test']}, p {table_p_text(epi['primary_pvalue'])}"
+    others = {
+        "pearson": f"Pearson chi-square, p {table_p_text(epi['chi2_pvalue'])}",
+        "fisher": f"Fisher's exact test, p {table_p_text(epi['fisher_exact_pvalue'])}",
+        "yates": f"chi-square with Yates' continuity correction, p {table_p_text(epi.get('chi2_yates_pvalue'))}",
+    }
+    if str(epi["primary_test"]).startswith("Fisher"):
+        return f"{main} (an expected count is below 5). Also computed: {others['pearson']}; {others['yates']}."
+    return f"{main}. Also computed: {others['fisher']}; {others['yates']}."
 
 
 def _render_twobytwo_panel(epi, carried=None):
@@ -201,11 +261,7 @@ def _render_twobytwo_panel(epi, carried=None):
                     elif nnt_val is not None:
                         st.caption("95% CI not bounded (the risk-difference interval includes 0)")
         # p as the page's other results write it: with ":.4g" a small one read "1.5e-43"
-        st.caption(
-            f"Primary test: {epi['primary_test']}, p {p_text(epi['primary_pvalue'])} "
-            f"(Pearson chi-square p {p_text(epi['chi2_pvalue'])}; "
-            f"Fisher exact p {p_text(epi['fisher_exact_pvalue'])})."
-        )
+        st.caption(twobytwo_tests_line(epi))
 
     if epi.get("guidance"):
         st.markdown("##### Reading these measures")
@@ -244,6 +300,14 @@ TABS = (
     "Test Guide & Education",
 )
 TAB_KEY = "epi_tab"
+# The key of the Mann-Whitney calculator's effect input, one per scale it can be typed on (the input mirrors the
+# effect kept as P(X < Y)). The import of a result fills the two scales a result can give
+# (ui.guidance.analysis.power_prefill), so they are declared in ui/keys.py
+MWU_EFFECT_INPUT = {
+    "P(X < Y)": "es_input_P(X < Y)",
+    "Rank-Biserial r": "es_input_Rank-Biserial r",
+    "Cohen's d (approx)": "es_input_Cohen's d (approx)",
+}
 
 
 TRANSFORM_ATTR = "analysis_transformation"  # (name, the columns it changed), on the frame _transformed gives
@@ -762,12 +826,40 @@ def run_univariate_analysis(df, analyzer, transformed=False):
         
         with col_det2:
             detail_result = au.compare_variable_result(df_analysis_filtered, group_col, selected_detail, manual_test=selected_test_method) if is_numeric else None
+            # a table's test chosen by hand, when it is not the rule's: the summary row and the 2x2 panel under this
+            # line keep the rule's test, and the line says so (Fisher's 0.073 stood above a panel reading 0.044)
+            by_hand = ""
+            if is_categorical and selected_test_method != "Auto-Detect":
+                rule = au.analyze_variable(
+                    df_analysis_filtered, group_col, selected_detail,
+                    analyzer.numeric_cols, analyzer.categorical_cols, analyzer.binary_cols,
+                )
+                if rule['Test Used'] != detail_res['Test Used']:
+                    by_hand = "Chosen by hand: the summary row and the panel below keep the test of the rule."
             if detail_result is not None:
                 result_card(detail_result, group_variable=group_col)
+            elif is_categorical and detail_res['Test Used'] == "not computed":
+                st.info(detail_res['Assumptions'])
+            elif is_categorical and detail_res['Test Used'] == "Fisher's Exact":
+                said = (
+                    f"**Fisher's exact test**: p {table_p_text(detail_res['P-Value'])}.",
+                    au.TABLE_REASONS.get(detail_res['Assumptions'], detail_res['Assumptions']), by_hand,
+                )
+                st.info(" ".join(part for part in said if part))
+            elif is_categorical and detail_res['Test Used'] == "Chi-Square":
+                # Pearson's, the test of the 2x2 panel below: one table, one chi-square p-value. The heading names
+                # the test, and the rule's note then gives its reason only (it named the test a second time)
+                said = (
+                    f"**Pearson chi-square** (no continuity correction): chi2 = {detail_res['Statistic']:.2f}, "
+                    f"p {table_p_text(detail_res['P-Value'])}.",
+                    au.TABLE_REASONS.get(detail_res['Assumptions'], detail_res['Assumptions']), by_hand,
+                )
+                st.info(" ".join(part for part in said if part))
             else:
                 st.info(f"**{detail_res['Test Used']}**: statistic {detail_res['Statistic']:.4f}, p = {detail_res['P-Value']:.4g}. {detail_res['Assumptions']}")
 
         # Pairwise comparisons: every pair with raw and adjusted p-values (audit S7)
+        ph_res = None
         if is_numeric and n_groups > 2:
             st.subheader("Pairwise comparisons")
             st.caption("All pairs are reported; the method follows the omnibus test (Games-Howell after Welch ANOVA, "
@@ -802,8 +894,12 @@ def run_univariate_analysis(df, analyzer, transformed=False):
                 )
                 _render_twobytwo_panel(epi, carried)
 
-        # Visualizations (the Q-Q plot of each group is in the grid, next to the histograms)
-        visualize_result(df_analysis_filtered, group_col, selected_detail, analyzer)
+        # Visualizations (the Q-Q plot of each group is in the grid, next to the histograms). The box plot's brackets
+        # are the pairs of the result shown above: its test for two groups, its pairwise table for three or more
+        visualize_result(
+            df_analysis_filtered, group_col, selected_detail, analyzer,
+            p_value=detail_res["P-Value"] if is_numeric else None, pairwise=ph_res,
+        )
 
 def run_multivariate_analysis(df, analyzer):
     st.header("Multivariate Analysis (ANCOVA)")
@@ -1088,49 +1184,97 @@ def show_ancova(df, res, target, group, covariates):
             st.caption("Adjusted distributions with covariate confounding controlled")
 
     with viz_tabs[2]:
-        st.markdown("#### Methodological Assumptions Verification")
+        st.markdown("#### Checks of the model's assumptions")
 
-        # Formally check ANCOVA assumptions using epidemiology engine
+        # the checks' p-values (utils.epidemiology_utils); what each is read as is in ancova_check_readings
         from utils.epidemiology_utils import check_ancova_assumptions
         ancova_diag = check_ancova_assumptions(data, target=target, group=group, covariates=covariates)
+        readings = ancova_check_readings(ancova_diag)
+        if readings["not_run"]:
+            # in a box, as the readings it stands for: as a grey caption above the plots it went unseen
+            st.info(readings["not_run"])
 
-        # 1. Homogeneity of Regression Slopes
-        if covariates and ancova_diag.homogeneity_of_slopes_pvalue is not None:
-            st.markdown("##### 1. Homogeneity of Regression Slopes (Parallel Slopes)")
-            if ancova_diag.slopes_homogeneous:
-                st.success(
-                    f"No evidence against parallel slopes (interaction test p = {ancova_diag.homogeneity_of_slopes_pvalue:.4f} >= 0.05). "
-                    "The covariate effect is uniform across groups; standard ANCOVA adjusted means are statistically valid."
-                )
+        # The two sections are numbered only when both show: the slopes are read with a covariate in the model,
+        # where the checks ran (10 complete rows or more)
+        slopes_shown = bool(covariates) and not readings["not_run"]
+        if slopes_shown:
+            st.markdown("##### 1. Parallel slopes (group x covariate interaction)")
+            if readings["slopes"]:
+                # no green box for a test that does not reject: it is no proof of equal slopes
+                (st.info if ancova_diag.slopes_homogeneous else st.warning)(readings["slopes"])
             else:
-                st.warning(
-                    f"Violation of parallel slopes detected (Interaction test p = {ancova_diag.homogeneity_of_slopes_pvalue:.4f} < 0.05). "
-                    "The covariate effect differs significantly by group. Standard ANCOVA adjusted means may be misleading. "
-                    "Consider moderation analysis or reporting group-specific slopes."
-                )
+                # the interaction test gave no p-value (no residual degree of freedom): said, never read as
+                # evidence against
+                st.info(SLOPES_NOT_COMPUTED)
 
-        # 2. Residual Normality and Homoscedasticity Plots
-        st.markdown("##### 2. Residual Distribution & Homoscedasticity")
+        # Residuals: the two plots, each with its test's reading where the test ran
+        st.markdown(("##### 2. " if slopes_shown else "##### ") + "Residuals: normal distribution and equal variance")
         col_diag1, col_diag2 = st.columns(2)
         with col_diag1:
             fig_qq = vu.create_qq_plot(pd.Series(res.residuals), title="Q-Q Plot of Residuals")
             st.plotly_chart(fig_qq, width="stretch")
-            norm_status = "No evidence against residual normality" if ancova_diag.residuals_normal else "Residuals deviate from normality"
-            st.caption(f"{norm_status} (p = {ancova_diag.residual_normality_pvalue:.4f})")
+            if readings["normality"]:
+                st.caption(readings["normality"])
         with col_diag2:
             fig_rvf = px.scatter(x=res.fitted, y=res.residuals,
                                  labels={'x': 'Fitted Values', 'y': 'Residuals'},
                                  title="Residuals vs Fitted Values")
             fig_rvf.add_hline(y=0, line_dash="dash", line_color="red")
             st.plotly_chart(fig_rvf, width="stretch")
-            homo_status = "No evidence of heteroscedasticity" if ancova_diag.homoscedastic else "Heteroscedasticity detected"
-            homo_p_str = f"p = {ancova_diag.homoscedasticity_pvalue:.4f}" if ancova_diag.homoscedasticity_pvalue is not None else "N/A"
-            st.caption(f"{homo_status} ({homo_p_str})")
+            if readings["variance"]:
+                st.caption(readings["variance"])
 
 
-def visualize_result(df, group_col, target, analyzer):
+SLOPES_NOT_COMPUTED = (
+    "The test of parallel slopes could not be computed: too few complete rows for a slope in each group."
+)
+
+
+def ancova_check_readings(diag) -> dict[str, str]:
+    """
+    What the Model Diagnostics tab says of each check of an ANCOVA (utils.epidemiology_utils.check_ancova_assumptions),
+    an empty text where there is nothing to say. A test that does not reject is "no evidence against", never proof:
+    the tab read "the covariate effect is uniform across groups; standard ANCOVA adjusted means are statistically
+    valid" on p >= 0.05, in a green box. A check that was not run says so: under 10 complete rows its default read
+    "No evidence against residual normality", and the missing p-value stopped the tab on an error.
+    """
+    readings = {"not_run": "", "slopes": "", "normality": "", "variance": ""}
+    if diag.residual_normality_pvalue is None:  # under 10 complete rows, no check runs
+        readings["not_run"] = "Fewer than 10 complete rows: the checks of the model were not run."
+        return readings
+    p = diag.homogeneity_of_slopes_pvalue
+    if p is not None and diag.slopes_homogeneous is not None:
+        test = f"F test of the group x covariate interaction: p {p_text(p)}"
+        readings["slopes"] = (
+            f"No evidence against parallel slopes ({test}). This is not proof that the slopes are equal: the test "
+            "has little power in small groups. The adjusted means assume one slope for every group."
+            if diag.slopes_homogeneous
+            else f"Evidence against parallel slopes ({test}). The difference between the groups then changes with "
+            "the covariate, and one adjusted difference does not describe it. Report the slope of each group, or "
+            "the difference at chosen covariate values."
+        )
+    if diag.residuals_normal is not None:
+        found = "No evidence against" if diag.residuals_normal else "Evidence against"
+        test = diag.residual_normality_test or "normality test"
+        readings["normality"] = (
+            f"{found} normal residuals ({test}: p {p_text(diag.residual_normality_pvalue)}). Read the Q-Q plot as "
+            "well: the test misses departures in small samples and flags trivial ones in large samples."
+        )
+    if diag.homoscedasticity_pvalue is not None and diag.homoscedastic is not None:
+        found = "No evidence against" if diag.homoscedastic else "Evidence against"
+        readings["variance"] = (
+            f"{found} equal residual variance (Breusch-Pagan: p {p_text(diag.homoscedasticity_pvalue)})."
+        )
+    else:
+        readings["variance"] = "The Breusch-Pagan test could not be computed."
+    return readings
+
+
+def visualize_result(df, group_col, target, analyzer, *, p_value=None, pairwise=None):
+    """The figures of the detailed view. ``p_value`` (two groups) and ``pairwise`` (the table of three groups or
+    more) are those of the result shown above the figures, which the box plot's brackets mark."""
     is_numeric = target in analyzer.numeric_cols
-    
+
     if is_numeric:
         # Reference Lines Configuration
         with st.expander("Reference Lines & Thresholds"):
@@ -1146,15 +1290,9 @@ def visualize_result(df, group_col, target, analyzer):
         # Four figures in a two-column grid, one colour per group throughout (app_pages/group_figures.py)
         st.subheader("Figures")
         reference = ref_val if add_ref else None
-        groups = df[group_col].dropna().unique()
-        significant_pairs = None
-        if len(groups) >= 2:
-            data_list = [df[df[group_col] == g][target].dropna().values for g in groups]
-            significant_pairs = vu.compute_significant_pairs(
-                data_list,
-                test_type=st.session_state.get("test_pref", "Auto-Detect (Recommended)"),
-                correction_method=st.session_state.get("correction", "Holm (recommended)"),
-            )  # same family and correction as the summary table (audit S6)
+        # the pairs the result above gives under 0.05, never tests of the figure's own: the brackets were pairwise
+        # Welch t-tests under the summary table's correction (none at all with "None"), whatever the result's test
+        significant_pairs = gf.pairs_of_the_result(gf.group_order(df, group_col), p_value=p_value, pairwise=pairwise)
         box = gf.box_figure(df, group_col, target, significant_pairs=significant_pairs, reference=reference)
         top_left, top_right = st.columns(2)
         if box is not None:
@@ -1165,10 +1303,19 @@ def visualize_result(df, group_col, target, analyzer):
         bottom_left, bottom_right = st.columns(2)
         bottom_left.plotly_chart(gf.histogram_figure(df, group_col, target, reference=reference), width="stretch")
         bottom_right.plotly_chart(gf.qq_figure(df, group_col, target), width="stretch")
+        many = len(significant_pairs) > vu.MAX_BRACKETS  # the figure then draws none: they would cover it
         st.caption(
             "Box plot: the box spans the middle half of the values, the solid line is the median and the dashed line "
-            "the mean; brackets mark the significant pairs. Q-Q plot: each group standardised; its points follow the "
-            "dashed line when the group is normally distributed (the normality checks of the result card)."
+            "the mean; "
+            + (
+                f"{len(significant_pairs)} pairs have an adjusted p < 0.05, too many for brackets: see the pairwise "
+                "table above. "
+                if many
+                else "brackets mark the pairs with p < 0.05 in the result above (adjusted p in the pairwise table, "
+                "for three groups or more). "
+            )
+            + "Q-Q plot: each group standardised; its points lie near the dashed line when the "
+            "group's values are close to a normal distribution (the normality checks of the result card)."
             + (f" Reference line: {ref_label} = {ref_val:g}." if add_ref else "")
         )
 
@@ -1183,6 +1330,9 @@ def visualize_result(df, group_col, target, analyzer):
         fig = px.bar(counts, x=group_col, y='percentage', color=target, 
                      title=f"Distribution of {target} by {group_col} (%)",
                      text=counts['percentage'].apply(lambda x: f'{x:1.2f}%'))
+        # the variable is in the title: no legend title, and the legend on the right, clear of the title (it lay
+        # under it), as the figures of a numeric variable (app_pages.group_figures._style)
+        fig.update_layout(legend=dict(title_text="", orientation="h", yanchor="bottom", y=1.0, xanchor="right", x=1.0))
         st.plotly_chart(fig, width='stretch')
 
 ZSCORE_FILE_HELP = (
@@ -1208,6 +1358,31 @@ def zscore_file(
     return held
 
 
+# The figures of the z-score tab. One hue for a value more than 2 SD from the reference mean and a neutral grey for
+# the others, both read on the light and on the dark background; the band and the lines in greys. Green, orange and
+# red bars on a green band with red lines read as a laboratory's normal, borderline and abnormal flags, and the
+# black zero line was lost on the dark background. A bar's direction gives its side. The hue is the theme's own (its
+# primary colour on the dark background, which reads on the light one too) and the lines are the brackets' grey.
+Z_BEYOND, Z_WITHIN, Z_LINE = TOKENS["primary_dark"], "#7F8C93", vu.BRACKET_COLOR
+Z_BAND = "rgba(128, 128, 128, 0.12)"
+Z_PROFILE_NOTE = (
+    "Each bar: how many reference SDs this participant's value lies from the reference mean; a bar past a dashed "
+    "line lies more than 2 SD from it. A position in the reference chosen, not a clinical reading: check the "
+    "reference and the value at its source."
+)
+
+
+def zscore_bands(values) -> tuple[int, int, int]:
+    """
+    One participant's z-scores by their distance from the reference mean: how many lie more than 2 SD from it, how
+    many within 2 SD, and how many are missing. A missing z-score is in neither count: the last count was the total
+    minus the others, so a variable this participant has no value for counted as near the reference mean.
+    """
+    known = [float(v) for v in values if pd.notna(v)]
+    beyond = sum(1 for v in known if abs(v) > 2)
+    return beyond, len(known) - beyond, len(values) - len(known)
+
+
 def run_zscore_analysis(df, analyzer):
     st.header("Z-Score Standardization & Reference Analysis")
     
@@ -1228,61 +1403,38 @@ def run_zscore_analysis(df, analyzer):
         | **Z** | Number of standard deviations from reference mean |
         """)
         
-        st.markdown("### Z-Score Interpretation")
+        st.markdown("### Where a z-score lies in the reference")
+        # a position in the reference chosen (it can be the cohort itself), never a clinical range: the table read
+        # "Abnormally High", "Outside normal range", "Borderline"
         st.markdown("""
-        <table style="width:100%; border-collapse: collapse; text-align: center;">
-            <tr style="background-color: #f5f5f5;">
-                <th style="border: 1px solid #ddd; padding: 10px;">Z-Score</th>
-                <th style="border: 1px solid #ddd; padding: 10px;">Interpretation</th>
-                <th style="border: 1px solid #ddd; padding: 10px;">Percentile</th>
-                <th style="border: 1px solid #ddd; padding: 10px;">Clinical Significance</th>
-            </tr>
-            <tr>
-                <td style="border: 1px solid #ddd; padding: 8px;"><strong>Z > +2</strong></td>
-                <td style="border: 1px solid #ddd; padding: 8px; background-color: #ffcdd2;">Abnormally High</td>
-                <td style="border: 1px solid #ddd; padding: 8px;">> 97.7%</td>
-                <td style="border: 1px solid #ddd; padding: 8px; color: #c62828;">Outside normal range</td>
-            </tr>
-            <tr>
-                <td style="border: 1px solid #ddd; padding: 8px;"><strong>+1 < Z ≤ +2</strong></td>
-                <td style="border: 1px solid #ddd; padding: 8px; background-color: #fff3e0;">Mildly Elevated</td>
-                <td style="border: 1px solid #ddd; padding: 8px;">84.1% - 97.7%</td>
-                <td style="border: 1px solid #ddd; padding: 8px; color: #ef6c00;">Borderline high</td>
-            </tr>
-            <tr>
-                <td style="border: 1px solid #ddd; padding: 8px;"><strong>-1 ≤ Z ≤ +1</strong></td>
-                <td style="border: 1px solid #ddd; padding: 8px; background-color: #c8e6c9;">Normal Range</td>
-                <td style="border: 1px solid #ddd; padding: 8px;">15.9% - 84.1%</td>
-                <td style="border: 1px solid #ddd; padding: 8px; color: #2e7d32;">Within normal limits</td>
-            </tr>
-            <tr>
-                <td style="border: 1px solid #ddd; padding: 8px;"><strong>-2 ≤ Z < -1</strong></td>
-                <td style="border: 1px solid #ddd; padding: 8px; background-color: #fff3e0;">Mildly Low</td>
-                <td style="border: 1px solid #ddd; padding: 8px;">2.3% - 15.9%</td>
-                <td style="border: 1px solid #ddd; padding: 8px; color: #ef6c00;">Borderline low</td>
-            </tr>
-            <tr>
-                <td style="border: 1px solid #ddd; padding: 8px;"><strong>Z < -2</strong></td>
-                <td style="border: 1px solid #ddd; padding: 8px; background-color: #ffcdd2;">Abnormally Low</td>
-                <td style="border: 1px solid #ddd; padding: 8px;">< 2.3%</td>
-                <td style="border: 1px solid #ddd; padding: 8px; color: #c62828;">Outside normal range</td>
-            </tr>
-        </table>
-        """, unsafe_allow_html=True)
-        
-        st.info("""
-        **Common Applications:**
-        - **Growth charts** (height-for-age, weight-for-age Z-scores)
-        - **Laboratory values** (comparing to reference ranges)
-        - **Cognitive/behavioral assessments** (IQ, developmental scores)
-        - **Multi-variable comparison** (making different measures comparable)
+        | Z-score | Position in the reference | Share of a normal reference |
+        |:--------|:--------------------------|:----------------------------|
+        | above +2 | more than 2 SD above the reference mean | about 2.3% |
+        | +1 to +2 | 1 to 2 SD above | about 13.6% |
+        | -1 to +1 | within 1 SD of the mean | about 68.3% |
+        | -2 to -1 | 1 to 2 SD below | about 13.6% |
+        | below -2 | more than 2 SD below the reference mean | about 2.3% |
         """)
-        
+        st.caption("The shares hold when the reference values are normally distributed. A z-score says where a value lies "
+                   "in the reference chosen: it is not a clinical reference range.")
+
+        # what each reference of this tab is for: the box listed growth charts, laboratory values "comparing to
+        # reference ranges" and IQ, under a caption that says a z-score is not a clinical reference range
+        st.info("""
+        **What each reference is for:**
+        - **Whole cohort:** puts variables measured in different units on one scale, within this cohort
+        - **Internal control group:** says how far the other participants lie from the controls, in control SDs
+        - **Manual reference values:** a published mean and SD that you enter, one pair for all participants
+
+        A reference that changes with age or sex (growth charts, many laboratory values) needs a mean and SD for each
+        age and sex: this tab does not compute those.
+        """)
+
         st.warning("""
-        **Assumptions:**
-        - Reference population is representative
-        - Data is approximately normally distributed (for meaningful percentile interpretation)
-        - Same measurement method was used
+        **What a z-score assumes:**
+        - The reference is the right one for these participants (age, sex, method of measurement)
+        - The values are roughly normal in the reference (the shares above depend on it)
+        - With the whole cohort as reference, about 4.6% of roughly normal values lie beyond ±2, whatever the cohort
         """)
     
     # Configuration Section
@@ -1426,11 +1578,11 @@ def run_zscore_analysis(df, analyzer):
     for z_col in z_cols:
         orig_var = z_col.replace("_Z", "")
         vals = z_df[z_col].dropna()
-        n_abnormal_high = (vals > 2).sum()
-        n_abnormal_low = (vals < -2).sum()
-        n_abnormal = n_abnormal_high + n_abnormal_low
-        pct_abnormal = (n_abnormal / len(vals) * 100) if len(vals) > 0 else 0
-        
+        # the values more than 2 SD from the reference mean: a position in the reference, which the table once
+        # called "Abnormal"
+        n_beyond = int((vals > 2).sum() + (vals < -2).sum())
+        pct_beyond = (n_beyond / len(vals) * 100) if len(vals) > 0 else 0
+
         summary_data.append({
             "Variable": orig_var,
             "Ref Mean": ref_stats[orig_var]["mean"],
@@ -1439,19 +1591,23 @@ def run_zscore_analysis(df, analyzer):
             "SD": f"{vals.std():.2f}",
             "Min": f"{vals.min():.2f}",
             "Max": f"{vals.max():.2f}",
-            "n Abnormal (|Z|>2)": n_abnormal,
-            "% Abnormal": f"{pct_abnormal:.1f}%"
+            "n with |Z| > 2": n_beyond,
+            "% with |Z| > 2": f"{pct_beyond:.1f}%"
         })
-    
+
     summary_df = pd.DataFrame(summary_data)
     st.dataframe(summary_df, width="stretch", hide_index=True)
-    
-    # Interpretation helper
-    total_abnormal = sum([int(row["n Abnormal (|Z|>2)"]) for row in summary_data])
-    if total_abnormal > 0:
-        st.warning(f"**{total_abnormal} observations** have Z-scores outside ±2 SD (potentially abnormal values)")
+
+    # What the counts say, and what chance alone gives: a share beside a share (the sentence set a count, "107
+    # values", against "about 4.6%")
+    total_beyond = sum([int(row["n with |Z| > 2"]) for row in summary_data])
+    total_values = int(sum(z_df[z_col].notna().sum() for z_col in z_cols))
+    if total_beyond > 0:
+        st.info(f"**{total_beyond:,} of {total_values:,} values ({total_beyond / total_values:.1%})** "
+                f"lie{'s' if total_beyond == 1 else ''} more than 2 SD from the reference mean; in a normally "
+                "distributed reference about 4.6% do.")
     else:
-        st.success("All observations are within ±2 SD of the reference mean")
+        st.info("No value lies more than 2 SD from the reference mean.")
     
     # Download buttons
     col_dl1, col_dl2 = st.columns(2)
@@ -1552,16 +1708,16 @@ def run_zscore_analysis(df, analyzer):
                         ),
                         mode='markers',
                         name=str(g),
-                        marker=dict(color=color, size=12, line=dict(width=1, color='black')),
+                        marker=dict(color=color, size=12, line=dict(width=1, color=Z_LINE)),
                         hovertemplate=f"<b>{g}</b><br>Mean: %{{x:.2f}}<br>SD: %{{customdata[0]:.2f}}<br>n: %{{customdata[1]}}<extra></extra>",
                         customdata=g_plot[["SD", "n"]].values
                     ))
                 
-                # Add reference lines
-                fig.add_vline(x=0, line_width=2, line_color="black")
-                fig.add_vrect(x0=-2, x1=2, fillcolor="green", opacity=0.08, line_width=0)
-                fig.add_vline(x=2, line_width=1, line_dash="dash", line_color="red")
-                fig.add_vline(x=-2, line_width=1, line_dash="dash", line_color="red")
+                # Reference band and lines, as on the individual profile (Z_BAND, Z_LINE)
+                fig.add_vline(x=0, line_width=1.5, line_color=Z_LINE)
+                fig.add_vrect(x0=-2, x1=2, fillcolor=Z_BAND, line_width=0)
+                fig.add_vline(x=2, line_width=1, line_dash="dash", line_color=Z_LINE)
+                fig.add_vline(x=-2, line_width=1, line_dash="dash", line_color=Z_LINE)
                 
                 fig.update_layout(
                     title=f"Mean Z-Scores by {group_col} ({error_type})",
@@ -1579,26 +1735,20 @@ def run_zscore_analysis(df, analyzer):
                 # Scientific interpretation
                 with st.expander("How to Interpret this Forest Plot", expanded=False):
                     st.markdown("""
-                    ### Forest Plot Interpretation Guide
-                    
-                    **What this shows:** Mean Z-scores for each variable, stratified by group, relative to the reference population.
-                    
-                    | Pattern | Interpretation | Action |
-                    |:--------|:---------------|:-------|
-                    | Mean at 0 | Group is similar to reference | No deviation |
-                    | Mean > +2 or < -2 | Group is **abnormally** different | Investigate clinically |
-                    | Small CI | Precise estimate (large n or low variance) | High confidence |
-                    | Large CI | Imprecise estimate (small n or high variance) | Interpret cautiously |
-                    | Groups overlap | Little evidence of a difference; check the confidence intervals | Similar profiles |
-                    | Groups don't overlap | Likely significant difference | Compare further |
-                    
-                    **Epidemiological Use:**
-                    - Compare disease vs control groups on biomarkers
-                    - Assess treatment effects across clinical measures  
-                    - Identify variables where groups differ most
-                    
-                    > **Note:** When using **95% CI**, non-overlapping bars suggest p < 0.05.
-                    > When using **SD**, bars show individual variability, not statistical precision.
+                    ### Reading this plot
+
+                    **What it shows:** the mean z-score of each variable in each group, against the reference (0).
+
+                    | Pattern | Reading |
+                    |:--------|:--------|
+                    | Mean near 0 | The group's mean is close to the reference mean |
+                    | Mean beyond ±2 | The group's mean is more than 2 reference SD from the reference mean |
+                    | Narrow interval | A precise mean (many values, or little spread) |
+                    | Wide interval | An imprecise mean (few values, or much spread) |
+
+                    **Comparing two groups.** With **95% CI** bars, intervals that do not overlap are evidence that the two means
+                    differ (p below 0.05). Intervals that overlap say nothing either way: compare the groups on the Analysis tab.
+                    With **SD** bars, the bars show the spread of the participants, not the precision of the mean.
                     """)
 
     with viz_tabs[1]:
@@ -1628,27 +1778,23 @@ def run_zscore_analysis(df, analyzer):
         # Scientific interpretation
         with st.expander("How to Interpret this Heatmap", expanded=False):
             st.markdown("""
-            ### Heatmap Interpretation Guide
-            
-            **What this shows:** Z-scores for all samples (rows) across all variables (columns).
-            
-            | Shading | Z-Score | Meaning |
+            ### Reading this heat map
+
+            **What it shows:** the z-score of each participant (rows) on each variable (columns).
+
+            | Shading | Z-score | Position in the reference |
             |:--------|:--------|:--------|
-            | Dark Blue | < -2 | Abnormally LOW (< 2.3 percentile) |
-            | Light Blue | -2 to -1 | Mildly low |
-            | White | -1 to +1 | Normal range |
-            | Light Red | +1 to +2 | Mildly elevated |
-            | Dark Red | > +2 | Abnormally HIGH (> 97.7 percentile) |
-            
-            **Patterns to Look For:**
-            - **Horizontal bands (rows):** Individual with multiple abnormal values -> systemic issue
-            - **Vertical bands (columns):** Variable abnormal across many samples -> measurement issue or population shift
-            - **Clusters:** Groups of similar profiles -> potential subpopulations
-            
-            **Epidemiological Use:**
-            - Identify outlier individuals for case review
-            - Detect variables with high population-level deviation
-            - Screen for systematic measurement biases
+            | Dark blue | below -2 | more than 2 SD below the reference mean |
+            | Light blue | -2 to -1 | 1 to 2 SD below |
+            | White | -1 to +1 | within 1 SD |
+            | Light red | +1 to +2 | 1 to 2 SD above |
+            | Dark red | above +2 | more than 2 SD above |
+
+            **Patterns to look for**
+            - **A row** dark in several columns: a participant far from the reference on several variables. Check the row at its source.
+            - **A column** dark for many participants: a variable that sits far from the reference in this cohort (another
+              population, another unit or method of measurement).
+            - **Blocks:** participants with similar profiles.
             """)
 
     with viz_tabs[2]:
@@ -1659,494 +1805,278 @@ def run_zscore_analysis(df, analyzer):
         if sample_id_col == "Row Index":
             sample_idx = st.number_input("Row Index", key="z_sample_index", persist_state="page", min_value=0, max_value=len(z_df)-1, value=0, step=1, help=HELP["z_row"])
             selected_row = z_df.iloc[sample_idx]
-            label = f"Sample #{sample_idx}"
+            label = f"row {sample_idx}"
         else:
             sample_val = st.selectbox("Select Sample", z_df[sample_id_col].unique(), key="z_sample_value", persist_state="page", help=HELP["z_sample"])
             selected_row = z_df[z_df[sample_id_col] == sample_val].iloc[0]
             label = str(sample_val)
-            
+
         values = [selected_row[c] for c in z_cols]
         var_names = [c.replace("_Z", "") for c in z_cols]
-        
-        # Color by abnormality
-        colors_bar = []
-        for v in values:
-            if abs(v) > 2:
-                colors_bar.append('#f44336')  # Red - abnormal
-            elif abs(v) > 1:
-                colors_bar.append('#ff9800')  # Orange - borderline
-            else:
-                colors_bar.append('#4caf50')  # Green - normal
-        
+        # a variable this participant has no value for has no z-score: it is not counted with the others (it was
+        # labelled "nan", coloured as within 1 SD and counted there)
+        known = [float(v) for v in values if pd.notna(v)]
+
+        # One hue for a value beyond 2 SD and a neutral grey for the others (Z_BEYOND, Z_WITHIN): a position, not
+        # a clinical reading. The side is the bar's direction
         fig = go.Figure()
         fig.add_trace(go.Bar(
             x=var_names,
             y=values,
-            marker_color=colors_bar,
-            text=[f"{v:.2f}" for v in values],
-            textposition='outside'
+            marker_color=[Z_BEYOND if pd.notna(v) and abs(v) > 2 else Z_WITHIN for v in values],
+            text=[f"{v:.2f}" if pd.notna(v) else "" for v in values],
+            textposition='outside',
+            hovertemplate="%{x}<br>z = %{y:.2f}<extra></extra>",
         ))
-        
-        # Reference lines
-        fig.add_hline(y=2, line_dash="dash", line_color="red", annotation_text="+2 SD (Abnormal)")
-        fig.add_hline(y=-2, line_dash="dash", line_color="red", annotation_text="-2 SD (Abnormal)")
-        fig.add_hline(y=0, line_color="black", line_width=2)
-        fig.add_hrect(y0=-2, y1=2, fillcolor="green", opacity=0.1, line_width=0)
-        
+        # a variable without a value keeps its place and says so: an empty place on the zero line reads as "at the
+        # reference mean"
+        for name, v in zip(var_names, values, strict=True):
+            if pd.isna(v):
+                fig.add_annotation(
+                    x=name, y=0, text="<i>no value</i>", showarrow=False, yshift=12, font=dict(color=Z_LINE),
+                    hovertext="no value recorded for this participant",
+                )
+
+        # Reference band and lines, in colours that read on the light and the dark background
+        fig.add_hrect(y0=-2, y1=2, fillcolor=Z_BAND, line_width=0)
+        fig.add_hline(y=2, line_dash="dash", line_width=1, line_color=Z_LINE, annotation_text="+2 SD", annotation_position="right")
+        fig.add_hline(y=-2, line_dash="dash", line_width=1, line_color=Z_LINE, annotation_text="-2 SD", annotation_position="right")
+        fig.add_hline(y=0, line_color=Z_LINE, line_width=1.5)
+
         fig.update_layout(
-            title=f"Z-Score Profile: {label}",
+            title=f"Z-scores of {label}",
             yaxis_title="Z-Score",
-            yaxis_range=[min(min(values) - 0.5, -3), max(max(values) + 0.5, 3)],
-            template="plotly_white"
+            yaxis_range=[min(min(known, default=0.0) - 0.5, -3), max(max(known, default=0.0) + 0.5, 3)],
+            template="plotly_white",
+            margin=dict(r=70),  # room for "+2 SD" and "-2 SD" outside the plot
+            showlegend=False,
         )
         st.plotly_chart(fig, width="stretch")
-        
-        # Interpretation table for this individual
-        n_abnormal = sum(1 for v in values if abs(v) > 2)
-        n_borderline = sum(1 for v in values if 1 < abs(v) <= 2)
-        
-        col_interp1, col_interp2, col_interp3 = st.columns(3)
-        with col_interp1:
-            st.metric("Abnormal (|Z| > 2)", n_abnormal)
-        with col_interp2:
-            st.metric("Borderline (1 < |Z| ≤ 2)", n_borderline)
-        with col_interp3:
-            st.metric("Normal (|Z| ≤ 1)", len(values) - n_abnormal - n_borderline)
-        
-        # Scientific interpretation
+        st.caption(Z_PROFILE_NOTE)
+
+        # How many of this participant's values lie beyond 2 SD of the reference mean, and how many have none
+        n_beyond, n_within, n_without = zscore_bands(values)
+        counts = st.columns(3)
+        counts[0].metric("|Z| > 2", n_beyond)
+        counts[1].metric("|Z| ≤ 2", n_within)
+        if n_without:
+            counts[2].metric("No value", n_without)
+
+        # What the bars say, and what they do not: a research tool gives no follow-up rule
         with st.expander("How to Interpret Individual Profiles", expanded=False):
             st.markdown("""
-            ### Individual Profile Interpretation Guide
-            
-            **What this shows:** One individual's Z-scores across all measured variables.
-            
-            | Zone | Clinical Interpretation |
-            |:-----|:------------------------|
-            | Green bars | Values within normal limits |
-            | Orange bars | Borderline values - monitor |
-            | Red bars | Abnormal values - investigate |
-            
-            **Clinical Decision Rules:**
-            - **All green:** Normal profile, routine follow-up
-            - **1-2 orange:** Monitor at next visit
-            - **Any red:** Requires clinical review
-            - **Multiple red:** Consider comprehensive workup
-            
-            **Things to Consider:**
-            - Is the abnormality **clinically meaningful** (not just statistically)?
-            - Is it **isolated** or part of a **pattern** (e.g., all lipid markers elevated)?
-            - What is the **direction** of deviation (high vs low)?
-            - Does the **reference population** match this individual's demographics?
-            
-            **Epidemiological Context:**
-            - ~5% of healthy individuals will have at least one |Z| > 2 by chance alone
-            - More variables = higher false positive rate (multiple testing)
+            ### Reading a profile
+
+            **What it shows:** one participant's z-scores on the chosen variables.
+
+            | Bar | Position in the reference |
+            |:----|:--------------------------|
+            | Grey | within 2 SD of the reference mean (inside the grey band) |
+            | Teal | more than 2 SD from it, above or below (past a dashed line) |
+            | *no value* | no value recorded for this participant |
+
+            A z-score depends on the reference chosen.
+
+            **Before reading a teal bar**
+            - Is the reference the right one for this participant (age, sex, method of measurement)?
+            - Is the value plausible, or an entry error?
+            - Is it one variable, or several that go together?
+
+            **How often by chance:** in a normally distributed reference, 4.6% of values lie beyond ±2 on one variable; over
+            10 unrelated variables, about 37% of participants have at least one.
             """)
 
 def show_educational_content():
+    """
+    The guide tab: the rule by which the application itself chooses a test, then how to read an effect size, a
+    p-value, an odds ratio and a sample size. It taught the tree the application dropped (a Shapiro-Wilk test, then
+    Levene's test, choosing between Student's test, Welch's and the rank tests), beside results that say their checks
+    are diagnostics; its tables read an odds ratio as a cause and gave minimum sizes with no source.
+    """
     st.header("Statistical Test Guide")
-    
-    with st.expander("Choosing the Right Test - Decision Tree", expanded=True):
-        st.markdown("### Step-by-Step Test Selection Guide")
-        st.caption("Follow this decision tree to select the appropriate statistical test for your analysis.")
-        
-        # ============ NODE 1: Number of Groups ============
+
+    with st.expander("How this application chooses a test", expanded=True):
         st.markdown("""
-        <div style="background-color: #e3f2fd; padding: 20px; border-radius: 12px; border: 2px solid #1976d2; margin: 10px 0;">
-            <h4 style="margin:0; color: #1976d2;">Node 1: How many groups are you comparing?</h4>
-            <p style="margin: 10px 0 5px 0;"><strong>Decision Criterion:</strong> Count the number of distinct categories in your grouping variable.</p>
-            <p style="margin: 0; font-size: 0.9em; color: #555;">
-                <em>Example: Treatment vs Control = 2 groups | Low/Medium/High dose = 3 groups</em>
-            </p>
-        </div>
-        """, unsafe_allow_html=True)
-        
-        col_2g, col_3g = st.columns(2)
-        with col_2g:
-            st.markdown("##### **2 Groups** → Go to Node 2A")
-        with col_3g:
-            st.markdown("##### **3+ Groups** → Go to Node 2B")
-        
-        st.markdown("---")
-        
-        # ============ NODE 2: Variable Type ============
-        col_2a, col_2b = st.columns(2)
-        
-        with col_2a:
-            st.markdown("""
-            <div style="background-color: #fff3e0; padding: 18px; border-radius: 12px; border: 2px solid #f57c00; margin: 5px 0;">
-                <h4 style="margin:0; color: #f57c00;">Node 2A: What type of variable is your outcome? (2 Groups)</h4>
-                <p style="margin: 10px 0 5px 0;"><strong>Decision Criterion:</strong></p>
-                <ul style="margin: 5px 0; font-size: 0.9em;">
-                    <li><strong>Numeric (Continuous)</strong>: Age, blood pressure, BMI, lab values</li>
-                    <li><strong>Categorical</strong>: Disease status, sex, treatment response (Yes/No)</li>
-                </ul>
-            </div>
-            """, unsafe_allow_html=True)
-            
-            st.markdown("##### **Numeric** → Go to Node 3A")
-            st.markdown("##### **Categorical** → Go to Node 3C")
-        
-        with col_2b:
-            st.markdown("""
-            <div style="background-color: #fff3e0; padding: 18px; border-radius: 12px; border: 2px solid #f57c00; margin: 5px 0;">
-                <h4 style="margin:0; color: #f57c00;">Node 2B: What type of variable is your outcome? (3+ Groups)</h4>
-                <p style="margin: 10px 0 5px 0;"><strong>Decision Criterion:</strong></p>
-                <ul style="margin: 5px 0; font-size: 0.9em;">
-                    <li><strong>Numeric (Continuous)</strong>: Age, blood pressure, BMI, lab values</li>
-                    <li><strong>Categorical</strong>: Disease status, sex, treatment response (Yes/No)</li>
-                </ul>
-            </div>
-            """, unsafe_allow_html=True)
-            
-            st.markdown("##### **Numeric** → Go to Node 3B")
-            st.markdown("##### **Categorical** → Use **Chi-Square Test** ")
-        
-        st.markdown("---")
-        
-        # ============ NODE 3: Normality Check ============
-        st.markdown("""
-        <div style="background-color: #e8f5e9; padding: 20px; border-radius: 12px; border: 2px solid #4caf50; margin: 10px 0;">
-            <h4 style="margin:0; color: #388e3c;">Node 3: Is your data normally distributed?</h4>
-            <p style="margin: 10px 0 5px 0;"><strong>Decision Criteria:</strong></p>
-            <table style="width:100%; font-size: 0.9em; margin-top: 10px;">
-                <tr>
-                    <td style="padding: 5px;"><strong>Test</strong></td>
-                    <td style="padding: 5px;"><strong>How to Check</strong></td>
-                    <td style="padding: 5px;"><strong>Interpretation</strong></td>
-                </tr>
-                <tr>
-                    <td style="padding: 5px;">Shapiro-Wilk Test</td>
-                    <td style="padding: 5px;">Run on each group separately</td>
-                    <td style="padding: 5px;">p > 0.05 → Normal | p < 0.05 → Non-Normal</td>
-                </tr>
-                <tr>
-                    <td style="padding: 5px;">Q-Q Plot</td>
-                    <td style="padding: 5px;">Visual inspection</td>
-                    <td style="padding: 5px;">Points on diagonal → Normal | Curved → Non-Normal</td>
-                </tr>
-                <tr>
-                    <td style="padding: 5px;">Sample Size Rule</td>
-                    <td style="padding: 5px;">Check n per group</td>
-                    <td style="padding: 5px;">n ≥ 30 → CLT applies (parametric OK) | n < 30 → Check normality carefully</td>
-                </tr>
-            </table>
-        </div>
-        """, unsafe_allow_html=True)
-        
-        col_3a, col_3b = st.columns(2)
-        
-        with col_3a:
-            st.markdown("##### Node 3A (2 Groups, Numeric):")
-            st.markdown("**Normal** → Go to Node 4")
-            st.markdown("**Non-Normal** → Use **Mann-Whitney U Test**")
-            st.caption("_Mann-Whitney compares ranks, not means. Robust to outliers._")
-        
-        with col_3b:
-            st.markdown("##### Node 3B (3+ Groups, Numeric):")
-            st.markdown("**Normal** → Go to Node 5")
-            st.markdown("**Non-Normal** → Use **Kruskal-Wallis Test**")
-            st.caption("_Kruskal-Wallis is the non-parametric alternative to ANOVA._")
-        
-        st.markdown("---")
-        
-        # ============ NODE 3C: Categorical Decision ============
-        st.markdown("""
-        <div style="background-color: #f3e5f5; padding: 18px; border-radius: 12px; border: 2px solid #9c27b0; margin: 10px 0;">
-            <h4 style="margin:0; color: #7b1fa2;">Node 3C: Categorical Variable - Check Expected Frequencies</h4>
-            <p style="margin: 10px 0 5px 0;"><strong>Decision Criterion:</strong> Calculate expected cell counts in the contingency table.</p>
-            <ul style="margin: 5px 0; font-size: 0.9em;">
-                <li><strong>All expected counts ≥ 5</strong> → Use <strong>Chi-Square Test</strong></li>
-                <li><strong>Any expected count < 5</strong> → Use <strong>Fisher's Exact Test</strong></li>
-            </ul>
-            <p style="margin: 5px 0 0 0; font-size: 0.85em; color: #555;">
-                <em>Expected count = (Row Total × Column Total) / Grand Total</em>
-            </p>
-        </div>
-        """, unsafe_allow_html=True)
-        
-        st.markdown("---")
-        
-        # ============ NODE 4: Equal Variances (2 Groups) ============
-        st.markdown("""
-        <div style="background-color: #fce4ec; padding: 18px; border-radius: 12px; border: 2px solid #e91e63; margin: 10px 0;">
-            <h4 style="margin:0; color: #c2185b;">Node 4: Are variances equal between groups? (2 Groups)</h4>
-            <p style="margin: 10px 0 5px 0;"><strong>Decision Criterion:</strong> Levene's Test for Equality of Variances</p>
-            <ul style="margin: 5px 0; font-size: 0.9em;">
-                <li><strong>Levene p > 0.05</strong> → Variances are equal → Use <strong>Student's t-test</strong></li>
-                <li><strong>Levene p < 0.05</strong> → Variances are unequal → Use <strong>Welch's t-test</strong></li>
-            </ul>
-            <p style="margin: 5px 0 0 0; font-size: 0.85em; color: #555;">
-                <em>Welch's t-test is robust to unequal variances (heteroscedasticity) and is often recommended as the default choice.</em>
-            </p>
-        </div>
-        """, unsafe_allow_html=True)
-        
-        st.markdown("---")
-        
-        # ============ NODE 5: Equal Variances (3+ Groups) ============
-        st.markdown("""
-        <div style="background-color: #fce4ec; padding: 18px; border-radius: 12px; border: 2px solid #e91e63; margin: 10px 0;">
-            <h4 style="margin:0; color: #c2185b;">Node 5: Are variances equal between groups? (3+ Groups)</h4>
-            <p style="margin: 10px 0 5px 0;"><strong>Decision Criterion:</strong> Levene's Test for Equality of Variances</p>
-            <ul style="margin: 5px 0; font-size: 0.9em;">
-                <li><strong>Levene p > 0.05</strong> → Variances are equal → Use <strong>One-way ANOVA</strong></li>
-                <li><strong>Levene p < 0.05</strong> → Variances are unequal → Use <strong>Welch's ANOVA</strong> or <strong>Kruskal-Wallis</strong></li>
-            </ul>
-        </div>
-        """, unsafe_allow_html=True)
-        
-        st.markdown("---")
-        
-        # ============ FINAL: Post-Hoc Tests ============
-        st.markdown("""
-        <div style="background-color: #e0f7fa; padding: 18px; border-radius: 12px; border: 2px solid #00bcd4; margin: 10px 0;">
-            <h4 style="margin:0; color: #0097a7;">After the Test: Post-Hoc Analysis (for 3+ Groups)</h4>
-            <p style="margin: 10px 0 5px 0;"><strong>If the global test is significant (p < 0.05):</strong></p>
-            <ul style="margin: 5px 0; font-size: 0.9em;">
-                <li><strong>After ANOVA</strong> → Run <strong>Tukey's HSD</strong> (Honestly Significant Difference)</li>
-                <li><strong>After Kruskal-Wallis</strong> → Run <strong>Dunn's Test</strong> with Bonferroni correction</li>
-            </ul>
-            <p style="margin: 5px 0 0 0; font-size: 0.85em; color: #555;">
-                <em>Post-hoc tests identify WHICH groups differ from each other.</em>
-            </p>
-        </div>
-        """, unsafe_allow_html=True)
-        
-        # Legend
-        st.markdown("---")
-        st.markdown("#### Summary Table")
-        st.markdown("""
-        | Scenario | Normal Data | Non-Normal Data |
-        |:---------|:-----------:|:---------------:|
-        | **2 Groups, Numeric** | Student's / Welch's t-test | Mann-Whitney U |
-        | **3+ Groups, Numeric** | One-way ANOVA | Kruskal-Wallis |
-        | **2 Groups, Categorical** | Chi-Square / Fisher's Exact | Chi-Square / Fisher's Exact |
-        | **3+ Groups, Categorical** | Chi-Square | Chi-Square |
+        **A numeric outcome, independent groups**
+        - Two groups: **Welch's t-test**. Three or more: **Welch's ANOVA**, then Games-Howell for every pair.
+        - A rank test (**Mann-Whitney U**; **Kruskal-Wallis**, then Dunn's tests with Holm) when you ask for it, or when
+          the smallest group has fewer than 15 values and a group is strongly skewed (|skewness| above 1).
+        - The normality and equal-variance checks are shown with each result. They are diagnostics and never choose the
+          test: a test chosen by a pre-test on the same data no longer has the error rate it states.
+        - Student's t-test and the classic ANOVA assume equal variances: choose them only if your protocol named them.
+        - With three or more groups and a numeric outcome, every pair is reported with its raw and adjusted p-value,
+          whatever the overall test gives.
+
+        **A categorical outcome**
+        - **Pearson's chi-square test**; for a 2x2 table with an expected count below 5, **Fisher's exact test**.
+        - A 2x2 table also gives the measures its study design supports (odds ratio, risk ratio, risk difference).
+
+        **Paired data, one group against a reference, rates, time to event:** see *Which test?*, linked below.
         """)
-    
+        page_link("which_test", "Not sure which test fits? Answer four questions", icon=":material/help_center:")
+
     st.divider()
-    
-    col1, col2 = st.columns(2)
-    
-    with col1:
-        st.subheader("Parametric Tests")
-        st.caption("Assume data follows a specific distribution (usually Normal). More powerful if assumptions are met.")
-        
-        st.markdown(r"""
-        **1. Student's t-test**
-        *   **Use**: Compare means of 2 independent groups.
-        *   **Assumptions**: Normality, Equal Variances.
-        *   **Effect Size**: Cohen's d.
-        
-        **2. Welch's t-test**
-        *   **Use**: Compare means of 2 independent groups (Robust).
-        *   **Assumptions**: Normality (Robust to unequal variances).
-        *   **Effect Size**: Cohen's d.
-        
-        **3. ANOVA (Analysis of Variance)**
-        *   **Use**: Compare means of 3+ independent groups.
-        *   **Assumptions**: Normality, Equal Variances.
-        *   **Effect Size**: Eta Squared ($\eta^2$).
-        """)
-        
-    with col2:
-        st.subheader("Non-Parametric Tests")
-        st.caption("Do not assume a specific distribution. Use ranks instead of raw values. Robust to outliers.")
-        
-        st.markdown(r"""
-        **1. Mann-Whitney U Test**
-        *   **Use**: Compare distributions of 2 independent groups.
-        *   **Assumptions**: Independent samples, similar distribution shapes.
-        *   **Effect Size**: Rank-Biserial Correlation ($r$).
-        
-        **2. Kruskal-Wallis Test**
-        *   **Use**: Compare distributions of 3+ independent groups.
-        *   **Assumptions**: Independent samples, similar distribution shapes.
-        *   **Effect Size**: Eta-Squared H ($\eta^2_H$).
-        
-        **3. Chi-Square Test of Independence**
-        *   **Use**: Test association between two categorical variables.
-        *   **Assumptions**: Expected cell counts ≥ 5 (use Fisher's Exact otherwise).
-        *   **Effect Size**: Cramér's V.
-        """)
-        
-    st.divider()
-    st.subheader("Effect Size Interpretation")
+    st.subheader("Effect sizes: conventional benchmarks")
     st.markdown(r"""
-    **P-value** tells you *if* there is a difference. **Effect Size** tells you *how big* the difference is.
-    
-    | Test | Effect Size Metric | Small | Medium | Large |
+    A **p-value** says how surprising the data would be if there were no difference. It does not say whether there is a
+    difference, nor how large it is. An **effect size** with its confidence interval says how large the difference may be.
+
+    | Test | Effect size | Small | Medium | Large |
     | :--- | :--- | :---: | :---: | :---: |
-    | **T-test** | Cohen's d | 0.2 | 0.5 | 0.8 |
-    | **Mann-Whitney** | Rank-Biserial r | 0.1 | 0.3 | 0.5 |
-    | **ANOVA** | Eta Squared ($\eta^2$) | 0.01 | 0.06 | 0.14 |
-    | **Kruskal-Wallis** | Eta-Squared H ($\eta^2_H$) | 0.01 | 0.06 | 0.14 |
-    | **Chi-Square** | Cramér's V | 0.1 | 0.3 | 0.5 |
-    | **Fisher's Exact** | Odds Ratio | - | - | - |
-    
-    > **Tip**: An Odds Ratio of 1 means no association. OR > 1 indicates increased odds, OR < 1 indicates decreased odds.
+    | **Welch or Student t-test** | Hedges' g | 0.2 | 0.5 | 0.8 |
+    | **Mann-Whitney** | Rank-biserial r | 0.1 | 0.3 | 0.5 |
+    | **Welch ANOVA, ANOVA** | Eta squared ($\eta^2$) | 0.01 | 0.06 | 0.14 |
+    | **Kruskal-Wallis** | Eta squared (H) | 0.01 | 0.06 | 0.14 |
+    | **Chi-square** | Cramer's V (bias-corrected) | 0.1 | 0.3 | 0.5 |
+
+    > These are Cohen's conventions (1988), for use when nothing better is known. Whether a difference matters is judged in
+    > the units of the outcome, against the smallest difference that would change a decision.
     """)
-    
-    # Key Assumptions Section
+
     st.divider()
-    st.subheader("Key Assumptions to Check")
+    st.subheader("What each test assumes")
     st.markdown("""
-    | Assumption | Why It Matters | How to Check |
+    | Assumption | Where it matters | How it is shown |
     | :--- | :--- | :--- |
-    | **Independence** | Observations must not influence each other | Study design review |
-    | **Normality** | Required for parametric tests | Shapiro-Wilk test, Q-Q plot |
-    | **Homogeneity of Variance** | Groups should have similar variances | Levene's test |
-    | **Sample Size** | n ≥ 30 per group for CLT to apply | Check group sizes |
-    
-    > **Small samples (n < 30)**: Prefer non-parametric tests or verify normality carefully.
+    | **Independent observations** | Every test here. Two measures of one participant need a paired analysis. | It follows from the study design; no test shows it. |
+    | **Normal values in each group** | Tests of means with small groups; larger groups tolerate moderate departures. | A Q-Q plot and a normality check, with each result. |
+    | **Equal variances** | Student's t-test and the classic ANOVA only. Welch's tests do not need it. | Levene's check, with each result. |
+
+    > The checks inform the reading of a result. They do not choose the test.
     """)
-    
-    # NEW: Epidemiological Interpretation Tables
+
     st.divider()
-    st.subheader("Epidemiological Interpretation Guide")
-    
-    # Tab system for different tables
-    epi_tabs = st.tabs(["P-value vs Effect Size", "Type I & II Errors", "Odds Ratio Guide", "Sample Size Rules"])
-    
+    st.subheader("Reading the results")
+    epi_tabs = st.tabs(["p-value and effect size", "Type I & II errors", "Odds ratio", "Sample size"])
+    # one neutral style for the tables written as HTML: no background of their own, so that they read in both themes
+    cell = 'style="border: 1px solid rgba(128, 128, 128, 0.4); padding: 12px;"'
+    head = 'style="border: 1px solid rgba(128, 128, 128, 0.4); padding: 12px; font-weight: bold;"'
+
     with epi_tabs[0]:
-        st.markdown("### Statistical Significance vs Clinical Significance")
-        st.markdown("""
+        st.markdown("### Reading a p-value with an effect size")
+        st.markdown(f"""
         <table style="width:100%; border-collapse: collapse; text-align: center;">
-            <tr style="background-color: #f5f5f5;">
-                <th style="border: 1px solid #ddd; padding: 12px;"></th>
-                <th style="border: 1px solid #ddd; padding: 12px;" colspan="2">Effect Size</th>
-            </tr>
-            <tr style="background-color: #f5f5f5;">
-                <th style="border: 1px solid #ddd; padding: 12px;">P-value</th>
-                <th style="border: 1px solid #ddd; padding: 12px;">Small / Negligible</th>
-                <th style="border: 1px solid #ddd; padding: 12px;">Medium / Large</th>
+            <tr>
+                <th {cell}></th>
+                <th {cell} colspan="2">Estimated effect</th>
             </tr>
             <tr>
-                <td style="border: 1px solid #ddd; padding: 12px; font-weight: bold;">p < 0.05<br/>(Significant)</td>
-                <td style="border: 1px solid #ddd; padding: 12px; background-color: #fff3e0;">
-                    <strong>Statistically significant</strong><br/>
-                    but likely NOT clinically meaningful<br/>
-                    <em>→ May be due to large sample size</em>
+                <th {cell}>P-value</th>
+                <th {cell}>Small estimate</th>
+                <th {cell}>Larger estimate</th>
+            </tr>
+            <tr>
+                <td {head}>p &lt; 0.05</td>
+                <td {cell}>
+                    <strong>Evidence of a difference, small estimate</strong><br/>
+                    A large sample makes a small difference reach p &lt; 0.05.<br/>
+                    <em>→ Read the interval against the smallest difference that matters</em>
                 </td>
-                <td style="border: 1px solid #ddd; padding: 12px; background-color: #c8e6c9;">
-                    <strong>Both statistically AND clinically significant</strong><br/>
-                    <em>→ Strong evidence for real effect</em>
+                <td {cell}>
+                    <strong>Evidence of a difference, larger estimate</strong><br/>
+                    The interval says how large it may be.<br/>
+                    <em>→ Whether it matters is judged in the field, not by the p-value</em>
                 </td>
             </tr>
             <tr>
-                <td style="border: 1px solid #ddd; padding: 12px; font-weight: bold;">p ≥ 0.05<br/>(Not Significant)</td>
-                <td style="border: 1px solid #ddd; padding: 12px; background-color: #e8f5e9;">
-                    <strong>Correct non-rejection</strong><br/>
-                    No evidence of an effect (an effect may still exist)<br/>
-                    <em>→ Compatible with the null; judge by the interval and the power</em>
+                <td {head}>p ≥ 0.05</td>
+                <td {cell}>
+                    <strong>No evidence of a difference</strong><br/>
+                    This is not evidence of no difference.<br/>
+                    <em>→ The interval shows the differences that remain plausible</em>
                 </td>
-                <td style="border: 1px solid #ddd; padding: 12px; background-color: #ffcdd2;">
-                    <strong>Possibly underpowered</strong><br/>
-                    Effect may exist but study too small<br/>
-                    <em>→ Check power, consider larger study</em>
+                <td {cell}>
+                    <strong>Inconclusive</strong><br/>
+                    A wide interval: no difference and a large one both remain plausible.<br/>
+                    <em>→ Report the interval; a larger study may settle it</em>
                 </td>
             </tr>
         </table>
         """, unsafe_allow_html=True)
-        
-        st.info("**Key insight**: A small p-value does NOT mean a large effect. Always report both p-value AND effect size!")
-    
+
+        st.info("**Remember**: a small p-value does not mean a large effect, and a large p-value does not mean no effect. "
+                "Report the estimate with its interval, then the p-value.")
+
     with epi_tabs[1]:
-        st.markdown("### Type I and Type II Errors (α and β)")
-        st.markdown("""
+        st.markdown("### Type I and II errors (α and β)")
+        st.markdown(f"""
         <table style="width:100%; border-collapse: collapse; text-align: center;">
-            <tr style="background-color: #f5f5f5;">
-                <th style="border: 1px solid #ddd; padding: 12px;"></th>
-                <th style="border: 1px solid #ddd; padding: 12px;" colspan="2">Reality (Truth)</th>
-            </tr>
-            <tr style="background-color: #f5f5f5;">
-                <th style="border: 1px solid #ddd; padding: 12px;">Test Result</th>
-                <th style="border: 1px solid #ddd; padding: 12px;">H₀ True (No Effect)</th>
-                <th style="border: 1px solid #ddd; padding: 12px;">H₁ True (Effect Exists)</th>
+            <tr>
+                <th {cell}></th>
+                <th {cell} colspan="2">Reality (truth)</th>
             </tr>
             <tr>
-                <td style="border: 1px solid #ddd; padding: 12px; font-weight: bold;">Reject H₀<br/>(p < α)</td>
-                <td style="border: 1px solid #ddd; padding: 12px; background-color: #ffcdd2;">
-                    <strong>Type I Error (α)</strong><br/>
-                    False Positive<br/>
+                <th {cell}>Test result</th>
+                <th {cell}>H₀ true (no difference)</th>
+                <th {cell}>H₁ true (a difference exists)</th>
+            </tr>
+            <tr>
+                <td {head}>Reject H₀<br/>(p &lt; α)</td>
+                <td {cell}>
+                    <strong>Type I error (α)</strong><br/>
+                    False positive<br/>
                     <em>Probability = α (usually 0.05)</em>
                 </td>
-                <td style="border: 1px solid #ddd; padding: 12px; background-color: #c8e6c9;">
-                    <strong>Correct Decision</strong><br/>
-                    True Positive (Power = 1-β)<br/>
-                    <em>Goal: Power ≥ 0.80</em>
+                <td {cell}>
+                    <strong>Correct decision</strong><br/>
+                    True positive (power = 1-β)<br/>
+                    <em>Usual target: power 0.80 or more</em>
                 </td>
             </tr>
             <tr>
-                <td style="border: 1px solid #ddd; padding: 12px; font-weight: bold;">Fail to Reject H₀<br/>(p ≥ α)</td>
-                <td style="border: 1px solid #ddd; padding: 12px; background-color: #c8e6c9;">
-                    <strong>Correct Decision</strong><br/>
-                    True Negative<br/>
+                <td {head}>Fail to reject H₀<br/>(p ≥ α)</td>
+                <td {cell}>
+                    <strong>Correct decision</strong><br/>
+                    True negative<br/>
                     <em>Probability = 1-α</em>
                 </td>
-                <td style="border: 1px solid #ddd; padding: 12px; background-color: #fff3e0;">
-                    <strong>Type II Error (β)</strong><br/>
-                    False Negative<br/>
-                    <em>Missed real effect</em>
+                <td {cell}>
+                    <strong>Type II error (β)</strong><br/>
+                    False negative<br/>
+                    <em>Missed real difference</em>
                 </td>
             </tr>
         </table>
         """, unsafe_allow_html=True)
-        
+
+        # two definitions, not warnings
         col_err1, col_err2 = st.columns(2)
         with col_err1:
-            st.warning("**Type I (α = 0.05)**: 5% chance of finding an effect when none exists")
+            st.info("**Type I (α = 0.05)**: when there is no difference, 5% of studies still give p < 0.05")
         with col_err2:
-            st.warning("**Type II (β = 0.20)**: 20% chance of missing a real effect (if Power = 80%)")
-    
+            st.info("**Type II (β = 0.20)**: when the difference is the one the study was sized for, 20% of studies "
+                    "miss it (power 80%)")
+
     with epi_tabs[2]:
-        st.markdown("### Odds Ratio (OR) Interpretation Guide")
+        st.markdown("### Reading an odds ratio")
         st.markdown("""
-        | OR Value | Interpretation | Clinical Meaning |
-        |:--------:|:---------------|:-----------------|
-        | **OR = 1** | No association | Exposure does not affect outcome |
-        | **OR > 1** | Positive association | Exposure **increases** odds of outcome |
-        | **OR < 1** | Negative association | Exposure **decreases** odds of outcome (protective) |
-        | **OR = 2** | 2x higher odds | Exposed have **double** the odds vs unexposed |
-        | **OR = 0.5** | 50% lower odds | Exposed have **half** the odds vs unexposed |
+        | Odds ratio | Reading |
+        |:----------:|:--------|
+        | **1** | The odds of the outcome are the same in the two groups |
+        | **above 1** | Higher odds of the outcome in the group compared than in the reference group |
+        | **below 1** | Lower odds in the group compared |
+        | **2** | Twice the odds |
+        | **0.5** | Half the odds |
+
+        An odds ratio describes an association in these data. Whether the exposure changes the outcome depends on the study
+        design and on what was adjusted for. When the outcome is common, the odds ratio is further from 1 than the risk ratio.
         """)
-        
-        st.markdown("#### Strength of Association (for OR):")
-        st.markdown("""
-        | OR Range | Strength |
-        |:--------:|:---------|
-        | 1.0 - 1.5 | Weak |
-        | 1.5 - 3.0 | Moderate |
-        | 3.0 - 10.0 | Strong |
-        | > 10.0 | Very Strong |
-        
-        > **Note**: Same thresholds apply for OR < 1 (use 1/OR for comparison)
-        """)
-        
-        st.info("**Confidence Interval**: If 95% CI includes 1, the OR is NOT statistically significant")
-    
+
+        st.info("**Confidence interval**: when the 95% interval includes 1, the data are compatible with no association, "
+                "and with every other value in the interval. Read its two ends.")
+
     with epi_tabs[3]:
-        st.markdown("### Minimum Sample Size Recommendations")
+        st.markdown("### Planning a sample size")
         st.markdown("""
-        | Analysis Type | Minimum n per group | Notes |
-        |:--------------|:-------------------:|:------|
-        | **T-test / ANOVA** | 30 | For CLT to apply |
-        | **Mann-Whitney / Kruskal** | 15-20 | Non-parametric, more robust |
-        | **Chi-Square** | 5 per cell (expected) | Use Fisher's if < 5 |
-        | **Correlation** | 30 | For stable estimates |
-        | **Regression** | 10-20 per predictor | Rule of thumb |
-        """)
-        
-        st.markdown("#### Effect Size → Required Sample Size (Power = 80%, α = 0.05)")
-        st.markdown("""
-        | Effect Size (Cohen's d) | n per group (approx) |
-        |:-----------------------:|:--------------------:|
-        | Small (d = 0.2) | ~400 |
-        | Medium (d = 0.5) | ~65 |
-        | Large (d = 0.8) | ~25 |
-        
-        > **Use the Power & Sample Size tab** for precise calculations based on your data!
+        #### Participants per group for 80% power (two-sided t-test, alpha = 0.05, equal groups)
+        | Effect size (Cohen's d) | n per group |
+        |:-----------------------:|:-----------:|
+        | Small (d = 0.2) | 394 |
+        | Medium (d = 0.5) | 64 |
+        | Large (d = 0.8) | 26 |
+
+        > There is no general minimum: the size follows from the smallest effect worth detecting. Use the **Power & Sample
+        > Size** tab.
         """)
 
 def run_power_analysis(df, analyzer):
@@ -2207,8 +2137,8 @@ def run_power_analysis(df, analyzer):
 
     # 1. Import from Analysis Results
     with st.expander("Import from Analysis Results", expanded=False):
-        st.caption("Select a result from the 'Univariate Analysis' tab to auto-fill parameters.")
-        
+        st.caption("Select a result of the Analysis tab to fill the calculator.")
+
         if st.session_state.get('epidemiology_results'):
             results_list = st.session_state['epidemiology_results']
             # Create options
@@ -2220,111 +2150,46 @@ def run_power_analysis(df, analyzer):
                 st.write(f"Selected: **{selected_import}**")
                 if 'epidemiology_group_col' in st.session_state:
                     st.write(f"Grouping Variable: **{st.session_state['epidemiology_group_col']}**")
-                st.write(f"Effect Size: **{res.get('Effect Size', 'N/A')} ({res.get('Effect Type', 'N/A')})**")
-                
+                # three decimals, as the summary table: the line showed sixteen digits (-0.3554538094768484)
+                effect = res.get("Effect Size")
+                effect_shown = f"{effect:.3f}" if isinstance(effect, (int, float)) and pd.notna(effect) else "N/A"
+                st.write(f"Effect size: **{effect_shown}** ({res.get('Effect Type', 'N/A')})")
+
                 if st.button("Load Parameters into Calculator"):
-                    auto_fill_data = res
-                    target_test = res['Test Used']
-                    try:
-                        es_val = float(res.get('Effect Size', 0.5))
-                        if np.isnan(es_val): es_val = 0.5
-                    except (TypeError, ValueError):
-                        es_val = 0.5
-                    
-                    es_val = abs(es_val) # Power analysis uses absolute effect size
-                    es_type_res = res.get('Effect Type', 'Unknown')
-                    
-                    # Extract Sample Info
-                    sample_info = res.get('Sample Info', {})
-                    n1_val = int(sample_info.get('N1', 30))
-                    ratio_val = float(sample_info.get('Ratio', 1.0))
-                    k_val = int(sample_info.get('k_Groups', 3))
-                    n_cat_val = int(sample_info.get('N_Cats', 2))
-                    n_total_val = int(sample_info.get('N_Total', 100))
-                    min_dim_val = int(sample_info.get('Min_Dim', 1))
-                    
-                    if target_test == "Student's t-test" or target_test == "Welch's t-test":
-                        # Map Welch to T-test for power approx
-                        target_test = "T-Test (Independent)"
-                        st.session_state['es_ttest'] = es_val
-                        st.session_state['ratio_ttest'] = ratio_val
-                        st.session_state['n1_ttest'] = n1_val
-                        
-                    elif target_test == "Mann-Whitney U":
-                        target_test = "Mann-Whitney U (Non-parametric)"
-                        if es_type_res == "Rank-Biserial r":
-                            st.session_state['es_type_mwu'] = "Rank-Biserial r"
-                            st.session_state['mwu_p_xy'] = (es_val + 1) / 2
-                            st.session_state['es_input_Rank-Biserial r'] = es_val
-                        elif es_type_res == "Cohen's d":
-                            st.session_state['es_type_mwu'] = "Cohen's d (approx)"
-                            st.session_state['mwu_p_xy'] = stats.norm.cdf(es_val / np.sqrt(2))
-                            st.session_state["es_input_Cohen's d (approx)"] = es_val
-                        else:
-                            st.session_state['es_type_mwu'] = "P(X < Y)" # Default
-                            st.session_state['mwu_p_xy'] = es_val
-                            st.session_state['es_input_P(X < Y)'] = es_val
-                            
-                        st.session_state['ratio_mwu'] = ratio_val
-                        st.session_state['n1_mwu'] = n1_val
-                        
-                    elif target_test == "ANOVA":
-                        target_test = "ANOVA (One-way)"
-                        if es_type_res == "Eta Squared":
-                            st.session_state['es_type_anova'] = "Eta Squared"
-                        else:
-                            st.session_state['es_type_anova'] = "Cohen's f"
-                        st.session_state['es_anova'] = es_val
-                        st.session_state['k_anova'] = k_val
-                        st.session_state['n_per_group_anova'] = int(n_total_val / k_val) if k_val else 20
-                        
-                    elif target_test == "Kruskal-Wallis":
-                        target_test = "Kruskal-Wallis (Non-parametric)"
-                        if es_type_res == "η²H" or es_type_res == "Epsilon Squared":
-                            st.session_state['es_type_kw'] = "Epsilon Squared"
-                        else:
-                            st.session_state['es_type_kw'] = "Cohen's f equivalent"
-                        st.session_state['es_kw'] = es_val
-                        st.session_state['k_kw'] = k_val
-                        st.session_state['n_per_group_kw'] = int(n_total_val / k_val) if k_val else 20
-                        
-                    elif target_test == "Chi-Square" or target_test == "Fisher's Exact":
-                        target_test = "Chi-Square"
-                        if es_type_res == "Cramer's V":
-                            st.session_state['es_type_chi2'] = "Cramer's V"
-                            st.session_state['chi2_w'] = es_val * np.sqrt(min_dim_val)
-                            st.session_state['es_chi2_input'] = es_val
-                        elif es_type_res == "Odds Ratio":
-                            st.session_state['es_type_chi2'] = "Cohen's w"
-                            st.session_state['chi2_w'] = 0.3
-                            st.session_state['es_chi2_input'] = 0.3
-                            st.toast("Odds Ratio cannot be directly converted to Cohen's w. Defaulted to Medium effect (0.3). Please adjust manually.")
-                        else:
-                            st.session_state['es_type_chi2'] = "Cohen's w"
-                            st.session_state['chi2_w'] = es_val
-                            st.session_state['es_chi2_input'] = es_val
+                    # the calculator and its inputs, read by the names the engine gives the test and the effect
+                    # (ui.guidance.analysis.power_prefill): the page compared names it never gives
+                    prefill = power_prefill(res)
+                    if prefill is None:
+                        st.info(NO_CALCULATOR)
+                    else:
+                        auto_fill_data = res
+                        for input_key, value in prefill.state.items():
+                            st.session_state[input_key] = value
+                        # the test's selector, by its own key, and the value the calculators read
+                        st.session_state['power_test_type'] = prefill.calculator
+                        st.session_state['power_test_type_selector'] = prefill.calculator
 
-                        st.session_state['n_total_chi2'] = n_total_val
-                        st.session_state['min_dim_chi2'] = min_dim_val
-                        # the inputs' own keys: an input already on screen ignores its value= (M5b review)
-                        st.session_state['power_chi2_min_dim'] = min_dim_val
-                        st.session_state['df_chi2'] = max(1, n_cat_val - 1)
-                    
-                    # Set the test type dropdown - use the selectbox key directly
-                    st.session_state['power_test_type'] = target_test
-                    st.session_state['power_test_type_selector'] = target_test  # This is the actual selectbox key
-                    
-                    # Auto-fill Grouping Variable (Factor)
-                    if 'epidemiology_group_col' in st.session_state:
-                         g_col = st.session_state['epidemiology_group_col']
-                         # Basic validation to ensure it matches the options logic downstream (< 20 unique values)
-                         if g_col in df.columns and df[g_col].nunique() < 20:
-                             st.session_state['power_group_col'] = g_col
-                             # Clear selected groups to force a refresh/reset based on the new group column
-                             st.session_state.pop(f"power_selected_groups::{g_col}", None)
+                        # Auto-fill Grouping Variable (Factor)
+                        if 'epidemiology_group_col' in st.session_state:
+                             g_col = st.session_state['epidemiology_group_col']
+                             # Basic validation to ensure it matches the options logic downstream (< 20 unique values)
+                             if g_col in df.columns and df[g_col].nunique() < 20:
+                                 st.session_state['power_group_col'] = g_col
+                                 # Clear selected groups to force a refresh/reset based on the new group column
+                                 st.session_state.pop(f"power_selected_groups::{g_col}", None)
 
-                    st.success("Parameters loaded! The calculator fields below have been updated.")
-                    st.rerun()  # Refresh UI to show updated values
+                        # said by the runs that follow, under this expander and under the calculator's effect size:
+                        # what was loaded, or that the effect size is left to the user (an odds ratio, a result
+                        # without one), where 0.3 or 0.5 was loaded in its place
+                        st.session_state["power_import_said"] = {
+                            "result": selected_import,
+                            "calculator": prefill.calculator,
+                            "note": prefill.note,
+                            "loaded": prefill.loaded,
+                        }
+                        st.rerun()  # Refresh UI to show updated values
+    if said := _import_said():
+        st.info(said["note"])
 
     # 2. Auto-fill from Dataset (Group Structure)
     with st.expander("Auto-fill Group Structure from Dataset", expanded=True):
@@ -2516,6 +2381,7 @@ def run_power_analysis(df, analyzer):
                     "Effect Size (Cohen's d)", float(default_effect_size), step=0.001, format="%.3f",
                     key="es_ttest", help=HELP["es_d"],
                 )
+                _not_loaded_here(POWER_T)
                 effect_label = f"a difference of d = {effect_size:.2f}"
             else:
                 mean1, mean2, sd_expected = _expected_means_inputs("es_t")
@@ -2587,8 +2453,9 @@ def run_power_analysis(df, analyzer):
                 val_input = st.number_input(
                     f"Effect Size ({es_type})", value=float(display_val), step=0.001, format="%.3f",
                     # mirrors mwu_p_xy, which keeps the effect: not persisted, or a stale value would come back
-                    min_value=min_v, max_value=max_v, key=f"es_input_{es_type}", help=HELP["es_mwu"],
+                    min_value=min_v, max_value=max_v, key=MWU_EFFECT_INPUT[es_type], help=HELP["es_mwu"],
                 )
+                _not_loaded_here(POWER_MWU)
                 if es_type == "P(X < Y)":
                     st.session_state['mwu_p_xy'] = val_input
                 elif es_type == "Rank-Biserial r":
@@ -2630,8 +2497,12 @@ def run_power_analysis(df, analyzer):
         st.caption("Effect Size: Cohen's f (Small=0.1, Medium=0.25, Large=0.4)")
         planned_means = None
         with c2:
+            # "Eta Squared" is the option's value, kept by the session and filled by the import of a result: it is
+            # shown in the results' own writing, as the Kruskal-Wallis calculator's "Eta squared (H)"
+            anova_shown = {"Eta Squared": "Eta squared"}
             es_type = st.selectbox(
-                "Effect Size Input", ["Cohen's f", 'Eta Squared', 'Expected group means and SD'], persist_state="page", key="es_type_anova", help=HELP["es_anova_scale"]
+                "Effect Size Input", ["Cohen's f", 'Eta Squared', 'Expected group means and SD'], persist_state="page", key="es_type_anova", help=HELP["es_anova_scale"],
+                format_func=lambda name: anova_shown.get(name, name),
             )
             if es_type == "Expected group means and SD":
                 means_text = st.text_input(
@@ -2649,9 +2520,10 @@ def run_power_analysis(df, analyzer):
                     planned_means, effect_size = None, 0.0
             else:
                 effect_size_input = _prefilled_number_input(
-                    f"Effect Size ({es_type})", float(default_effect_size), step=0.001, format="%.3f",
+                    f"Effect Size ({anova_shown.get(es_type, es_type)})", float(default_effect_size), step=0.001, format="%.3f",
                     key="es_anova", help=HELP["es_anova"],
                 )
+                _not_loaded_here(POWER_ANOVA)
                 if es_type == "Eta Squared":
                     effect_size = np.sqrt(effect_size_input / (1 - effect_size_input)) if effect_size_input < 1 else 0.1
                 else:
@@ -2687,8 +2559,11 @@ def run_power_analysis(df, analyzer):
         st.subheader("Kruskal-Wallis Parameters")
         planned_means = None
         with c2:
+            # "Epsilon Squared" is the value the session keeps; the engine's result names it eta squared (H)
+            kw_shown = {"Epsilon Squared": "Eta squared (H)"}
             es_type = st.selectbox(
-                "Effect Size Input", ["Cohen's f equivalent", 'Epsilon Squared', 'Expected group means and SD'], persist_state="page", key="es_type_kw", help=HELP["es_kw_scale"]
+                "Effect Size Input", ["Cohen's f equivalent", 'Epsilon Squared', 'Expected group means and SD'], persist_state="page", key="es_type_kw", help=HELP["es_kw_scale"],
+                format_func=lambda name: kw_shown.get(name, name),
             )
             if es_type == "Expected group means and SD":
                 means_text = st.text_input(
@@ -2706,9 +2581,10 @@ def run_power_analysis(df, analyzer):
                     planned_means, effect_size = None, 0.0
             else:
                 effect_size_input = _prefilled_number_input(
-                    f"Effect Size ({es_type})", float(default_effect_size), step=0.001, format="%.3f",
+                    f"Effect Size ({kw_shown.get(es_type, es_type)})", float(default_effect_size), step=0.001, format="%.3f",
                     key="es_kw", help=HELP["es_anova"],
                 )
+                _not_loaded_here(POWER_KW)
                 if es_type == "Epsilon Squared":
                     effect_size = np.sqrt(effect_size_input / (1 - effect_size_input)) if effect_size_input < 1 else 0.1
                 else:
@@ -2783,6 +2659,7 @@ def run_power_analysis(df, analyzer):
                     f"Effect Size ({es_type})", value=float(display_val), step=0.001, format="%.3f", key="es_chi2_input",
                     help=HELP["es_chi2"],
                 )
+                _not_loaded_here(POWER_CHI2)
                 st.session_state['chi2_w'] = effect_size_input * np.sqrt(min_dim_input) if es_type == "Cramer's V" else effect_size_input
             effect_size = st.session_state['chi2_w']
 

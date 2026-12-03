@@ -2,7 +2,7 @@
 AI engine configuration (Settings page).
 
 Provider-agnostic controls for the AI providers (local Ollama by default; Google Gemini, OpenAI, Mistral
-and Anthropic Claude as cloud providers that require an explicit data-sharing consent; Claude has no
+and Anthropic Claude as cloud providers that receive data only after an explicit confirmation; Claude has no
 embedding model, so another provider embeds the documents), model and embedding
 selection, the document library, retrieval parameters and engine initialisation. Laid out as cards:
 provider and models, data sharing and document library on the left; retrieval, the vector database
@@ -81,7 +81,7 @@ from utils.settings import ADDRESS_MAX_LENGTH
 
 # .env is loaded once, at start-up (main.py): the keys are in the environment from the first page on
 # The choices are kept for the whole session: Streamlit drops the value of a widget whose page is not shown, so a
-# revisit showed Ollama, the first model and an empty consent box, and withdrew the running engine's consent
+# revisit showed Ollama, the first model and an empty confirmation box, and withdrew the running engine's confirmation
 PERSIST = "session"
 STOP_NOTICE = (
     "Confirmation withdrawn: the AI engine stopped. Nothing more is sent from this tab; what was already sent stays "
@@ -580,11 +580,11 @@ def _provider_card() -> dict:
     """Provider, connection and model choice; returns the engine configuration."""
     cfg: dict = {"api_key": None, "base_url": None}
     running = _running()
-    prefs = preferences.current()  # the choices kept from the last session (never a key or a consent)
+    prefs = preferences.current()  # the choices kept from the last session (never a key or a confirmation)
     with st.container(border=True):
         st.subheader("Provider and models", icon=":material/smart_toy:", anchor=False)
         # the running engine's, then the saved one, then CMP_AI_PROVIDER (local Ollama by default): a cloud provider
-        # chosen so is only preselected, and receives nothing until the session confirms it (the consent card)
+        # chosen so is only preselected, and receives nothing until the session confirms it (the Data sharing card)
         chosen = connector_selector(
             AI_PROVIDERS,
             key="rag_provider_select",
@@ -1342,7 +1342,7 @@ def _engine_card(
 
 
 def render_ai_settings() -> None:
-    """AI provider, keys, consent, document library, retrieval parameters and engine (Settings page)."""
+    """AI provider, keys, data sharing, document library, retrieval parameters and engine (Settings page)."""
     _ensure_manager()
     left, right = st.columns([3, 2], gap="large")
     with left:

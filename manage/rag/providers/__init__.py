@@ -55,7 +55,7 @@ def cloud_providers() -> frozenset[str]:
 
 def file_readers() -> frozenset[str]:
     """The providers that Document insight sends the PDF file itself (their chat connector's read_document); the
-    others are sent its text. The graph extraction and the consent notice both read this."""
+    others are sent its text. The graph extraction and the data-sharing notice both read this."""
     return frozenset(name for name in AI_PROVIDERS.names() if declared(name).sends_files)
 
 

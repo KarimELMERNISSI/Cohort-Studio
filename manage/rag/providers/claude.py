@@ -80,7 +80,7 @@ def to_anthropic_messages(messages: list[BaseMessage]) -> tuple[str, list[dict[s
 
 
 class ClaudeChatConnector(BaseLLMConnector):
-    """Chat connector for Anthropic Claude models (cloud; requires an API key and the data-sharing consent)."""
+    """Chat connector for Anthropic Claude models (cloud; requires an API key and the user's confirmation)."""
 
     client: Any = None
 

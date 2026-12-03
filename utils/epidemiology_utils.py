@@ -84,23 +84,33 @@ class EffectSizeResult(BaseModel):
 
 
 class ANCOVADiagnosticsResult(BaseModel):
-    """Diagnostic tests and assumptions verification for ANCOVA."""
+    """Checks of the assumptions of an ANCOVA: what each test found. A flag is None when its test was not run: a
+    check that did not run once read True, which the page printed as "No evidence against"."""
     homogeneity_of_slopes_pvalue: float | None = Field(
-        default=None, description="Interaction p-value (Group x Covariate). Must be >= 0.05 for ANCOVA validity"
+        default=None, description="p-value of the group x covariate interaction test (parallel slopes)"
     )
-    slopes_homogeneous: bool = Field(
-        default=True, description="True if parallel slopes assumption holds"
+    slopes_homogeneous: bool | None = Field(
+        default=None,
+        description="True when the interaction test gives p >= 0.05 (no evidence against parallel slopes); None "
+        "when it was not run",
     )
     residual_normality_pvalue: float | None = Field(
         default=None, description="Normality test p-value for model residuals"
     )
-    residuals_normal: bool = Field(default=True, description="True if residuals pass normality check")
+    residual_normality_test: str | None = Field(
+        default=None, description="The normality test run on the residuals: Shapiro-Wilk, or Jarque-Bera beyond 5,000"
+    )
+    residuals_normal: bool | None = Field(
+        default=None, description="True when the normality test gives p >= 0.05; None when it was not run"
+    )
     homoscedasticity_pvalue: float | None = Field(
         default=None, description="Equal variance test p-value (Breusch-Pagan)"
     )
-    homoscedastic: bool = Field(default=True, description="True if variance is homogeneous")
+    homoscedastic: bool | None = Field(
+        default=None, description="True when the Breusch-Pagan test gives p >= 0.05; None when it was not run"
+    )
     partial_eta_squared: float = Field(default=0.0, description="Partial Eta Squared effect size")
-    warnings: list[str] = Field(default_factory=list, description="Assumption violation warnings")
+    warnings: list[str] = Field(default_factory=list, description="What the checks found against the assumptions")
     guidance: list[str] = Field(default_factory=list, description="Clinical guidance for interpretation")
 
 
@@ -270,7 +280,7 @@ def compute_cohens_d_with_ci(
 def compute_eta_and_omega_squared(groups_data: list[np.ndarray | list[float]]) -> dict[str, Any]:
     """
     Compute Eta-squared (η²) and Omega-squared (ω²) for One-Way ANOVA.
-    Omega-squared provides an unbiased population effect size for clinical studies.
+    Omega squared is less biased than eta squared as an estimate of the population value.
     """
     clean_groups = [np.asarray(g, dtype=float)[~np.isnan(np.asarray(g, dtype=float))] for g in groups_data]
     k = len(clean_groups)
@@ -321,19 +331,22 @@ def check_ancova_assumptions(
     covariates: list[str],
 ) -> ANCOVADiagnosticsResult:
     """
-    Rigorously verify ANCOVA epidemiological assumptions:
+    Check three assumptions of an ANCOVA:
     1. Homogeneity of regression slopes (Group x Covariates interaction test)
     2. Normality of residuals (Shapiro-Wilk or Jarque-Bera)
     3. Homoscedasticity of residuals (Breusch-Pagan)
-    
+
+    A test that does not reject is no proof of its assumption, and a flag is None where its test was not run (fewer
+    than 10 complete rows, no covariate, or a test that could not be computed).
+
     Args:
         df: Dataset containing variables.
         target: Continuous dependent variable.
         group: Categorical factor.
         covariates: Continuous covariates adjusted for in the model.
-        
+
     Returns:
-        ANCOVADiagnosticsResult with test statistics, warnings, and clinical recommendations.
+        ANCOVADiagnosticsResult with each test's p-value and what it found against the assumptions.
     """
     import statsmodels.api as sm
     import statsmodels.formula.api as smf
@@ -343,12 +356,8 @@ def check_ancova_assumptions(
     clean_df = df[cols].dropna()
 
     if len(clean_df) < 10:
-        return ANCOVADiagnosticsResult(
-            slopes_homogeneous=True,
-            residuals_normal=True,
-            homoscedastic=True,
-            warnings=["Sample size < 10; unable to run robust ANCOVA diagnostics."],
-        )
+        # no test ran: every flag stays None (True was printed as "No evidence against")
+        return ANCOVADiagnosticsResult(warnings=["Fewer than 10 complete rows: the checks were not run."])
 
     # Sanitize names for patsy formula
     import re
@@ -377,7 +386,7 @@ def check_ancova_assumptions(
 
     # 2. Homogeneity of Slopes Test (Interaction Model)
     homog_p: float | None = None
-    slopes_homogeneous = True
+    slopes_homogeneous: bool | None = None  # until the interaction test has run
 
     if cov_s:
         # Build interaction terms: C(group) * cov1 + C(group) * cov2 ...
@@ -388,20 +397,30 @@ def check_ancova_assumptions(
             # Partial F-test comparing interaction model against base model
             anova_comp = sm.stats.anova_lm(base_model, inter_model)
             homog_p = float(anova_comp["Pr(>F)"].iloc[1])
-
-            if homog_p < 0.05:
+            if not np.isfinite(homog_p):
+                # no residual degree of freedom in the model with interactions (12 rows, three groups, three
+                # covariates): the F test has no p-value. "nan >= 0.05" is False, and the tab read "Evidence
+                # against parallel slopes (p n/a)"
+                homog_p = None
+                warnings.append(
+                    "The test of parallel slopes could not be computed: too few complete rows for a slope in "
+                    "each group."
+                )
+            elif homog_p < 0.05:
                 slopes_homogeneous = False
                 warnings.append(
-                    f"Violation of Parallel Slopes (p={homog_p:.4f} < 0.05). "
-                    "The relationship between covariate(s) and outcome varies across groups. "
-                    "Standard ANCOVA adjusted means may be biased."
+                    f"Evidence against parallel slopes (interaction test: p = {homog_p:.4f}). "
+                    "The difference between the groups then changes with the covariate, and one adjusted "
+                    "difference does not describe it."
                 )
                 guidance.append(
-                    "Consider moderator analysis, reporting group-specific covariate slopes, or Johnson-Neyman technique."
+                    "Report the slope of each group, or the difference at chosen covariate values (Johnson-Neyman)."
                 )
             else:
+                slopes_homogeneous = True
                 guidance.append(
-                    f"Homogeneity of regression slopes holds (p={homog_p:.4f} >= 0.05). The covariate adjustment is valid across all groups."
+                    f"No evidence against parallel slopes (interaction test: p = {homog_p:.4f}); this is not proof "
+                    "that the slopes are equal."
                 )
         except Exception as e:
             logger.warning("Slopes interaction test error (%s)", type(e).__name__)
@@ -409,29 +428,32 @@ def check_ancova_assumptions(
     # 3. Residual Normality Check
     residuals = base_model.resid
     if len(residuals) <= 5000:
+        normality_test = "Shapiro-Wilk"
         _, norm_p = stats.shapiro(residuals)
     else:
+        normality_test = "Jarque-Bera"
         _, norm_p = stats.jarque_bera(residuals)
-    residuals_normal = norm_p >= 0.05
+    # None when the test gives no p-value (residuals that do not vary): never read as evidence against
+    residuals_normal = bool(norm_p >= 0.05) if np.isfinite(norm_p) else None
 
-    if not residuals_normal:
+    if residuals_normal is False:
         warnings.append(
-            f"Residuals deviate from normality (p={norm_p:.4f} < 0.05). "
-            "Consider robust standard errors, bootstrap resampling, or outcome transformation."
+            f"Evidence against normal residuals (p = {norm_p:.4f}). "
+            "In a small sample, look at the Q-Q plot before reading the tests of the model."
         )
 
     # 4. Homoscedasticity Check (Breusch-Pagan)
     homo_p: float | None = None
-    homoscedastic = True
+    homoscedastic: bool | None = None  # until the test has run
     try:
         bp_test = het_breuschpagan(residuals, base_model.model.exog)
         homo_p = float(bp_test[1])  # p-value of LM test
-        homoscedastic = homo_p >= 0.05
-        if not homoscedastic:
-            warnings.append(
-                f"Heteroscedasticity detected (Breusch-Pagan p={homo_p:.4f} < 0.05). "
-                "Residual variance is not uniform across fitted values."
-            )
+        if not np.isfinite(homo_p):
+            homo_p = None  # as for the slopes: no p-value, no reading
+        else:
+            homoscedastic = homo_p >= 0.05
+            if not homoscedastic:
+                warnings.append(f"Evidence against equal residual variance (Breusch-Pagan: p = {homo_p:.4f}).")
     except Exception as e:
         logger.debug("Breusch-Pagan test skipped (%s)", type(e).__name__)
 
@@ -439,6 +461,7 @@ def check_ancova_assumptions(
         homogeneity_of_slopes_pvalue=round(homog_p, 4) if homog_p is not None else None,
         slopes_homogeneous=slopes_homogeneous,
         residual_normality_pvalue=round(float(norm_p), 4),
+        residual_normality_test=normality_test,
         residuals_normal=residuals_normal,
         homoscedasticity_pvalue=round(homo_p, 4) if homo_p is not None else None,
         homoscedastic=homoscedastic,

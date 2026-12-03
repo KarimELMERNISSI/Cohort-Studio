@@ -35,6 +35,19 @@ TRANSFORMATIONS = {
     "Z-Score Standardization": lambda x: (x - x.mean()) / x.std(),
 }
 
+# The logarithm is of x + 1, which its recorded name does not say. The name is kept: every trace that holds the step
+# names it, the replay finds the function by it, and the new column is named after it. What a reader is shown says
+# what is computed: the page's label, the step's description, and one more line of the trace report.
+LOG_PLUS_ONE = "Natural Logarithm Transformation"
+TRANSFORMATION_LABELS = {LOG_PLUS_ONE: "Natural logarithm of x + 1, ln(x + 1)"}
+TRANSFORMATION_COMPUTES = {LOG_PLUS_ONE: "ln(x + 1)"}
+
+
+def transformation_label(name: str) -> str:
+    """A transformation as a reader is shown it: its recorded name, unless that name says less than it computes."""
+    return TRANSFORMATION_LABELS.get(name, name)
+
+
 REDUCTION = ("Dimensionality Reduction", "Dimensional Reduction-Based")
 CLUSTERING = ("Clustering", "Cluster-Based")
 
@@ -76,6 +89,9 @@ def report_params(params: Mapping[str, Any]) -> dict[str, Any]:
     value held by one row, a name, would travel with the report). A key another version writes is never printed raw.
     """
     shown = {key: params[key] for key in _REPORTED if key in params}
+    computes = TRANSFORMATION_COMPUTES.get(str(params.get("transformation")))
+    if computes:  # the recorded name says "Natural Logarithm": the report says what was computed
+        shown["computes"] = computes
     orders = params.get("category_orders")
     if isinstance(orders, Mapping):
         shown["categories"] = {str(column): len(values or ()) for column, values in orders.items()}

@@ -51,19 +51,22 @@ from pathlib import Path
 # dossier's section (2026-11-17).
 # utils to 74 at 76.0 with the test of the legend of Visualize's ROC curve (2026-11-18).
 # manage to 82 at 84.9, which was at the margin, with the tests of the package's command line (2026-11-23).
+# app_pages to 72 at 74.5, explore to 86 at 89.0 and utils to 78 at 80.6, with the tests of the statistical texts:
+# the missing-data scan, the group figures, the brackets and the mean's interval, the table's tests and the quality
+# score's sentences; explore also by the auditor's three unused methods removed (2026-12-01).
 FLOORS: dict[str, float] = {
-    "app_pages": 70.0,
+    "app_pages": 72.0,
     "biostats": 93.0,
     "core": 94.0,
     "enrich": 87.0,
-    "explore": 82.0,
+    "explore": 86.0,
     "graph": 92.0,
     "ingest": 89.0,
     "manage": 82.0,
     "monitor": 6.0,
     "prompts": 85.0,
     "ui": 87.0,
-    "utils": 74.0,
+    "utils": 78.0,
 }
 MARGIN = 4.0  # a package more than this above its floor fails until the floor is raised
 

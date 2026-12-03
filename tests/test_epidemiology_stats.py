@@ -134,4 +134,105 @@ class TestANCOVADiagnostics:
 
         assert diag.slopes_homogeneous is False
         assert diag.homogeneity_of_slopes_pvalue < 0.05
-        assert any("Violation of Parallel Slopes" in w for w in diag.warnings)
+        assert any("Evidence against parallel slopes" in w for w in diag.warnings)
+
+    def test_a_check_that_was_not_run_is_none_and_the_page_says_so(self):
+        """Under 10 complete rows no check runs. Each flag read True, which the page printed as "No evidence against
+        residual normality" before formatting a p-value that did not exist (a TypeError on the tab)."""
+        from app_pages.epidemiology import ancova_check_readings
+
+        df = pd.DataFrame(
+            {
+                "target": [5.1, 6.0, 5.5, 7.2, 6.8, 5.9, 7.5, 6.1],
+                "group": ["A", "B"] * 4,
+                "cov": [50.0, 61.0, 47.0, 58.0, 66.0, 52.0, 70.0, 49.0],
+            }
+        )
+        diag = check_ancova_assumptions(df, target="target", group="group", covariates=["cov"])
+        assert (diag.slopes_homogeneous, diag.residuals_normal, diag.homoscedastic) == (None, None, None)
+        assert diag.homogeneity_of_slopes_pvalue is None and diag.residual_normality_pvalue is None
+        assert diag.warnings == ["Fewer than 10 complete rows: the checks were not run."]
+        readings = ancova_check_readings(diag)
+        assert readings["not_run"] == "Fewer than 10 complete rows: the checks of the model were not run."
+        assert not readings["slopes"] and not readings["normality"] and not readings["variance"]
+        # without a covariate the interaction test does not run: no reading of the slopes, the two others stand
+        rows = pd.concat([df] * 3, ignore_index=True).assign(
+            target=lambda d: d["target"] + np.linspace(0, 1, len(d))
+        )
+        plain = check_ancova_assumptions(rows, target="target", group="group", covariates=[])
+        assert plain.slopes_homogeneous is None and plain.residuals_normal is not None
+        said = ancova_check_readings(plain)
+        assert not said["slopes"] and "normal residuals (Shapiro-Wilk: p " in said["normality"]
+
+    def test_a_test_that_does_not_reject_is_not_read_as_proof(self):
+        """p >= 0.05 read "The covariate effect is uniform across groups; standard ANCOVA adjusted means are
+        statistically valid.", in a green box."""
+        from app_pages.epidemiology import ancova_check_readings
+
+        rng = np.random.default_rng(123)
+        n = 100
+        covariate = rng.normal(50, 10, n)
+        group = rng.choice(["A", "B"], n)
+        parallel = pd.DataFrame(
+            {
+                "target": 10.0 + 5.0 * (group == "B") + 0.8 * covariate + rng.normal(0, 2, n),
+                "group": group,
+                "cov": covariate,
+            }
+        )
+        diag = check_ancova_assumptions(parallel, target="target", group="group", covariates=["cov"])
+        readings = ancova_check_readings(diag)
+        assert diag.slopes_homogeneous is True
+        assert readings["slopes"].startswith(
+            "No evidence against parallel slopes (F test of the group x covariate interaction: p = "
+        )
+        assert "not proof that the slopes are equal" in readings["slopes"]
+        assert "equal residual variance (Breusch-Pagan: p " in readings["variance"]
+        for text in (*readings.values(), *diag.warnings, *diag.guidance):
+            for word in ("valid", "uniform", "holds", "detected", "Violation"):
+                assert word not in text, (word, text)
+        # the slopes differ: evidence against, and what to report
+        crossed = parallel.assign(
+            target=10.0 + np.where(group == "B", 2.5, 0.2) * covariate + rng.normal(0, 3, n)
+        )
+        against = check_ancova_assumptions(crossed, target="target", group="group", covariates=["cov"])
+        said = ancova_check_readings(against)["slopes"]
+        assert against.slopes_homogeneous is False
+        assert said.startswith("Evidence against parallel slopes (") and "p < 0.001" in said
+        assert "Report the slope of each group" in said
+
+    def test_an_interaction_test_without_a_p_value_is_not_read_as_evidence(self):
+        """With 12 complete rows, three groups and three covariates, the model with a slope for each group has no
+        residual degree of freedom and the F test no p-value. "nan >= 0.05" is False: the tab read, in a warning,
+        "Evidence against parallel slopes (F test of the group x covariate interaction: p n/a)"."""
+        from app_pages.epidemiology import SLOPES_NOT_COMPUTED, ancova_check_readings
+
+        rng = np.random.default_rng(5)
+        df = pd.DataFrame(
+            {
+                "target": rng.normal(10, 2, 12),
+                "group": ["A", "B", "C"] * 4,
+                "c1": rng.normal(0, 1, 12),
+                "c2": rng.normal(0, 1, 12),
+                "c3": rng.normal(0, 1, 12),
+            }
+        )
+        diag = check_ancova_assumptions(df, target="target", group="group", covariates=["c1", "c2", "c3"])
+        assert diag.homogeneity_of_slopes_pvalue is None and diag.slopes_homogeneous is None
+        assert not any("Evidence against parallel slopes" in text for text in diag.warnings)
+        assert any(text.startswith("The test of parallel slopes could not be computed") for text in diag.warnings)
+        readings = ancova_check_readings(diag)
+        assert not readings["not_run"] and not readings["slopes"]  # the page then shows SLOPES_NOT_COMPUTED
+        assert SLOPES_NOT_COMPUTED.startswith("The test of parallel slopes could not be computed")
+
+
+def test_a_missing_z_score_is_in_neither_of_the_profile_s_counts():
+    """The individual profile's last count was the total minus the others: for 2.4, missing, -0.3, 1.5, missing it
+    counted the two missing values as near the reference mean. The counts are now two, as the bars' colours: more
+    than 2 SD from the reference mean, or within 2 SD; a missing value is counted apart."""
+    from app_pages.epidemiology import Z_BEYOND, Z_WITHIN, zscore_bands
+
+    assert zscore_bands([2.4, float("nan"), -0.3, 1.5, None]) == (1, 2, 2)
+    assert zscore_bands([0.2, -0.9, 1.0, -2.0, 2.01]) == (1, 4, 0)  # a value at 2 SD is not beyond it
+    assert zscore_bands([]) == (0, 0, 0)
+    assert Z_BEYOND != Z_WITHIN

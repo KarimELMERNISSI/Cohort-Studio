@@ -451,6 +451,15 @@ def _by_group(counts: Any) -> str:
     return ", ".join(f"{group} {int(n):,}" for group, n in counts.items())
 
 
+# How the dossier names the test of a table. The stored name, "Chi-Square", says nothing of the continuity correction:
+# a reader who checks its p-value with R's chisq.test, which applies Yates' correction to a 2x2 table, finds another
+# (0.0019 for the tutorial's 0.0015).
+TABLE_TEST_LABELS = {
+    "Chi-Square": "Pearson chi-square (no continuity correction)",
+    "Fisher's Exact": "Fisher's exact test",
+}
+
+
 def _univariate_blocks(value: dict) -> ResultBlocks:
     from biostats.multiplicity import adjust
 
@@ -469,7 +478,7 @@ def _univariate_blocks(value: dict) -> ResultBlocks:
             "n by group": [_by_group(v) for v in frame["N per group"]]
             if "N per group" in frame.columns
             else "",
-            "Test": frame["Test Used"],
+            "Test": [TABLE_TEST_LABELS.get(str(name), name) for name in frame["Test Used"]],
             "Estimate": [_num(v) for v in estimates],
             "Estimate CI": frame["Estimate CI"] if "Estimate CI" in frame.columns else "",
             # its direction (Intervention - Control); results stored before it was kept say nothing
@@ -1249,7 +1258,12 @@ def result_blocks(value: Any) -> ResultBlocks:
     from biostats.regression import APPARENT_AUC, APPARENT_AUC_NOTE, RegressionResult
     from biostats.reliability import NEAR_MISSES, ICCResult, KappaResult
     from biostats.study_designs import DIFFERENCE, RATIO, design_named
-    from biostats.survival import CoxResult, SurvivalComparison
+    from biostats.survival import (
+        APPARENT_CONCORDANCE,
+        APPARENT_CONCORDANCE_NOTE,
+        CoxResult,
+        SurvivalComparison,
+    )
 
     if hasattr(value, "m_total") and hasattr(value, "tests"):
         return _pooled_blocks(value)
@@ -1258,9 +1272,12 @@ def result_blocks(value: Any) -> ResultBlocks:
     if isinstance(value, CoxResult):
         blocks = ResultBlocks(tables=[_model_table(value.table)], references=list(value.references))
         line = f"n = {value.n:,}, events = {value.events:,}, ties: {value.ties}"
+        # in-sample, and said so, as the page says it ("Concordance (apparent)") and as the logistic model's AUC is
         if value.concordance is not None:
-            line += f", concordance = {_num(value.concordance)}"
+            line += f", {APPARENT_CONCORDANCE} = {_num(value.concordance)}"
         blocks.lines.append(line)
+        if value.concordance is not None:
+            blocks.lines.append(APPARENT_CONCORDANCE_NOTE)
         if value.ph_test is not None:
             blocks.tables.append(
                 (

@@ -41,7 +41,12 @@ from enrich.imputation_service import (
     formula_inputs,
     left_missing,
 )
-from enrich.transformation_logic import RANDOM_STATE, apply_variable_transformation
+from enrich.transformation_logic import (
+    LOG_PLUS_ONE,
+    RANDOM_STATE,
+    apply_variable_transformation,
+    transformation_label,
+)
 from graph.builders.formula import build_formula_graph
 from graph.model import RenderOptions
 from graph.renderers.graphviz import GraphvizGraphRenderer
@@ -723,7 +728,7 @@ def display_results(enriched_df: pd.DataFrame, title: str=None ,key_base='k'):
                         else:
                             st.warning(f"The transformation trace could not be saved: {trace_msg}")
 
-                    st.success(f"Dataset saved as {saved_name} and ready for analysis!")
+                    st.success(f"Dataset saved as {saved_name}: the analyses now read it.")
                 else:
                     st.error(f"Failed to save dataset: {msg}")
             else:
@@ -1796,11 +1801,16 @@ def compute_transformations(dataframe):
             help="Select the statistical transformation to apply."
         )
     elif transformation_type == "Scaling":
+        # the options are the names the trace records; the logarithm is shown as what it computes, ln(x + 1)
         transformation = st.selectbox(
             "Choose a scaling method:",
-            options=["Min-Max Normalization", "Z-Score Standardization", "Natural Logarithm Transformation"],
+            options=["Min-Max Normalization", "Z-Score Standardization", LOG_PLUS_ONE],
+            format_func=transformation_label,
             help="Select the scaling method."
         )
+        if transformation == LOG_PLUS_ONE:
+            st.caption("Computes ln(x + 1), not ln(x): 0 stays 0. To go back: exp(value) - 1. For ln(x), write the "
+                       "formula np.log(x) in Variable Computation.")
     elif transformation_type == "Dimensionality Reduction":
         # Define explanations for each dimensional reduction method
         transformation_explanations = {
@@ -2089,7 +2099,8 @@ def compute_transformations(dataframe):
         new_df = pd.concat([dataframe, result_df], axis=1)
         snapshot_path = save_snapshot(new_df, "variable_transformation")
         # Into the Enrich draft; traced when the draft is applied
-        get_state().stage(new_df, "variable_transformation", params, f"Applied {transformation}",
+        # the step's description says what was computed (the logarithm of x + 1); its params keep the recorded name
+        get_state().stage(new_df, "variable_transformation", params, f"Applied {transformation_label(transformation)}",
                           output_dataset_path=snapshot_path)
         return result_df
     return None

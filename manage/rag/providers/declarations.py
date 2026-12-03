@@ -1,5 +1,5 @@
 """
-The AI providers, declared (M5b connectors on one kit): what Settings, the factory, the consent notices and the settings
+The AI providers, declared (M5b connectors on one kit): what Settings, the factory, the data-sharing notices and the settings
 need to know about each provider, read without importing langchain or a provider's SDK. The connectors themselves
 (manage/rag/providers/<provider>.py) are imported when an engine starts, from ``chat_connector`` and
 ``embedding_connector``.
@@ -22,7 +22,7 @@ class BaseAIProvider:
 
     name: ClassVar[str]  # stored in the preferences: never renamed
     display_name: ClassVar[str]  # in Settings' list
-    label: ClassVar[str]  # in sentences: the consent notices, the recipients
+    label: ClassVar[str]  # in sentences: the data-sharing notices, the recipients
     cloud: ClassVar[bool]  # data leave the server: the confirmation of each session applies
     sdk: ClassVar[str]  # the package its connectors need, beside langchain_core
     key_variable: ClassVar[str | None] = None  # the setting that holds its API key
@@ -32,8 +32,8 @@ class BaseAIProvider:
         tuple[str, ...]
     ] = ()  # none: it answers, and another provider embeds
     lists_models: ClassVar[bool] = False  # its server or a key can list more chat models
-    # Document insight sends it the PDF file itself (its chat connector's read_document), which the consent notice
-    # says; the others are sent the PDF's text, as with every other use
+    # Document insight sends it the PDF file itself (its chat connector's read_document), which the data-sharing
+    # notice says; the others are sent the PDF's text, as with every other use
     sends_files: ClassVar[bool] = False
     chat_connector: ClassVar[str]  # "module:Class"
     embedding_connector: ClassVar[str | None] = None

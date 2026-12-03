@@ -128,6 +128,67 @@ KEYS: tuple[Key, ...] = (
         note="the open tab of Validate: only that tab runs",
     ),
     Key(
+        "power_import_said",
+        "app_pages.epidemiology",
+        "data_change",
+        note="the Power tab: what its last import of a result did (the result, the calculator opened, the note, "
+        "whether the effect size was loaded), said under the import and under the calculator's effect size; gone "
+        "with the results it read",
+    ),
+    # the inputs of the Power tab's calculators that the import of a result fills: each is a widget's own state, and
+    # ui.guidance.analysis.power_prefill says which value a result gives it (it names the keys, POWER_KEYS, and
+    # reads no session key: it is no reader). The page writes them through a variable (the keys power_prefill
+    # returns), which the gate on undeclared keys cannot read: a test holds every key the import can write to this
+    # list (tests/test_analysis_guidance.py)
+    *(
+        Key(
+            name,
+            "app_pages.epidemiology",
+            "page",
+            note="the Power tab: an input of a calculator, which the import of a result also fills",
+        )
+        for name in (
+            "es_ttest",
+            "ratio_ttest",
+            "n1_ttest",
+            "es_type_mwu",
+            "es_input_Rank-Biserial r",
+            "es_input_Cohen's d (approx)",
+            "ratio_mwu",
+            "n1_mwu",
+            "es_type_anova",
+            "es_anova",
+            "k_anova",
+            "n_per_group_anova",
+            "es_type_kw",
+            "es_kw",
+            "k_kw",
+            "n_per_group_kw",
+            "es_type_chi2",
+            "es_chi2_input",
+            "n_total_chi2",
+            "power_chi2_min_dim",
+            "df_chi2",
+        )
+    ),
+    # the two values the chi-square calculator keeps beside its inputs, which mirror them (the effect as Cohen's w,
+    # the table's smaller dimension): kept for the session, filled by the import as well
+    *(
+        Key(
+            name,
+            "app_pages.epidemiology",
+            "session",
+            note=note,
+        )
+        for name, note in (
+            ("chi2_w", "the Power tab: the chi-square calculator's effect size, as Cohen's w"),
+            (
+                "min_dim_chi2",
+                "the Power tab: the smaller dimension of the chi-square calculator's table",
+            ),
+        )
+    ),
+    Key(
         "rules_earlier",
         "app_pages.data_monitoring",
         "session",

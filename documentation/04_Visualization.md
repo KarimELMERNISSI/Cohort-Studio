@@ -35,6 +35,7 @@ The visualization workflow follows a decoupled, three-stage processing pipeline:
   - Generates interactive dual row and column dendrograms reorganized by Euclidean or correlation distances.
   - Supports log and Z-score transformations.
   - Incorporates sample group color tracks and feature category annotations.
+  - **Group Features by > Test between the sample groups**: one test per feature (rank tests, or Welch's t-test and Welch's ANOVA), with the $p$-values adjusted over the features tested (Benjamini-Hochberg by default, Holm, or none). The legend's title names the test, the correction and the number of features it was taken over, or says "unadjusted"; its entries read "adjusted p < 0.05" and "adjusted p ≥ 0.05" (or "p < 0.05" and "p ≥ 0.05"), and "not tested" with the reason. The labels are a screen read on the same data as the picture, not findings.
   - **Minimal Conflict Diagnostics**: A diagnostic of the missing values that identifies the minimal conflicting subsets of variables lacking shared patient observations.
 * **Correlation Matrix Heatmap**:
   - Pairwise Pearson, Spearman rank, or Kendall tau correlation coefficients.
@@ -45,7 +46,8 @@ The visualization workflow follows a decoupled, three-stage processing pipeline:
   - Automated linear regression fit ($y = \beta_0 + \beta_1 x$) displaying slope, intercept, Pearson $r$, coefficient of determination ($R^2$), and regression $p$-value.
   - **Select columns to display on hover** adds columns to the tooltip of each point (a participant identifier, a
     site). It is offered where each point is one row: scatter plots (points or regression), and line plots without
-    aggregation or interval band. A bar, a box or a density has no row to show.
+    aggregation. A bar, a box or a density has no row to show.
+* **Line Plot (time series)**: a variable over time, by hour, day, month or year, as recorded or aggregated (mean, median, sum, count). With *Aggregate = Mean*, **Add the confidence interval of each mean** draws a band from each period's own values: mean $\pm\, t \times SD / \sqrt{n}$. The interval takes the values of a period as independent: with several values of one participant in a period it is too narrow. A period with a single value, or whose values are all equal, has a point and no interval; a period with no value leaves a gap.
 
 ### C. Diagnostic & Medical Specialty Charts
 * **Receiver Operating Characteristic (ROC) Curve**:
@@ -77,11 +79,7 @@ Box and violin plots can show pairwise significance brackets: tick **Show Statis
 
 No omnibus test (ANOVA, Kruskal-Wallis) is run on this page. **Multiple Testing Correction**: None (default), Bonferroni or Benjamini-Hochberg (FDR), over all the pairs of the plot. A bracket is drawn for each pair with an adjusted $p < 0.05$; the *Statistical Results* table under the plot lists every pair with its statistic, its $p$-value (raw and, with a correction, adjusted) and an effect size.
 
-Significance formatting follows standard biomedical conventions:
-* `***` : $p_{\text{adj}} < 0.001$
-* `**` : $p_{\text{adj}} < 0.01$
-* `*` : $p_{\text{adj}} < 0.05$
-* `ns` : $p_{\text{adj}} \ge 0.05$ (non-significant)
+Each bracket carries its $p$-value ("p = 0.012", or "p < 0.001"); with a correction it reads "adj. p = 0.012", so that an exported figure says which of the two it shows. The shortest spans are drawn lowest, and two pairs that do not meet share a level. With more than four pairs under 0.05 the plot draws no bracket and says so above its boxes, with their number: they would cover the figure, and the table lists them.
 
 ---
 

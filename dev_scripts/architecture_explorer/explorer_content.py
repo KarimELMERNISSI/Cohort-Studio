@@ -997,6 +997,7 @@ NODES = [
             "biostats.paired",
             "biostats.posthoc",
             "biostats.effect_sizes",
+            "biostats.descriptive",
             "biostats.contingency",
             "biostats.rates",
             "biostats.diagnostic",
@@ -1023,10 +1024,10 @@ NODES = [
         "rule": (
             "biostats imports nothing else of the project: plain values in, a typed result out. It reads one "
             "setting itself, the random seed (CMP_RANDOM_SEED), until the seed moves into the analysis specs. The "
-            "normality and equal-variance checks of an analysis are reported and never choose its test; three "
-            "declared rules do: a rank test for small (n < 15), strongly skewed groups; Fisher's exact test for a "
-            "2x2 table with an expected count below 5; and the missing-data scan, in its automatic mode, chooses "
-            "Welch's t-test or the Mann-Whitney test by a Shapiro-Wilk test."
+            "normality and equal-variance checks of an analysis are reported and never choose its test; two "
+            "declared rules do: a rank test for small (n < 15), strongly skewed groups, which the missing-data "
+            "scan follows in its automatic mode; and Fisher's exact test for a 2x2 table with an expected count "
+            "below 5."
         ),
         "methods": [
             (

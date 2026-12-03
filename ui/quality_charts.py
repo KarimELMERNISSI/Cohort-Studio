@@ -19,8 +19,8 @@ from collections.abc import Mapping, Sequence
 import plotly.graph_objects as go
 
 from explore.quality_score import (
+    OUTLIER_FREE,
     QualityScore,
-    band,
     lost_text,
     ordered,
     points_text,
@@ -31,19 +31,13 @@ from ui.theme import BRAND, OKABE_ITO, TOKENS
 
 DIMENSION_COLORS: dict[str, str] = {
     "Completeness": OKABE_ITO[0],  # blue
-    "Statistical Validity": OKABE_ITO[2],  # green
+    OUTLIER_FREE: OKABE_ITO[2],  # green
     "Domain Validity": OKABE_ITO[4],  # reddish purple
     "Consistency": OKABE_ITO[5],  # sky blue
     "Uniformity": OKABE_ITO[1],  # orange
     "Uniqueness": BRAND["teal"],
 }
 LOST_COLOR = "rgba(128, 140, 145, 0.30)"
-BAND_COLORS = {
-    "excellent": TOKENS["success"],
-    "good": TOKENS["success"],
-    "fair": TOKENS["warning"],
-    "poor": TOKENS["danger"],
-}
 _CHART_CONFIG = {"displayModeBar": False}
 
 
@@ -106,10 +100,12 @@ def ring_figure(
             hovertemplate="%{customdata}<extra></extra>",
         )
     )
-    level = band(quality.total)
+    # the score, and no word nor colour for its band: "excellent" under it read as a verdict on the data, and a green
+    # "/ 100" gave the same verdict by colour alone. "/ 100" has no colour of its own and takes the theme's text
+    # colour, as the score does: a grey that reads on the light background was faint on the dark one
     annotations = [
         {"text": f"<b>{score_text(quality.total)}</b>", "font": {"size": 40}, "y": 0.58},
-        {"text": f"/ 100 · {level}", "font": {"size": 13, "color": BAND_COLORS[level]}, "y": 0.40},
+        {"text": "/ 100", "font": {"size": 13}, "y": 0.40},
     ]
     if previous is not None and abs(quality.total - previous) >= 0.05:
         delta = quality.total - previous

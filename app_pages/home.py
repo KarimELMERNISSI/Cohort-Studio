@@ -322,6 +322,57 @@ def move_columns_to_front(df, columns_to_move):
     # Reorder the DataFrame
     return df[columns_to_move + remaining_columns]
 
+
+# The normality columns of the descriptive statistics, as they are shown. The frame keeps the names it is computed and
+# cached under (the user's statistics cache holds them): they are renamed where the frame is shown, the table and the
+# Excel file alike. The column "Kolmogorov-Smirnov p-value" holds Lilliefors' p-value, which is another test's (a
+# plain Kolmogorov-Smirnov p-value of the same sample read 0.86 where the column showed 0.54); the three flags read
+# "Not Normal", whatever the number of values, and False for a column that has no p-value.
+NORMALITY_FLAGS = {
+    "Not Normal (Shapiro-Wilk)": "Shapiro-Wilk p-value",
+    "Not Normal (D'Agostino K²)": "D'Agostino's K² p-value",
+    "Not Normal (KS)": "Kolmogorov-Smirnov p-value",
+}
+NORMALITY_LABELS = {
+    "Shapiro-Wilk p-value": "Shapiro-Wilk p-value (K² above 5,000 values)",
+    "Kolmogorov-Smirnov p-value": "Lilliefors p-value",
+    "Not Normal (Shapiro-Wilk)": "p < 0.05 (Shapiro-Wilk)",
+    "Not Normal (D'Agostino K²)": "p < 0.05 (D'Agostino K²)",
+    "Not Normal (KS)": "p < 0.05 (Lilliefors)",
+}
+NORMALITY_HELP = {
+    "Shapiro-Wilk p-value (K² above 5,000 values)": "Shapiro-Wilk up to 5,000 values; D'Agostino's K² beyond, where "
+    "Shapiro-Wilk's p-value is not reliable (as in the analyses).",
+    "Lilliefors p-value": "Kolmogorov-Smirnov statistic with the mean and SD estimated from the data, read against "
+    "Lilliefors' table (the plain Kolmogorov-Smirnov table would give too large a p-value). Lilliefors' table stops "
+    "at 0.001.",
+}
+NORMALITY_NOTE = (
+    "Normality tests: a p-value under 0.05 is evidence against a normal distribution. With many values the tests "
+    "flag departures too small to matter, and with few they miss large ones: look at each variable's histogram "
+    "(Explore > Visualize). The p-values are shown to two decimals: 0 means under 0.005."
+)
+
+
+def shown_statistics(numerical_stats: pd.DataFrame) -> pd.DataFrame:
+    """
+    The descriptive statistics of the numeric variables as the page shows them and its Excel file holds them: each
+    normality column under the name of what it holds (NORMALITY_LABELS), and each flag empty, not False, where its
+    test gave no p-value (a constant column). The frame given is left as it was computed or read from the cache.
+    """
+    shown = numerical_stats.copy()
+    for flag, p_value in NORMALITY_FLAGS.items():
+        if flag in shown.columns and p_value in shown.columns:
+            p = pd.to_numeric(shown[p_value], errors="coerce")
+            shown[flag] = (p < 0.05).astype("boolean").mask(p.isna())
+    return shown.rename(columns=NORMALITY_LABELS)
+
+
+def normality_column_config() -> dict:
+    """The help of the two normality columns whose name alone does not say what the number is."""
+    return {name: st.column_config.NumberColumn(name, help=text) for name, text in NORMALITY_HELP.items()}
+
+
 # Kept per session: the Reset button clears this user's statistics only (it cleared every cache of every user);
 # keyed by every row of the table and by the user's workspace
 @st.cache_data(
@@ -916,6 +967,8 @@ def app():
                             owner=_owner(),
                         )
                         mark_step("analyse", "descriptive statistics")
+                        # the normality columns under the names of what they hold, here and in the Excel file
+                        numerical_stats = shown_statistics(numerical_stats)
                         # Show available columns and let user select columns to retain
                         selected_quant_columns = st.multiselect(
                                 "Select columns to retain in descriptive statistics of quantitative variables",
@@ -932,13 +985,10 @@ def app():
                                             min_value=0,
                                             max_value=100,
                                         ),
-                                        "Shapiro-Wilk p-value": st.column_config.NumberColumn(
-                                            "Shapiro-Wilk p-value",
-                                            help="Shapiro-Wilk up to 5,000 values; D'Agostino's K² beyond, where "
-                                            "Shapiro-Wilk's p-value is not reliable (as in the analyses).",
-                                        )}
+                                        **normality_column_config()}
                                     )
-                    
+                        st.caption(NORMALITY_NOTE)
+
                         st.download_button(
                             label="Download as Excel",
                             data=to_excel(numerical_stats[selected_quant_columns]),
@@ -963,6 +1013,8 @@ def app():
                                 table_key=_table_key(group),
                                 owner=_owner(),
                             )
+                            # the same names as the table of every row: this one had no help for its columns
+                            numerical_stats = shown_statistics(numerical_stats)
                             quant_dict[category] = numerical_stats
                             date_stats_dict[category] = group_date_stats
                     
@@ -991,8 +1043,10 @@ def app():
                                             format="%d%%",  # Display as a percentage
                                             min_value=0,
                                             max_value=100,
-                                        )}
+                                        ),
+                                        **normality_column_config()}
                                      )
+                        st.caption(NORMALITY_NOTE)
 
                         # Allow user to download all data as a multi-sheet Excel file
                         # Allow user to download all data as a multi-sheet Excel file

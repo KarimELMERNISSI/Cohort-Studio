@@ -5,7 +5,13 @@ import pandas as pd
 import pytest
 from scipy import stats
 
-from biostats.inference import compare_groups, groups_from_frame, recommend
+from biostats.inference import (
+    SCREEN_COLUMNS,
+    compare_groups,
+    groups_from_frame,
+    recommend,
+    screen_features,
+)
 from biostats.multiplicity import adjust, normalize_method
 from biostats.posthoc import default_method, pairwise_comparisons
 
@@ -133,3 +139,111 @@ def test_adjust_is_nan_safe_and_label_tolerant() -> None:
     assert normalize_method("Benjamini-Hochberg (FDR)") == "fdr_bh"
     with pytest.raises(ValueError):
         normalize_method("sidak")
+
+
+def _null_features(features: int = 200, per_group: int = 60) -> pd.DataFrame:
+    """Features that have nothing to do with the two groups."""
+    rng = np.random.default_rng(2026)
+    frame = pd.DataFrame(
+        rng.lognormal(0, 1, (2 * per_group, features)),
+        columns=[f"f{j}" for j in range(features)],
+    )
+    return frame.assign(arm=["a", "b"] * per_group)
+
+
+def test_a_screen_of_many_features_adjusts_over_the_features() -> None:
+    """The heat map labelled its rows "Sig" from one unadjusted test per feature: 14 of 200 features with no true
+    difference, and none once the p-values are adjusted over the features."""
+    frame = _null_features()
+    features = [c for c in frame.columns if c != "arm"]
+    screen = screen_features(frame, features, "arm")  # rank tests, Benjamini-Hochberg
+    assert list(screen.columns) == SCREEN_COLUMNS and list(screen["feature"]) == features
+    assert set(screen["test"]) == {"Mann-Whitney"} and not screen["note"].any()
+    first = frame["f0"]
+    expected = stats.mannwhitneyu(first[frame["arm"] == "a"], first[frame["arm"] == "b"]).pvalue
+    assert screen["p_raw"].iloc[0] == pytest.approx(expected)
+    assert int((screen["p_raw"] < 0.05).sum()) == 14
+    assert screen["p_adj"].tolist() == pytest.approx(
+        adjust(screen["p_raw"].tolist(), "fdr_bh").tolist()
+    )
+    assert not (screen["p_adj"] < 0.05).any()
+    assert not (screen_features(frame, features, "arm", correction="holm")["p_adj"] < 0.05).any()
+    # asked for, no correction: the p-values as they are
+    plain = screen_features(frame, features, "arm", correction="none")
+    assert plain["p_adj"].tolist() == pytest.approx(plain["p_raw"].tolist())
+    # a feature that does differ is still found after the adjustment
+    shifted = frame.assign(f0=frame["f0"] + np.where(frame["arm"] == "a", 3.0, 0.0))
+    found = screen_features(shifted, features, "arm")
+    assert found.loc[found["p_adj"] < 0.05, "feature"].tolist() == ["f0"]
+
+
+def test_the_welch_screen_runs_welchs_tests() -> None:
+    """Its "Parametric" choice ran the classic ANOVA, which assumes equal variances: with three groups of 20, 20 and
+    80 and the small ones three times as spread it rejects a true null in a quarter of the draws."""
+    rng = np.random.default_rng(5)
+    frame = pd.DataFrame(
+        {
+            "arm": ["a"] * 20 + ["b"] * 20 + ["c"] * 80,
+            "x": np.r_[rng.normal(0, 3, 20), rng.normal(0, 3, 20), rng.normal(0, 1, 80)],
+            "y": np.r_[rng.normal(0, 1, 20), rng.normal(1, 1, 20), rng.normal(2, 1, 80)],
+        }
+    )
+    screen = screen_features(frame, ["x", "y"], "arm", test="welch", correction="none")
+    assert list(screen["test"]) == ["Welch ANOVA", "Welch ANOVA"]
+    for name, p in zip(screen["feature"], screen["p_raw"], strict=True):
+        assert p == pytest.approx(
+            compare_groups(groups_from_frame(frame, "arm", name), kind="welch_anova").p_value
+        )
+    assert screen["p_raw"].iloc[0] != pytest.approx(
+        stats.f_oneway(*groups_from_frame(frame, "arm", "x").values())[1]
+    )
+    two = frame[frame["arm"] != "c"]
+    welch = screen_features(two, ["y"], "arm", test="welch")
+    assert welch["test"].iloc[0] == "Welch t"
+    expected = stats.ttest_ind(
+        two.loc[two["arm"] == "a", "y"], two.loc[two["arm"] == "b", "y"], equal_var=False
+    )
+    assert welch["p_raw"].iloc[0] == pytest.approx(expected.pvalue)
+    assert screen_features(frame, ["y"], "arm")["test"].iloc[0] == "Kruskal-Wallis"
+    with pytest.raises(ValueError, match="Unknown screen test"):
+        screen_features(frame, ["y"], "arm", test="parametric")
+
+
+def test_a_feature_that_cannot_be_tested_is_left_out_of_the_family() -> None:
+    frame = pd.DataFrame(
+        {
+            "arm": ["a"] * 6 + ["b"] * 6,
+            "ok": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.5],
+            "one_group": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0] + [np.nan] * 6,
+            "single": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0] + [np.nan] * 5,
+            "flat": [2.0] * 12,
+        }
+    )
+    welch = screen_features(
+        frame, ["ok", "one_group", "single", "flat"], "arm", test="welch", correction="holm"
+    )
+    assert list(welch["note"]) == ["", "one group", "a group of one value", "no variation"]
+    assert list(welch["test"]) == ["Welch t", "", "", ""]
+    assert welch["p_raw"].notna().tolist() == [True, False, False, False]
+    # the family is the one feature tested: its adjusted p-value is its own
+    assert (
+        welch["p_adj"].iloc[0] == pytest.approx(welch["p_raw"].iloc[0])
+        and welch["p_adj"].iloc[1:].isna().all()
+    )
+    # a rank test takes a group of one value; values that are all alike give it no p-value either
+    rank = screen_features(frame, ["single", "flat"], "arm")
+    assert list(rank["test"]) == ["Mann-Whitney", ""]
+    assert list(rank["note"]) == ["", "no variation"]
+    assert screen_features(frame, [], "arm").empty
+    # Welch's ANOVA has no p-value when one group does not vary (a marker at its detection limit in every control),
+    # although the feature does: said apart from "no variation", since a rank test takes it
+    three = pd.DataFrame(
+        {
+            "arm": ["control"] * 5 + ["low"] * 5 + ["high"] * 5,
+            "marker": [0.5] * 5 + [1.0, 2.0, 3.0, 4.0, 5.0] + [2.0, 3.0, 4.0, 6.0, 7.0],
+        }
+    )
+    assert list(screen_features(three, ["marker"], "arm", test="welch")["note"]) == [
+        "a group with no variation"
+    ]
+    assert screen_features(three, ["marker"], "arm")["p_raw"].notna().all()

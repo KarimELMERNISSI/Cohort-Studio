@@ -95,7 +95,76 @@ class TestMissingnessScan:
         best = result.table.iloc[0]
         assert best["Predictor Variable"] == "x1" and best["Significant"]
         assert (result.table["P-Value (Adj)"] >= result.table["P-Value"]).all()
-        assert result.n_significant >= 1 and "association" in best["Conclusion"]
+        assert result.n_significant >= 1
+        assert best["Compared"] == "x1: rows with lab missing vs observed"
+
+    def test_a_row_says_what_it_compares_and_concludes_nothing(self, mar_df: pd.DataFrame) -> None:
+        """Every test is listed, whatever its p-value: the column once read "Values of x7 differ between rows where
+        lab is missing and rows where it is observed" on a row with an adjusted p-value of 0.65."""
+        mar_df = mar_df.assign(
+            x2=mar_df["x2"].where(mar_df.index % 7 != 0)
+        )  # a second variable with gaps
+        mar_df = mar_df.assign(
+            site=np.where(mar_df.index % 3 == 0, "north", "south")
+        )  # a categorical variable
+        table = scan_missingness_dependencies(mar_df, targets=["lab"], correction="fdr_bh").table
+        assert "Conclusion" not in table.columns and not table["Significant"].all()
+        # "Direction" as well: it read "distribution of site differs when lab is missing" on every categorical row
+        for column in ("Compared", "Direction"):
+            for words in ("differ", "is associated", "depends"):
+                assert not table[column].str.contains(words).any(), (column, words)
+        together = table[table["Dependency Type"] == "Missingness co-occurrence"]
+        assert list(together["Compared"]) == ["x2 missing vs lab missing"]
+        values = table[table["Dependency Type"] == "Value association"].set_index(
+            "Predictor Variable"
+        )
+        # a numeric row says which sample mean is the higher, a description; a categorical variable has no direction
+        assert values.loc["site", "Direction"] == ""
+        assert values.loc["x2", "Direction"] in {
+            f"{side} mean of x2 in the rows where lab is missing" for side in ("higher", "lower")
+        }
+
+    def test_two_variables_never_missing_together_do_not_read_as_missing_together(self) -> None:
+        """The test of two variables' gaps is two-sided and its effect is |phi|: for two assays of which each
+        participant has one, the row read "phi = 1.00" and "assay_b and assay_a missing in the same rows", with no
+        row missing both. It says what it compares, and gives the rows missing both beside the number expected if
+        the two gaps were unrelated (80 x 120 / 200)."""
+        df = pd.DataFrame(
+            {"assay_a": [1.0] * 120 + [np.nan] * 80, "assay_b": [np.nan] * 120 + [2.0] * 80}
+        )
+        table = scan_missingness_dependencies(df, targets=["assay_a"], correction="none").table
+        assert list(table["Dependency Type"]) == ["Missingness co-occurrence"]
+        row = table.iloc[0]
+        assert row["Compared"] == "assay_b missing vs assay_a missing"
+        assert row["Direction"] == "0 rows missing both (48.0 expected if unrelated)"
+        assert row["Effect"] == "phi = 1.00" and row["P-Value"] < 0.001
+        assert "same rows" not in row["Compared"] + row["Direction"]
+
+    @pytest.mark.parametrize(
+        ("sizes", "sigma", "expected"),
+        [((12, 12), 1.2, "Mann-Whitney U"), ((500, 500), 0.15, "Welch's t-test")],
+    )
+    def test_the_automatic_test_is_the_rule_of_the_group_comparisons(
+        self, sizes: tuple[int, int], sigma: float, expected: str
+    ) -> None:
+        """ "Auto-Detect" chose by a Shapiro-Wilk test in each group: two mildly skewed groups of 500 went to
+        Mann-Whitney every time, where the declared rule (Welch first; a rank test for a group under 15 values with a
+        strongly skewed one) runs Welch, and two lognormal groups of 12 went to Welch in one draw out of ten."""
+        from biostats.inference import recommend
+        from biostats.missing import _numeric_test
+
+        rng = np.random.default_rng(11)
+        names = {"welch": "Welch's t-test", "mannwhitney": "Mann-Whitney U"}
+        ruled = []
+        for _ in range(20):
+            missing = pd.Series(rng.lognormal(0.0, sigma, sizes[0]))
+            observed = pd.Series(rng.lognormal(0.0, sigma, sizes[1]))
+            ruled.append(names[recommend({"m": missing.to_numpy(), "o": observed.to_numpy()})[0]])
+            assert _numeric_test(missing, observed, "auto")[0] == ruled[-1]
+        assert ruled.count(expected) >= 15, ruled  # the case stands for that test
+        # asked for by hand, either test runs whatever the groups
+        assert _numeric_test(missing, observed, "parametric")[0] == "Welch's t-test"
+        assert _numeric_test(missing, observed, "nonparametric")[0] == "Mann-Whitney U"
 
     def test_no_correction_keeps_raw_pvalues(self, mar_df: pd.DataFrame) -> None:
         result = scan_missingness_dependencies(mar_df, targets=["lab"], correction="none")

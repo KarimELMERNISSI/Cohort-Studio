@@ -10,6 +10,14 @@ from biostats.posthoc import default_method, pairwise_comparisons
 
 logger = logging.getLogger(__name__)
 
+# The rule's two notes for the test of a table, each a reason and the test it leads to; and the reason alone, for a
+# place that has already named the test (the detailed view's box).
+EXPECTED_ENOUGH = "All expected counts are 5 or more"
+EXPECTED_SPARSE = "An expected count is below 5"
+PEARSON_NOTE = f"{EXPECTED_ENOUGH}: Pearson's chi-square test, without continuity correction."
+FISHER_NOTE = f"{EXPECTED_SPARSE}: Fisher's exact test."
+TABLE_REASONS = {PEARSON_NOTE: f"{EXPECTED_ENOUGH}.", FISHER_NOTE: f"{EXPECTED_SPARSE}."}
+
 
 def ordered_groups(df, group_col, target):
     """
@@ -86,27 +94,45 @@ def analyze_variable(df, group_col, target, numeric_cols, categorical_cols, bina
             sample_info = {"N_Total": n_total, "k_Groups": k, "N_Per_Group": n_total / k if k else 0}
 
     elif is_categorical:
-        # Chi-Square or Fisher
+        # Pearson's chi-square, or Fisher's exact test for a 2x2 table
         contingency_table = pd.crosstab(clean_df[group_col], clean_df[target])
         n_total = contingency_table.sum().sum()
         r, c = contingency_table.shape
         min_dim = min(r-1, c-1)
         sample_info = {"N_Total": n_total, "N_Cats": (r-1)*(c-1) + 1, "Min_Dim": min_dim}
         
-        # Check expected frequencies for Fisher's Exact
-        chi2, p, dof, expected = stats.chi2_contingency(contingency_table)
-        
-        if manual_test == "Auto-Detect":
-            if (expected < 5).any():
-                use_test = "Fisher's Exact"
-                reasoning.append("Expected frequencies < 5 found. Using Fisher's Exact.")
-            else:
-                use_test = "Chi-Square"
-                reasoning.append("All expected frequencies >= 5.")
-        else:
-            use_test = manual_test
+        # A test or a family chosen for numeric variables ("Welch's t-test", "Mann-Whitney U": a summary run with a
+        # forced family gives one to every variable) does not choose the test of a table; only its own two tests are
+        # a choice by hand. A forced family sent a sparse 2x2 table to the chi-square: 0.019 for 6/4 against 1/9,
+        # where the rule, the plan above the run and the panel under the row give Fisher's 0.057.
+        if manual_test not in ("Chi-Square", "Fisher's Exact"):
+            manual_test = "Auto-Detect"
 
-        if contingency_table.shape == (2, 2):
+        # No degree of freedom (one group, or an outcome with a single value in these groups): the plan says "not
+        # computed"; the row read "Chi-Square", p = 1.
+        computable = r >= 2 and c >= 2
+        two_by_two = sparse = False
+        if computable:
+            # Pearson's chi-square without continuity correction, as the 2x2 panel, the scan of missing data and the
+            # pooled analysis compute it. SciPy's default applies Yates' correction to a 2x2 table: the row then
+            # showed another p-value than the panel under it (0.074 against 0.044 for 16/24 against 25/15), both
+            # called chi-square.
+            chi2, p, dof, expected = stats.chi2_contingency(contingency_table, correction=False)
+            two_by_two = contingency_table.shape == (2, 2)
+            sparse = bool((expected < 5).any())
+
+        use_test = manual_test  # a table's own test chosen by hand, unless the rule chooses below
+        if not computable:
+            reasoning.append("Not computed: the outcome takes a single value in these groups.")
+        elif manual_test == "Auto-Detect":
+            # the 2x2 panel's rule (biostats.contingency.analyze_twobytwo): Fisher's exact test below 5 expected
+            use_test = "Fisher's Exact" if sparse and two_by_two else "Chi-Square"
+            if sparse and two_by_two:
+                reasoning.append(FISHER_NOTE)
+            elif not sparse:
+                reasoning.append(PEARSON_NOTE)
+
+        if two_by_two:
             from biostats.contingency import TwoByTwo, analyze_twobytwo
             try:
                 table_2x2 = TwoByTwo.from_crosstab(
@@ -116,29 +142,46 @@ def analyze_variable(df, group_col, target, numeric_cols, categorical_cols, bina
             except Exception as e_epi:
                 logger.debug("2x2 epidemiology calculation notice (%s)", type(e_epi).__name__)
 
-        if use_test == "Fisher's Exact":
+        if not computable:
+            test_name = "not computed"
+        elif use_test == "Fisher's Exact" and two_by_two:
             test_name = "Fisher's Exact"
-            if contingency_table.shape == (2, 2):
-                statistic, p_value = stats.fisher_exact(contingency_table)
-                effect_size = epi_2x2_data["odds_ratio"] if epi_2x2_data else statistic
-                effect_size_type = "Odds Ratio"
-            else:
-                test_name = "Chi-Square (Fisher N/A for >2x2)"
-                statistic, p_value, dof, expected = stats.chi2_contingency(contingency_table)
-                effect_size = compute_cramers_v(contingency_table)
-                effect_size_type = "Cramer's V"
-                reasoning.append("Fisher's Exact not available for >2x2 tables. Used Chi-Square.")
-
+            statistic, p_value = stats.fisher_exact(contingency_table)
+            effect_size = epi_2x2_data["odds_ratio"] if epi_2x2_data else statistic
+            effect_size_type = "Odds Ratio"
         else:
+            # the name is the one the detail's selector and the Power tab know: a table larger than 2x2 for which
+            # Fisher's test was asked read "Chi-Square (Fisher N/A for >2x2)", which neither recognised
             test_name = "Chi-Square"
-            statistic, p_value, dof, expected = stats.chi2_contingency(contingency_table)
-            if contingency_table.shape == (2, 2) and epi_2x2_data:
+            statistic, p_value = chi2, p
+            if use_test == "Fisher's Exact":
+                reasoning.append(
+                    "Fisher's exact test is offered for 2x2 tables only: Pearson's chi-square test, without "
+                    "continuity correction."
+                )
+            if sparse and not two_by_two and use_test == "Fisher's Exact":
+                # the note above has said that Fisher's test is not offered
+                reasoning.append(
+                    "An expected count is below 5: the chi-square approximation may be poor. Merge sparse categories "
+                    "if you can."
+                )
+            elif sparse and not two_by_two:
+                reasoning.append(
+                    "An expected count is below 5 in a table larger than 2x2: Fisher's exact test is not offered for "
+                    "it, and the chi-square approximation may be poor. Merge sparse categories if you can."
+                )
+            elif sparse:  # a 2x2 table for which the chi-square test was asked by hand
+                reasoning.append(
+                    "An expected count is below 5: the chi-square approximation may be poor; Fisher's exact test "
+                    "does not rely on it."
+                )
+            if two_by_two and epi_2x2_data:
                 effect_size = epi_2x2_data["odds_ratio"]
                 effect_size_type = "Odds Ratio"
             else:
                 effect_size = compute_cramers_v(contingency_table)
                 effect_size_type = "Cramer's V"
-            
+
         assumption_notes = reasoning
 
     ret_dict = {
@@ -155,7 +198,8 @@ def analyze_variable(df, group_col, target, numeric_cols, categorical_cols, bina
         "Estimate CI": estimate_ci_text,
         # what the estimate is, and its direction: "mean difference (Intervention - Control)"
         "Estimate of": test_result.estimate_label if test_result is not None else "",
-        "Assumptions": "; ".join(assumption_notes),
+        # a table's notes are whole sentences: joined by "; " they read "...correction.; An expected count..."
+        "Assumptions": (" " if is_categorical else "; ").join(assumption_notes),
         "Sample Info": sample_info
     }
     if epi_2x2_data:
