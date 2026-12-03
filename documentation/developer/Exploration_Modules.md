@@ -259,7 +259,7 @@ Table of categories and lower bounds (all methods, or one) for exports and legen
 _No module description._
 
 **Imports**:
-`logging`, `collections.abc.Mapping`, `typing.Any`, `numpy`, `pandas`, `statsmodels.stats.proportion.proportion_confint`, `biostats.outliers.UNIVARIATE_METHODS`, `biostats.outliers.detect_outliers`, `core.criteria.criterion_columns`, `core.criteria.describe_definition`, `core.derived.from_config`, `core.expressions.WorkerUnavailable`, `core.population.family_checks`, `core.population.family_masks`, `core.population.family_operator`, `core.registry.as_code`, `enrich.derived.CANNOT`, `enrich.derived.DISAGREES`, `enrich.derived.MIN_ROWS`, `enrich.derived.MOSTLY`, `enrich.derived.TOO_FEW`, `enrich.derived.check_derived`, `enrich.recode.MAX_VALUES`, `enrich.recode.CleanCopy`, `enrich.recode.level_counts`
+`logging`, `collections.abc.Mapping`, `typing.Any`, `numpy`, `pandas`, `statsmodels.stats.proportion.proportion_confint`, `biostats.outliers.UNIVARIATE_METHODS`, `biostats.outliers.detect_outliers`, `core.criteria.criterion_columns`, `core.criteria.describe_definition`, `core.derived.from_config`, `core.expressions.WorkerUnavailable`, `core.population.family_checks`, `core.population.family_masks`, `core.population.family_operator`, `core.registry.as_code`, `enrich.derived.CANNOT`, `enrich.derived.DISAGREES`, `enrich.derived.MIN_ROWS`, `enrich.derived.MOSTLY`, `enrich.derived.TOO_FEW`, `enrich.derived.check_derived`, `enrich.recode.MAX_VALUES`, `enrich.recode.CleanCopy`, `enrich.recode.level_counts`, `explore.quality_score.OUTLIER_FREE`
 
 ### class `DataQualityAuditor` (data_quality_auditor.py)
 
@@ -341,19 +341,6 @@ Audits a pandas DataFrame to assess data quality across multiple dimensions:
   > into a copy beside each (an Enrich formula kept "f" and "female" apart); free text and identifiers, which it
   > does not list, by a formula. The dashboard links to both below the advice, by their names in the navigation.
 
-- **compute_nullity_correlation**(`self`) -> `None`
-  > Calculates the correlation between the missingness of variables.
-  > Returns a DataFrame where 1 means variables tend to be missing together.
-
-- **check_mar_dependency**(`self, target_col`) -> `None`
-  > Checks if missingness in `target_col` is dependent on other observed variables (MAR).
-  > Returns a list of dependencies found.
-
-- **perform_mcar_test**(`self`) -> `None`
-  > Performs a heuristic Little's MCAR test by aggregating pairwise MAR checks.
-  > If we find significant dependencies between missingness and observed values,
-  > we reject the MCAR hypothesis.
-
 - **run_audit**(`self, validity_method: ComplexType, validity_params: ComplexType`) -> `dict[ComplexType]`
   > Runs all checks and populates metrics and advice.
   >
@@ -361,7 +348,7 @@ Audits a pandas DataFrame to assess data quality across multiple dimensions:
   > **Parameters**:
   >
   > validity_method : str, optional
-  >     Method to use for Statistical Validity calculation
+  >     Method that flags the outliers the Outlier-free values score counts
   > validity_params : dict, optional
   >     Parameters for the validity method
 
@@ -473,7 +460,19 @@ With every weight at zero the global score is 0, as before.
 
 - **Returns**: `str`
 
-The sentence under the global score; never "ready for analysis" beside a high-priority advice.
+The sentence under the global score: what the index found, never a verdict on the analysis. The index counts
+empty cells, flagged outliers, declared rules, text formats and duplicate rows; it knows neither which variable is
+the outcome nor what an analysis needs. It read "Excellent: ready for analysis." for a table whose outcome was
+40% missing among twenty columns (a global score of 99.49).
+
+### def `shown_band` (quality_score.py)
+
+- **Arguments**: `score: float`
+
+- **Returns**: `str`
+
+The band of the score as it is printed, to one decimal: 89.96 is shown as 90.0 and read "90 or more", where
+the band of the unrounded score put "80 to under 90" beside it.
 
 ### def `score_text` (quality_score.py)
 

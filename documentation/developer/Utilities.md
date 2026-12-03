@@ -694,7 +694,8 @@ Standardized effect size estimates with confidence intervals.
 
 ### class `ANCOVADiagnosticsResult` (epidemiology_utils.py)
 
-Diagnostic tests and assumptions verification for ANCOVA.
+Checks of the assumptions of an ANCOVA: what each test found. A flag is None when its test was not run: a
+check that did not run once read True, which the page printed as "No evidence against".
 
 ### def `calculate_2x2_epidemiology_metrics` (epidemiology_utils.py)
 
@@ -741,7 +742,7 @@ Returns:
 - **Returns**: `dict[ComplexType]`
 
 Compute Eta-squared (η²) and Omega-squared (ω²) for One-Way ANOVA.
-Omega-squared provides an unbiased population effect size for clinical studies.
+Omega squared is less biased than eta squared as an estimate of the population value.
 
 ### def `check_ancova_assumptions` (epidemiology_utils.py)
 
@@ -749,10 +750,13 @@ Omega-squared provides an unbiased population effect size for clinical studies.
 
 - **Returns**: `ANCOVADiagnosticsResult`
 
-Rigorously verify ANCOVA epidemiological assumptions:
+Check three assumptions of an ANCOVA:
 1. Homogeneity of regression slopes (Group x Covariates interaction test)
 2. Normality of residuals (Shapiro-Wilk or Jarque-Bera)
 3. Homoscedasticity of residuals (Breusch-Pagan)
+
+A test that does not reject is no proof of its assumption, and a flag is None where its test was not run (fewer
+than 10 complete rows, no covariate, or a test that could not be computed).
 
 Args:
     df: Dataset containing variables.
@@ -761,7 +765,7 @@ Args:
     covariates: Continuous covariates adjusted for in the model.
 
 Returns:
-    ANCOVADiagnosticsResult with test statistics, warnings, and clinical recommendations.
+    ANCOVADiagnosticsResult with each test's p-value and what it found against the assumptions.
 
 ---
 
@@ -2045,7 +2049,7 @@ Returns:
 _No module description._
 
 **Imports**:
-`logging`, `re`, `numpy`, `pandas`, `plotly.colors`, `plotly.figure_factory`, `plotly.graph_objects`, `matplotlib.colors.to_rgba`, `scipy.stats`, `scipy.stats.zscore`
+`logging`, `re`, `numpy`, `pandas`, `plotly.colors`, `plotly.figure_factory`, `plotly.graph_objects`, `matplotlib.colors.to_rgba`, `scipy.stats`, `scipy.stats.zscore`, `biostats.descriptive.mean_interval_bounds`, `utils.numbers.p_text`
 
 ### def `compute_pairwise_stats` (visualization_utils.py)
 
@@ -2067,7 +2071,7 @@ Wrapper for backward compatibility. Returns list of (i, j, p_adj).
 
 ### def `create_clustermap_streamlit` (visualization_utils.py)
 
-- **Arguments**: `df, value_cols, sample_col, group_col, row_group_map, transformation, cluster_cols, cluster_rows, show_row_dendrogram, show_col_dendrogram, show_row_labels, show_col_labels, figsize, font_scale, cmap`
+- **Arguments**: `df, value_cols, sample_col, group_col, row_group_map, transformation, cluster_cols, cluster_rows, show_row_dendrogram, show_col_dendrogram, show_row_labels, show_col_labels, figsize, font_scale, cmap, row_group_title`
 
 - **Returns**: `None`
 
@@ -2081,29 +2085,62 @@ Supports wide format:
 
 - row_group_map: Dict or Series mapping feature names to groups (for row coloring)
 
+- row_group_title: The title of the legend of those groups (lines broken with <br>), or None: what the groups
+  are is said once there, so that each entry stays short and the legend leaves the map its width
+
 - figsize: Tuple (width, height) or None for auto-size (interpreted as relative scale for Plotly)
 
 - font_scale: Scaling factor for fonts
 
 - cmap: Colormap name
 
-### def `add_significance_annotations` (visualization_utils.py)
+### def `bracket_levels` (visualization_utils.py)
 
-- **Arguments**: `fig, data_list, significant_pairs, row, col`
+- **Arguments**: `pairs`
 
 - **Returns**: `None`
 
-Adds significance brackets and stars to an existing figure.
+Each pair ``(i, j, p)`` with the level its bracket is drawn on: ``(low, high, p, level)``. The shortest spans are
+lowest, and two pairs whose spans do not meet share a level (a bracket is drawn 0.1 short of its two boxes, so
+the pairs of neighbours a-b and b-c stand side by side, and a-c above them).
+
+### def `too_many_pairs_text` (visualization_utils.py)
+
+- **Arguments**: `pairs, adjusted`
+
+- **Returns**: `None`
+
+What a box or violin plot writes in place of its brackets when the pairs under 0.05 are more than MAX_BRACKETS:
+their number, on which p-value, and that they are not drawn. On two short lines: it stands in one plot of a row.
+
+### def `add_significance_annotations` (visualization_utils.py)
+
+- **Arguments**: `fig, data_list, significant_pairs, row, col, plot_height, adjusted`
+
+- **Returns**: `None`
+
+The brackets of the pairs given, each with its p-value above it ("p = 0.012", "p < 0.001"), and the number of
+pairs drawn. ``adjusted`` says that the p-values given are adjusted for the number of pairs: each label then
+reads "adj. p = 0.012", on the figure itself, which is exported without the page's caption. The lines are in a
+colour that reads on the light and on the dark background, and the labels take the figure's own text colour. The
+levels (``bracket_levels``) are at least BRACKET_STEP_PX apart in a plot ``plot_height`` pixels high. With more
+than MAX_BRACKETS pairs none is drawn and 0 is returned: the figure then says so above its boxes, with the
+number of pairs (the sentence was under the figure on the page only, and an exported figure without a bracket
+read as no pair under 0.05).
+
+The brackets and their labels were black: on the dark background they could not be seen, so a figure read as
+marking no pair. Each pair took a level of its own, 7% of the data's range apart, in the order of the p-values:
+with three pairs each label lay on the bracket above it. The stars repeated the p-value beside them.
 
 ### def `create_boxplot_with_significance_streamlit` (visualization_utils.py)
 
-- **Arguments**: `df, group_col, value_col, significant_pairs, title, y_label, palette, width, height, font_family, font_size, template`
+- **Arguments**: `df, group_col, value_col, significant_pairs, title, y_label, palette, width, height, font_family, font_size, template, adjusted`
 
 - **Returns**: `None`
 
-Create box plot with significance stars for Streamlit.
+Create box plot with significance brackets for Streamlit.
 Uses df, group_col, value_col instead of lists.
-Significant pairs are pre-computed externally.
+Significant pairs are pre-computed externally; ``adjusted`` says that their p-values are adjusted ones.
 
 ### def `adjust_color_to_rgba` (visualization_utils.py)
 
@@ -2129,6 +2166,43 @@ and checks if they match any columns in the provided DataFrame (df).
 - **Returns**: `None`
 
 No description available.
+
+### def `_resample_frequency` (visualization_utils.py)
+
+- **Arguments**: `df, x_col, time_granularity`
+
+- **Returns**: `None`
+
+The pandas frequency of a period of the line plot: of durations, or of dates.
+
+### def `resample_means` (visualization_utils.py)
+
+- **Arguments**: `df, x_col, y_col, color_col, time_granularity, level`
+
+- **Returns**: `None`
+
+The mean of ``y_col`` in each period of ``x_col`` (and in each group of ``color_col``, unless it is "None"), with
+the confidence interval of that mean: mean +/- t(1 - alpha / 2, n - 1) x SD / sqrt(n) of the period's own values.
+One row per period: ``x_col``, the group, ``y_col`` (the mean), ``n`` (its number of values), ``ci_low`` and
+``ci_high``. A period with one value, or whose values are all equal, has a mean and no interval; a period with no
+value has neither, and keeps its row, so that the line breaks there. The interval is the one the Analyze page
+draws for a group (``biostats.descriptive.mean_interval_bounds``).
+
+The line plot drew, around every point, one band of half-width z x SD(the plotted points) / sqrt(their number):
+the standard error of the whole series' mean, which is the interval of no plotted value (for 24 monthly means of 5
+values of SD 15 it gave +/- 3.0 where a monthly mean's interval was about +/- 18.6).
+
+### def `mean_interval_figure` (visualization_utils.py)
+
+- **Arguments**: `table, x_col, y_col, color_col, colors, level, title`
+
+- **Returns**: `None`
+
+The line of each period's mean with the confidence interval of that mean as a band, from ``resample_means``. The
+band covers each run of periods that have an interval; a period on its own shows it as a vertical line. A period
+with a single value, or with values that are all equal, has a point and no interval, which its tooltip says. A
+period with no value has no point: the line and the band break there, as the plot without the interval does
+(the rows without a value were dropped, and the band ran from March to May over an April with no value).
 
 ### def `resample_data` (visualization_utils.py)
 

@@ -1948,6 +1948,14 @@ calls it again with the parameters the page recorded, so both produce the same c
 **Imports**:
 `collections.abc.Mapping`, `typing.Any`, `numpy`, `pandas`, `sklearn.preprocessing.LabelEncoder`, `sklearn.preprocessing.MinMaxScaler`, `sklearn.preprocessing.OneHotEncoder`, `sklearn.preprocessing.OrdinalEncoder`, `sklearn.preprocessing.StandardScaler`, `biostats.reduction.fit_famd`, `biostats.reduction.fit_pca`, `core.expressions.safe_format`
 
+### def `transformation_label` (transformation_logic.py)
+
+- **Arguments**: `name: str`
+
+- **Returns**: `str`
+
+A transformation as a reader is shown it: its recorded name, unless that name says less than it computes.
+
 ### def `_unique_names` (transformation_logic.py)
 
 - **Arguments**: `new_columns: dict, existing`

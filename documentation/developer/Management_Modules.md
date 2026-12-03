@@ -541,7 +541,7 @@ Subclasses must implement:
 - **read_document**(`self, path: str, prompt: str, progress: ComplexType`) -> `str`
   > The model's answer to ``prompt`` about the document at ``path``, sent to the provider as a file. Only a
   > provider that declares ``sends_files`` (manage.rag.providers.declarations) implements it: the others are given
-  > the document's text, which the consent notice says. ``progress`` receives a percentage and a message. Raises
+  > the document's text, which the data-sharing notice says. ``progress`` receives a percentage and a message. Raises
   > on any failure: never returns an error as text, as a chat answer does.
 
 ### class `BaseEmbeddingConnector` (base.py)
@@ -772,7 +772,7 @@ Claude models choose their own sampling: the temperature setting of the app is n
 
 ### class `ClaudeChatConnector` (claude.py)
 
-Chat connector for Anthropic Claude models (cloud; requires an API key and the data-sharing consent).
+Chat connector for Anthropic Claude models (cloud; requires an API key and the user's confirmation).
 
 **Methods:**
 
@@ -1159,7 +1159,7 @@ is the fallback for the rare column pyarrow refuses (the ids then travel as a ``
 
 ## declarations.py
 
-_The AI providers, declared (M5b connectors on one kit): what Settings, the factory, the consent notices and the settings
+_The AI providers, declared (M5b connectors on one kit): what Settings, the factory, the data-sharing notices and the settings
 need to know about each provider, read without importing langchain or a provider's SDK. The connectors themselves
 (manage/rag/providers/<provider>.py) are imported when an engine starts, from ``chat_connector`` and
 ``embedding_connector``.
@@ -3746,7 +3746,7 @@ _The user's preferences: the choices made in Settings, kept for the next session
 A preference is not a setting. A setting is the server's (utils.settings, read from the environment); a preference is
 the user's choice among what the server allows: the day-first reading of dates on import, the AI engine and its
 models, the graph renderer, the vector database, and the Ollama address and the Qdrant server chosen among those the
-server offers (manage.server_addresses: never one a user typed). No key, password or consent is ever stored: a cloud
+server offers (manage.server_addresses: never one a user typed). No key, password or confirmation is ever stored: a cloud
 provider saved here starts nothing until the user confirms again in the session (audit E6), and a kept address that
 the server no longer offers is named and not used.
 

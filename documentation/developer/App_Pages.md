@@ -2325,7 +2325,7 @@ No description available.
 _No module description._
 
 **Imports**:
-`html`, `io`, `json`, `logging`, `os`, `re`, `pathlib.Path`, `numpy`, `pandas`, `streamlit`, `matplotlib.pyplot`, `rapidfuzz.fuzz`, `biostats.reduction`, `enrich.external_data`, `app_pages.enrichment_derived.render_derived_variables`, `app_pages.enrichment_mi.render_multiple_imputation`, `core.expressions.WorkerUnavailable`, `core.population.PopulationResult`, `core.population.catalogue`, `core.registry.as_code`, `enrich.derived.recomputed`, `enrich.formulas.CARET_IS_NOT_A_POWER`, `enrich.formulas.NOT_ROW_WISE`, `enrich.formulas.FormulaTrial`, `enrich.formulas.evaluate_formula_safely`, `enrich.formulas.extract_constant_value`, `enrich.formulas.far_outside`, `enrich.formulas.formula_from_model`, `enrich.formulas.numeric_summary`, `enrich.formulas.other_rows`, `enrich.formulas.read_formula`, `enrich.formulas.try_formula`, `enrich.formulas.validate_and_extract_columns_ast`, `enrich.formulas.validate_variable_name`, `enrich.imputation_service.describe_formula_fill`, `enrich.imputation_service.fill_with_formula`, `enrich.imputation_service.formula_inputs`, `enrich.imputation_service.left_missing`, `enrich.transformation_logic.RANDOM_STATE`, `enrich.transformation_logic.apply_variable_transformation`, `graph.builders.formula.build_formula_graph`, `graph.model.RenderOptions`, `graph.renderers.graphviz.GraphvizGraphRenderer`, `ingest.analyzer.DataAnalyzer`, `ingest.dates.detect`, `ingest.dates.recorded_formats`, `ingest.loaders.UPLOAD_TYPES`, `manage.ai_payload.column_kinds`, `manage.ai_payload.column_profile`, `manage.snapshots.folders`, `manage.snapshots.save`, `ui.components.error_card`, `ui.components.linked_tabs`, `ui.components.no_dataset`, `ui.components.csv_options.csv_options`, `ui.components.staging.render_draft_banner`, `ui.components.text.plain`, `ui.graph_view.current_theme`, `ui.graph_view.render_graph`, `ui.preferences.import_dayfirst`, `ui.session_scope.get_current_scope`, `ui.state.get_state`, `ui.waiting.computing`, `utils.data_paths.get_traces_dir`, `utils.export_utils.to_excel`, `utils.multipage._load_excel_with_selection`, `utils.multipage.get_file_hash`, `utils.multipage.load_bytes`, `utils.multipage.load_dataframe`, `utils.optional.available_methods`, `utils.optional.method_available`, `utils.optional.missing_methods_message`
+`html`, `io`, `json`, `logging`, `os`, `re`, `pathlib.Path`, `numpy`, `pandas`, `streamlit`, `matplotlib.pyplot`, `rapidfuzz.fuzz`, `biostats.reduction`, `enrich.external_data`, `app_pages.enrichment_derived.render_derived_variables`, `app_pages.enrichment_mi.render_multiple_imputation`, `core.expressions.WorkerUnavailable`, `core.population.PopulationResult`, `core.population.catalogue`, `core.registry.as_code`, `enrich.derived.recomputed`, `enrich.formulas.CARET_IS_NOT_A_POWER`, `enrich.formulas.NOT_ROW_WISE`, `enrich.formulas.FormulaTrial`, `enrich.formulas.evaluate_formula_safely`, `enrich.formulas.extract_constant_value`, `enrich.formulas.far_outside`, `enrich.formulas.formula_from_model`, `enrich.formulas.numeric_summary`, `enrich.formulas.other_rows`, `enrich.formulas.read_formula`, `enrich.formulas.try_formula`, `enrich.formulas.validate_and_extract_columns_ast`, `enrich.formulas.validate_variable_name`, `enrich.imputation_service.describe_formula_fill`, `enrich.imputation_service.fill_with_formula`, `enrich.imputation_service.formula_inputs`, `enrich.imputation_service.left_missing`, `enrich.transformation_logic.LOG_PLUS_ONE`, `enrich.transformation_logic.RANDOM_STATE`, `enrich.transformation_logic.apply_variable_transformation`, `enrich.transformation_logic.transformation_label`, `graph.builders.formula.build_formula_graph`, `graph.model.RenderOptions`, `graph.renderers.graphviz.GraphvizGraphRenderer`, `ingest.analyzer.DataAnalyzer`, `ingest.dates.detect`, `ingest.dates.recorded_formats`, `ingest.loaders.UPLOAD_TYPES`, `manage.ai_payload.column_kinds`, `manage.ai_payload.column_profile`, `manage.snapshots.folders`, `manage.snapshots.save`, `ui.components.error_card`, `ui.components.linked_tabs`, `ui.components.no_dataset`, `ui.components.csv_options.csv_options`, `ui.components.staging.render_draft_banner`, `ui.components.text.plain`, `ui.graph_view.current_theme`, `ui.graph_view.render_graph`, `ui.preferences.import_dayfirst`, `ui.session_scope.get_current_scope`, `ui.state.get_state`, `ui.waiting.computing`, `utils.data_paths.get_traces_dir`, `utils.export_utils.to_excel`, `utils.multipage._load_excel_with_selection`, `utils.multipage.get_file_hash`, `utils.multipage.load_bytes`, `utils.multipage.load_dataframe`, `utils.optional.available_methods`, `utils.optional.method_available`, `utils.optional.missing_methods_message`
 
 ### def `_workspace_path` (data_enrichment.py)
 
@@ -3330,7 +3330,7 @@ Handles:
 _No module description._
 
 **Imports**:
-`html`, `numpy`, `pandas`, `plotly.express`, `plotly.figure_factory`, `plotly.graph_objects`, `scipy.cluster.hierarchy`, `statsmodels.stats.multitest`, `streamlit`, `scipy.spatial.distance.squareform`, `utils.analysis_utils`, `utils.visualization_utils`, `biostats.outliers.UNIVARIATE_METHODS`, `biostats.outliers.detect_outliers`, `core.criteria.criterion_columns`, `core.registry.as_code`, `explore.data_quality_auditor.CLEAN_AGAIN`, `explore.data_quality_auditor.CLEAN_LINK`, `explore.data_quality_auditor.COPY_KEEPS`, `explore.data_quality_auditor.DERIVED_CATEGORY`, `explore.data_quality_auditor.FORMULA`, `explore.data_quality_auditor.FORMULA_LINK`, `explore.data_quality_auditor.NO_RULE`, `explore.data_quality_auditor.TO_CLEAN`, `explore.quality_score.DEFAULT_WEIGHTS`, `explore.quality_score.DIMENSION_HELP`, `explore.quality_score.DIMENSIONS`, `explore.quality_score.interpretation`, `explore.quality_score.ordered`, `explore.quality_score.points_text`, `explore.quality_score.score_text`, `explore.quality_score.weighted_score`, `ui.nav`, `ui.components.page_link`, `ui.components.criteria.criterion_cards`, `ui.components.levels.CLEAN_WHERE`, `ui.components.text.plain`, `ui.progress.mark_step`, `ui.progress.record_quality_check`, `ui.quality_charts.chart_config`, `ui.quality_charts.dimension_color`, `ui.quality_charts.history_figure`, `ui.quality_charts.loss_figure`, `ui.quality_charts.ring_figure`, `ui.state.get_state`
+`html`, `numpy`, `pandas`, `plotly.express`, `plotly.figure_factory`, `plotly.graph_objects`, `scipy.cluster.hierarchy`, `statsmodels.stats.multitest`, `streamlit`, `scipy.spatial.distance.squareform`, `utils.analysis_utils`, `utils.visualization_utils`, `biostats.outliers.UNIVARIATE_METHODS`, `biostats.outliers.detect_outliers`, `core.criteria.criterion_columns`, `core.registry.as_code`, `explore.data_quality_auditor.CLEAN_AGAIN`, `explore.data_quality_auditor.CLEAN_LINK`, `explore.data_quality_auditor.COPY_KEEPS`, `explore.data_quality_auditor.DERIVED_CATEGORY`, `explore.data_quality_auditor.FORMULA`, `explore.data_quality_auditor.FORMULA_LINK`, `explore.data_quality_auditor.NO_RULE`, `explore.data_quality_auditor.TO_CLEAN`, `explore.quality_score.DEFAULT_WEIGHTS`, `explore.quality_score.DIMENSION_HELP`, `explore.quality_score.DIMENSIONS`, `explore.quality_score.OUTLIER_FREE`, `explore.quality_score.interpretation`, `explore.quality_score.ordered`, `explore.quality_score.points_text`, `explore.quality_score.score_text`, `explore.quality_score.weighted_score`, `ui.nav`, `ui.components.page_link`, `ui.components.criteria.criterion_cards`, `ui.components.levels.CLEAN_WHERE`, `ui.components.text.plain`, `ui.progress.mark_step`, `ui.progress.record_quality_check`, `ui.quality_charts.chart_config`, `ui.quality_charts.dimension_color`, `ui.quality_charts.history_figure`, `ui.quality_charts.loss_figure`, `ui.quality_charts.ring_figure`, `ui.state.get_state`
 
 ### def `_selected_dimension` (data_quality_dashboard.py)
 
@@ -3412,6 +3412,17 @@ from every other column and 0 from itself, where the 1 on the diagonal made SciP
 
 Beside the Domain Validity score, the rows it pools: a rule that never fails raises the score, so the rows tell
 how much of the table a failing rule touches.
+
+### def `scan_shown` (data_quality_dashboard.py)
+
+- **Arguments**: `table: pd.DataFrame, correction: str`
+
+- **Returns**: `tuple[ComplexType]`
+
+The scan's table as the page shows it, with the sentence and the note above it. ``correction`` is the choice of
+``SCAN_CORRECTIONS``. The engine's "Significant" becomes "Adjusted p < 0.05", or "p < 0.05" when no correction was
+asked for, and the sentence says which: it read "significant dependencies (Adjusted p < 0.05)" whatever the
+choice, "None" included. Without a correction it also says how many tests fall under 0.05 by chance alone.
 
 ### def `render_dashboard` (data_quality_dashboard.py)
 
@@ -3825,7 +3836,7 @@ No description available.
 _No module description._
 
 **Imports**:
-`matplotlib.pyplot`, `numpy`, `pandas`, `plotly.express`, `plotly.graph_objects`, `streamlit`, `scipy.stats`, `scipy.stats.t`, `statsmodels.stats.power.TTestIndPower`, `app_pages.group_figures`, `utils.analysis_utils`, `utils.visualization_utils`, `app_pages.analysis_config.render_analysis_configuration`, `app_pages.analysis_diagnostic.QUESTION_KEY`, `app_pages.analysis_diagnostic.run_diagnostic_accuracy`, `app_pages.analysis_extras.QUESTION_KEY`, `app_pages.analysis_extras.run_paired_and_rates`, `app_pages.analysis_extras.strata_choices`, `app_pages.analysis_guidance_ui.MAP_KEY`, `app_pages.analysis_guidance_ui.guidance_on`, `app_pages.analysis_guidance_ui.guidance_toggle`, `app_pages.analysis_guidance_ui.render_ancova_check`, `app_pages.analysis_guidance_ui.render_orientation`, `app_pages.analysis_guidance_ui.render_plan`, `app_pages.analysis_guidance_ui.render_test_note`, `app_pages.analysis_layout.p_text`, `app_pages.clean_dialog.group_warning`, `biostats.multiplicity.adjust`, `biostats.power.ARE_NORMAL`, `biostats.power.ARE_WORST_CASE`, `biostats.power.anova_power`, `biostats.power.anova_sample_size`, `biostats.power.chi2_independence_power`, `biostats.power.chi2_independence_sample_size`, `biostats.power.kruskal_power`, `biostats.power.kruskal_sample_size`, `biostats.study_designs.DIFFERENCE`, `biostats.study_designs.NNT`, `biostats.study_designs.NOT_STATED`, `biostats.study_designs.OFFERED`, `biostats.study_designs.RATIO`, `biostats.study_designs.design_named`, `biostats.zscores.reference_zscores`, `core.fingerprint.frame_fingerprint`, `ui.components.error_card`, `ui.components.linked_tabs`, `ui.components.no_dataset`, `ui.components.result_card`, `ui.components.levels.show_level`, `ui.components.text.plain`, `ui.guidance.measures`, `ui.guidance.analysis.HELP`, `ui.guidance.analysis.ancova_check`, `ui.guidance.analysis.cohens_d_from_means`, `ui.guidance.analysis.cohens_f_from_means`, `ui.guidance.analysis.cohens_w_from_proportions`, `ui.guidance.analysis.p_superiority_from_d`, `ui.guidance.analysis.parse_numbers`, `ui.guidance.analysis.plan_group_comparison`, `ui.guidance.analysis.power_sentence`, `ui.guidance.analysis.sample_size_sentence`, `ui.progress.mark_step`, `ui.results.CURRENT`, `ui.results.provenance`, `ui.results.recall`, `ui.results.remember`, `ui.results.status`, `ui.state.get_state`, `utils.export_utils.to_excel`
+`matplotlib.pyplot`, `numpy`, `pandas`, `plotly.express`, `plotly.graph_objects`, `streamlit`, `scipy.stats`, `scipy.stats.t`, `statsmodels.stats.power.TTestIndPower`, `app_pages.group_figures`, `utils.analysis_utils`, `utils.visualization_utils`, `app_pages.analysis_config.render_analysis_configuration`, `app_pages.analysis_diagnostic.QUESTION_KEY`, `app_pages.analysis_diagnostic.run_diagnostic_accuracy`, `app_pages.analysis_extras.QUESTION_KEY`, `app_pages.analysis_extras.run_paired_and_rates`, `app_pages.analysis_extras.strata_choices`, `app_pages.analysis_guidance_ui.MAP_KEY`, `app_pages.analysis_guidance_ui.guidance_on`, `app_pages.analysis_guidance_ui.guidance_toggle`, `app_pages.analysis_guidance_ui.render_ancova_check`, `app_pages.analysis_guidance_ui.render_orientation`, `app_pages.analysis_guidance_ui.render_plan`, `app_pages.analysis_guidance_ui.render_test_note`, `app_pages.analysis_layout.p_text`, `app_pages.clean_dialog.group_warning`, `biostats.multiplicity.adjust`, `biostats.power.ARE_NORMAL`, `biostats.power.ARE_WORST_CASE`, `biostats.power.anova_power`, `biostats.power.anova_sample_size`, `biostats.power.chi2_independence_power`, `biostats.power.chi2_independence_sample_size`, `biostats.power.kruskal_power`, `biostats.power.kruskal_sample_size`, `biostats.study_designs.DIFFERENCE`, `biostats.study_designs.NNT`, `biostats.study_designs.NOT_STATED`, `biostats.study_designs.OFFERED`, `biostats.study_designs.RATIO`, `biostats.study_designs.design_named`, `biostats.zscores.reference_zscores`, `core.fingerprint.frame_fingerprint`, `ui.components.error_card`, `ui.components.linked_tabs`, `ui.components.no_dataset`, `ui.components.page_link`, `ui.components.result_card`, `ui.components.levels.show_level`, `ui.components.text.plain`, `ui.guidance.measures`, `ui.guidance.analysis.HELP`, `ui.guidance.analysis.NO_CALCULATOR`, `ui.guidance.analysis.NOT_LOADED`, `ui.guidance.analysis.POWER_ANOVA`, `ui.guidance.analysis.POWER_CHI2`, `ui.guidance.analysis.POWER_KW`, `ui.guidance.analysis.POWER_MWU`, `ui.guidance.analysis.POWER_T`, `ui.guidance.analysis.ancova_check`, `ui.guidance.analysis.cohens_d_from_means`, `ui.guidance.analysis.cohens_f_from_means`, `ui.guidance.analysis.cohens_w_from_proportions`, `ui.guidance.analysis.p_superiority_from_d`, `ui.guidance.analysis.parse_numbers`, `ui.guidance.analysis.plan_group_comparison`, `ui.guidance.analysis.power_prefill`, `ui.guidance.analysis.power_sentence`, `ui.guidance.analysis.sample_size_sentence`, `ui.guidance.numbers.fixed`, `ui.progress.mark_step`, `ui.results.CURRENT`, `ui.results.provenance`, `ui.results.recall`, `ui.results.remember`, `ui.results.status`, `ui.state.get_state`, `ui.theme.TOKENS`, `utils.export_utils.to_excel`
 
 ### def `_effect_ok` (epidemiology.py)
 
@@ -3834,6 +3845,25 @@ _No module description._
 - **Returns**: `bool`
 
 A planning effect must be positive: with no difference to detect, no sample is large enough.
+
+### def `_import_said` (epidemiology.py)
+
+- **Arguments**: ``
+
+- **Returns**: `ComplexType`
+
+What the Power tab's last import said, while the result it loaded is the one selected in "Select Result to
+Import": the calculator it opened, its note and whether the effect size was loaded.
+
+### def `_not_loaded_here` (epidemiology.py)
+
+- **Arguments**: `calculator: str`
+
+- **Returns**: `None`
+
+Under the effect size of ``calculator``, when the last import opened it without an effect size: the field
+keeps the default, or the effect of a result imported before, and read as this result's (w = 0.300 for every 2x2
+table, a screen below the note that says so).
 
 ### def `_prefilled_number_input` (epidemiology.py)
 
@@ -3860,6 +3890,28 @@ Expected means of two groups and the common SD; returns (mean1, mean2, sd).
 - **Returns**: `None`
 
 Reference-group / event-level / design selectors; recomputes the 2x2 analysis with explicit orientation.
+
+### def `table_p_text` (epidemiology.py)
+
+- **Arguments**: `p`
+
+- **Returns**: `str`
+
+A table's p-value as a sentence writes it after "p", with two significant figures from 0.001 to 0.01
+("= 0.0015"). To three decimals the three tests of the tutorial's own table all read "p = 0.002" (Pearson's
+0.0015 and the Yates-corrected 0.0019 among them): the panel's line could not show which of them the summary row
+holds, and the row and the tutorial read 0.0015.
+
+### def `twobytwo_tests_line` (epidemiology.py)
+
+- **Arguments**: `epi`
+
+- **Returns**: `str`
+
+The tests of a 2x2 table, under its measures: the main one first (Pearson's chi-square, or Fisher's exact test
+when an expected count is below 5), which is the summary row's too, then the two others, each under its name.
+The row once held the chi-square with Yates' correction and the panel Pearson's: two p-values for one table,
+both called chi-square.
 
 ### def `_render_twobytwo_panel` (epidemiology.py)
 
@@ -3949,13 +4001,26 @@ No description available.
 
 ANCOVA results (biostats.linear): Type II table, interpretation, adjusted means, coefficients, diagnostics.
 
+### def `ancova_check_readings` (epidemiology.py)
+
+- **Arguments**: `diag`
+
+- **Returns**: `dict[ComplexType]`
+
+What the Model Diagnostics tab says of each check of an ANCOVA (utils.epidemiology_utils.check_ancova_assumptions),
+an empty text where there is nothing to say. A test that does not reject is "no evidence against", never proof:
+the tab read "the covariate effect is uniform across groups; standard ANCOVA adjusted means are statistically
+valid" on p >= 0.05, in a green box. A check that was not run says so: under 10 complete rows its default read
+"No evidence against residual normality", and the missing p-value stopped the tab on an error.
+
 ### def `visualize_result` (epidemiology.py)
 
 - **Arguments**: `df, group_col, target, analyzer`
 
 - **Returns**: `None`
 
-No description available.
+The figures of the detailed view. ``p_value`` (two groups) and ``pairwise`` (the table of three groups or
+more) are those of the result shown above the figures, which the box plot's brackets mark.
 
 ### def `zscore_file` (epidemiology.py)
 
@@ -3966,6 +4031,16 @@ No description available.
 What the z-score file holds: what was asked, and no other column of the data. The row number, each variable
 standardised beside its z-score, and the reference grouping when one was chosen: the file held every column of
 every row (an identifier, initials, a birth date) for the z-score of one variable.
+
+### def `zscore_bands` (epidemiology.py)
+
+- **Arguments**: `values`
+
+- **Returns**: `tuple[ComplexType]`
+
+One participant's z-scores by their distance from the reference mean: how many lie more than 2 SD from it, how
+many within 2 SD, and how many are missing. A missing z-score is in neither count: the last count was the total
+minus the others, so a variable this participant has no value for counted as near the reference mean.
 
 ### def `run_zscore_analysis` (epidemiology.py)
 
@@ -3981,7 +4056,10 @@ No description available.
 
 - **Returns**: `None`
 
-No description available.
+The guide tab: the rule by which the application itself chooses a test, then how to read an effect size, a
+p-value, an odds ratio and a sample size. It taught the tree the application dropped (a Shapiro-Wilk test, then
+Levene's test, choosing between Student's test, Welch's and the rank tests), beside results that say their checks
+are diagnostics; its tables read an odds ratio as a cause and gave minimum sizes with no source.
 
 ### def `run_power_analysis` (epidemiology.py)
 
@@ -4005,7 +4083,7 @@ _Explore page: descriptive statistics, column renaming, correlations, performanc
 ## group_figures.py
 
 _The figures of a group comparison (Analyze > Hypothesis tests, the detailed view), built to be read side by side:
-- the distribution of each group (box plot, with the significance brackets and n);
+- the distribution of each group (box plot, with n and the brackets of the pairs the result above it gives under 0.05);
 
 - the mean of each group with its 95% confidence interval;
 
@@ -4018,7 +4096,7 @@ One colour per group in every figure (the application's colour-blind-safe palett
 template, and one height, so that a two-column grid stays readable on any screen. No Streamlit here._
 
 **Imports**:
-`__future__.annotations`, `numpy`, `pandas`, `plotly.express`, `plotly.graph_objects`, `scipy.stats`, `utils.visualization_utils`, `ui.theme.OKABE_ITO`, `ui.theme.PLOTLY_TEMPLATE_NAME`, `ui.theme.plotly_template`
+`__future__.annotations`, `numpy`, `pandas`, `plotly.express`, `plotly.graph_objects`, `scipy.stats`, `utils.visualization_utils`, `biostats.descriptive.mean_ci`, `ui.theme.OKABE_ITO`, `ui.theme.PLOTLY_TEMPLATE_NAME`, `ui.theme.plotly_template`
 
 ### def `group_order` (group_figures.py)
 
@@ -4044,6 +4122,21 @@ No description available.
 
 No description available.
 
+### def `pairs_of_the_result` (group_figures.py)
+
+- **Arguments**: `levels: list[str]`
+
+- **Returns**: `list[tuple[ComplexType]]`
+
+The brackets of the box plot, taken from the result shown above it, as ``(first group, second group, p)`` with the
+groups by their place in ``levels`` (the box plot's order): for two groups the p-value of the test in the result
+card; for three or more the adjusted p-values of the pairwise table (``group_1``, ``group_2``, ``p_adj``). Only
+the pairs under ``alpha``, the smallest p-value first.
+
+The brackets were computed apart, by pairwise Welch t-tests adjusted with the summary table's correction (not at
+all when that correction was "None"), whatever test the result used: a figure marked a pair at p = 0.046 that
+the Games-Howell table beside it gave at 0.11.
+
 ### def `_style` (group_figures.py)
 
 - **Arguments**: `fig: go.Figure, title: str`
@@ -4058,7 +4151,8 @@ No description available.
 
 - **Returns**: `ComplexType`
 
-Each group's distribution, its mean as a dashed line, the significance brackets and n under each box.
+Each group's distribution, its mean as a dashed line, the significance brackets and n under each box. The
+pairs of three groups or more carry adjusted p-values (``pairs_of_the_result``), and their brackets say so.
 
 ### def `means_figure` (group_figures.py)
 
@@ -4066,7 +4160,9 @@ Each group's distribution, its mean as a dashed line, the significance brackets 
 
 - **Returns**: `go.Figure`
 
-The mean of each group with its 95% confidence interval (t distribution).
+The mean of each group with its 95% confidence interval (t distribution; biostats.descriptive.mean_ci, the
+interval the line plot of Visualize draws for a period). A group of one value, or whose values are all equal, has
+its mean and no interval: it drew a bar of no width, and its tooltip read "95% CI 150 to 150".
 
 ### def `histogram_figure` (group_figures.py)
 
@@ -4200,6 +4296,24 @@ columns_to_move (list): List of column names to move to the front.
 
 Returns:
 pd.DataFrame: DataFrame with specified columns moved to the front.
+
+### def `shown_statistics` (home.py)
+
+- **Arguments**: `numerical_stats: pd.DataFrame`
+
+- **Returns**: `pd.DataFrame`
+
+The descriptive statistics of the numeric variables as the page shows them and its Excel file holds them: each
+normality column under the name of what it holds (NORMALITY_LABELS), and each flag empty, not False, where its
+test gave no p-value (a constant column). The frame given is left as it was computed or read from the cache.
+
+### def `normality_column_config` (home.py)
+
+- **Arguments**: ``
+
+- **Returns**: `dict`
+
+The help of the two normality columns whose name alone does not say what the number is.
 
 ### def `get_statistics_dataframe` (home.py)
 
@@ -4353,7 +4467,7 @@ Render export buttons.
 _AI engine configuration (Settings page).
 
 Provider-agnostic controls for the AI providers (local Ollama by default; Google Gemini, OpenAI, Mistral
-and Anthropic Claude as cloud providers that require an explicit data-sharing consent; Claude has no
+and Anthropic Claude as cloud providers that receive data only after an explicit confirmation; Claude has no
 embedding model, so another provider embeds the documents), model and embedding
 selection, the document library, retrieval parameters and engine initialisation. Laid out as cards:
 provider and models, data sharing and document library on the left; retrieval, the vector database
@@ -4810,7 +4924,7 @@ No description available.
 
 - **Returns**: `None`
 
-AI provider, keys, consent, document library, retrieval parameters and engine (Settings page).
+AI provider, keys, data sharing, document library, retrieval parameters and engine (Settings page).
 
 ---
 
@@ -4916,7 +5030,7 @@ Reproduces the analysis up to the target step index.
 
 ## settings.py
 
-_Settings page: AI engine and consent, graph engine, import defaults, workspace maintenance._
+_Settings page: AI engine and data sharing, graph engine, import defaults, workspace maintenance._
 
 **Imports**:
 `streamlit`, `ui.components.confirm`, `ui.components.page_header`, `ui.preferences.DAYFIRST_DEFAULT`, `ui.preferences.IMPORT_DAYFIRST`, `ui.preferences.save_from`, `ui.shell.clear_workspace_statistics`, `ui.state.get_state`, `utils.optional.extra_installed`, `utils.optional.missing_message`
@@ -5407,7 +5521,40 @@ _Variable map page: taxonomy of variables, formulas, clustering and the knowledg
 _No module description._
 
 **Imports**:
-`functools`, `numpy`, `pandas`, `plotly.express`, `plotly.graph_objects`, `streamlit`, `plotly.subplots.make_subplots`, `scipy.stats`, `utils.export_utils`, `utils.visualization_utils`, `app_pages.data_monitoring`, `ui.components.no_dataset`, `ui.components.text.plain`, `ui.state.get_state`
+`functools`, `numpy`, `pandas`, `plotly.express`, `plotly.graph_objects`, `streamlit`, `plotly.subplots.make_subplots`, `scipy.stats`, `utils.export_utils`, `utils.visualization_utils`, `app_pages.data_monitoring`, `biostats.inference.screen_features`, `ui.components.no_dataset`, `ui.components.text.plain`, `ui.state.get_state`
+
+### def `bracket_overflow_note` (visualization.py)
+
+- **Arguments**: `variable: str, pairs: int, correction: str`
+
+- **Returns**: `str`
+
+Under a box or violin plot that draws no bracket because its pairs are too many: how many lie under 0.05, on
+which p-value (the adjusted one when a correction is chosen), and where they are listed. It read "pairs under
+0.05" whatever the correction.
+
+### def `feature_test_labels` (visualization.py)
+
+- **Arguments**: `screen: pd.DataFrame, threshold: float, correction: str`
+
+- **Returns**: `dict[ComplexType]`
+
+The group of each feature of the heat map, from the screen of its features (biostats.inference.screen_features):
+under or over ``threshold``, on the adjusted p-value, or on the p-value when ``correction`` is "None" (a choice
+of FEATURE_CORRECTIONS). The labels are short, so that the legend leaves the map its width: the test and the
+correction are said once, in the legend's title (``feature_test_title``). The rows read "Sig (MWU, p<0.05)" and
+"Not Sig (p>=0.05)" from p-values that nothing adjusted: 14 of 200 features with no true difference.
+
+### def `feature_test_title` (visualization.py)
+
+- **Arguments**: `screen: pd.DataFrame, group_col: str, correction: str`
+
+- **Returns**: `str`
+
+The title of the heat map's legend of feature groups, on short lines (it is exported with the image): what was
+tested, by which test, and the correction with the number of features it was taken over, or "unadjusted". Each
+label carried all of it ("adjusted p < 0.05 (Mann-Whitney, Benjamini-Hochberg over 8 features)"), and the
+legend took three quarters of the figure's width.
 
 ### def `hover_columns_input` (visualization.py)
 
