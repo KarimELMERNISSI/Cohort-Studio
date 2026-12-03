@@ -47,7 +47,7 @@ The graph connector (`graph/`) keeps the engine swappable; see `documentation/de
 | colorama | 0.4.6 | BSD |
 | contourpy | 1.4.0 | BSD-3-Clause |
 | cycler | 0.12.1 | BSD |
-| duckdb | 2.0.0 | MIT |
+| duckdb | 2.0.1 | MIT |
 | et-xmlfile | 2.0.0 | MIT |
 | fonttools | 4.66.1 | MIT |
 | formulaic | 1.2.2 | MIT |
@@ -65,7 +65,7 @@ The graph connector (`graph/`) keeps the engine swappable; see `documentation/de
 | matplotlib | 3.11.2 | PSF |
 | narwhals | 2.27.1 | MIT |
 | networkx | 3.7 | BSD-3-Clause |
-| numpy | 2.5.4 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 |
+| numpy | 2.5.5 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 |
 | openpyxl | 3.1.5 | MIT |
 | packaging | 26.3 | Apache-2.0 OR BSD-2-Clause |
 | pandas | 3.1.1 | BSD-3-Clause |
@@ -75,8 +75,8 @@ The graph connector (`graph/`) keeps the engine swappable; see `documentation/de
 | protobuf | 7.36.2 | 3-Clause BSD License |
 | pyarrow | 26.0.1 | Apache-2.0 |
 | pycryptodomex | 3.24.2 | BSD-2-Clause AND public domain |
-| pydantic | 2.14.3 | MIT |
-| pydantic-core | 2.50.4 | MIT |
+| pydantic | 2.14.4 | MIT |
+| pydantic-core | 2.50.5 | MIT |
 | pydantic-settings | 2.16.3 | MIT |
 | pydeck | 0.9.3 | Apache License 2.0 |
 | pyparsing | 3.3.3 | MIT |
@@ -84,7 +84,7 @@ The graph connector (`graph/`) keeps the engine swappable; see `documentation/de
 | python-docx | 1.2.0 | MIT |
 | python-dotenv | 1.2.4 | BSD-3-Clause |
 | python-multipart | 0.0.32 | Apache-2.0 |
-| pyyaml | 6.0.3 | MIT |
+| pyyaml | 6.0.4 | MIT |
 | pyzipper | 0.4.0 | MIT AND PSF-2.0 |
 | rapidfuzz | 3.14.6 | MIT |
 | referencing | 0.37.0 | MIT |
@@ -114,14 +114,14 @@ The graph connector (`graph/`) keeps the engine swappable; see `documentation/de
 
 | Package | Version | Licence |
 | :--- | :--- | :--- |
-| anthropic | 2.8.0 | Apache |
+| anthropic | 2.12.0 | Apache |
 | cffi | 2.1.1 | MIT-0 |
 | cryptography | 50.0.2 | Apache-2.0 OR BSD-3-Clause |
 | deprecation | 2.1.0 | Apache |
 | distro | 1.9.0 | Apache |
 | docstring-parser | 0.18.0 | MIT |
 | google-auth | 2.62.0 | Apache |
-| google-genai | 3.3.0 | Apache-2.0 |
+| google-genai | 3.6.1 | Apache-2.0 |
 | grpcio | 1.84.0 | Apache-2.0 |
 | h2 | 4.4.1 | MIT |
 | hpack | 4.2.0 | MIT |
@@ -136,18 +136,18 @@ The graph connector (`graph/`) keeps the engine swappable; see `documentation/de
 | lance-namespace | 0.13.0 | Apache-2.0 |
 | lance-namespace-urllib3-client | 0.13.0 | Apache-2.0 |
 | lancedb | 0.41.0 | Apache |
-| langchain-core | 1.8.0 | MIT |
-| langchain-protocol | 0.0.20 | MIT |
+| langchain-core | 1.8.4 | MIT |
+| langchain-protocol | 0.0.22 | MIT |
 | langchain-text-splitters | 1.1.3 | MIT |
 | langsmith | 0.14.12 | MIT |
-| openai | 3.51.0 | Apache-2.0 |
+| openai | 3.57.0 | Apache-2.0 |
 | opentelemetry-api | 1.45.2 | Apache-2.0 |
 | orjson | 3.13.0 | MPL-2.0 AND (Apache-2.0 OR MIT) |
 | portalocker | 3.2.0 | BSD-3-Clause |
 | pyasn1 | 0.6.5 | BSD-2-Clause |
 | pyasn1-modules | 0.4.2 | BSD |
 | pycparser | 3.11 | BSD-3-Clause |
-| pypdf | 7.1.0 | BSD-3-Clause |
+| pypdf | 7.1.1 | BSD-3-Clause |
 | pywin32 | 312 | PSF |
 | qdrant-client | 1.20.0 | Apache |
 | requests-toolbelt | 1.0.0 | Apache |
@@ -203,5 +203,5 @@ The graph connector (`graph/`) keeps the engine swappable; see `documentation/de
 | pytest-cov | 7.1.0 | MIT |
 | pytest-mock | 3.17.0 | MIT |
 | python-discovery | 1.6.2 | MIT |
-| ruff | 0.17.4 | MIT |
+| ruff | 0.17.6 | MIT |
 | virtualenv | 21.15.5 | MIT |

@@ -6,6 +6,14 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### Dependency updates: NumPy 2.5.5, DuckDB 2.0.1, pydantic 2.14.4 and seven others
+
+- Updated in `uv.lock`, as Dependabot proposed: NumPy 2.5.5, pydantic 2.14.4, DuckDB 2.0.1, PyYAML 6.0.4 and
+  pypdf 7.1.1, which reads the PDF documents of the AI engine's library; for the AI connectors, openai 3.57.0,
+  anthropic 2.12.0, google-genai 3.6.1 and langchain-core 1.8.4; for development, ruff 0.17.6, which the
+  pre-commit hook follows. No package joins or leaves the lock, and no licence changes.
+- No known vulnerability in the locked packages, the optional groups included (pip-audit).
+
 ### The architecture explorer
 
 - **An interactive page of the architecture**, built from the code and published with the website
