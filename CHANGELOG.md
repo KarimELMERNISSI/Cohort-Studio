@@ -6,6 +6,31 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### Explore's descriptive statistics keep the names of the variables when read again
+
+- **Explore > Statistics & correlations** saves its tables of descriptive statistics in the workspace, so that a
+  later visit with the same table and the same settings reads them rather than computing them again. Read back, the
+  tables named their rows 0, 1, 2 instead of the variables, on the page and in their Excel files: the files were
+  written without the names. They are now written with them. A file written before is no longer read (its
+  statistics are computed once more) and goes when its table is saved again; *Reset Cache* and *Settings > Clear my
+  cached statistics* remove it too.
+- **The saved statistics follow the version of the application.** They were read whatever version had computed
+  them: after an update that changes a number, the page showed and exported the former numbers until *Reset Cache*.
+  A table saved by another version (another release, commit, change of the code, Python or library version) is now
+  computed again.
+- **The table of the dates is saved with the two others, and read only with them.** It was saved last, and a visit
+  read the two others without it: when it had not been saved (the application stopped while computing it, or an
+  error after the two others were saved), every later visit showed no table of the dates and no Excel file for it,
+  and said nothing.
+- **A numeric variable of a few values has one row** in the table of the qualitative variables and in its Excel
+  file, where it had two: a constant, or a grade, a score or a count of three to ten values.
+- **The cache is cleared whatever the name of the data folder.** Under a folder whose name holds a bracket, *Reset
+  Cache* and *Settings > Clear my cached statistics* removed nothing, and Settings said "Removed 0 cached statistics
+  file(s)." while the files were there.
+- For developers: `DBManager.clear_stats` clears a dataset's saved statistics under every fingerprint and setting
+  the page saved them with (it cleared none of the page's files, and said it had), and every clearing removes the
+  temporary file a stopped write leaves; `core.workspace.write_atomic` writes bytes as well as text.
+
 ### Statistics: the application says what its methods support
 
 A biostatistical read of every text the application shows found numbers that could mislead and wordings that

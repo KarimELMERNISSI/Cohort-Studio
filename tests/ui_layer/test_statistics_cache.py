@@ -170,6 +170,139 @@ def test_the_saved_statistics_follow_the_number_of_top_values() -> None:
     assert len(names) == 2  # one per number of top values; the third call read the first's
 
 
+def test_the_saved_statistics_keep_the_names_of_the_variables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read back from the workspace (a later visit with the same table and settings), the tables named their rows
+    0, 1, 2, on the page and in their Excel files: the files were written without the index."""
+    from app_pages import home
+    from ingest.analyzer import DataAnalyzer
+    from manage.db_manager import DBManager
+
+    monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
+    table = pd.DataFrame(
+        {
+            "age": np.arange(40.0),
+            "site": list("ABCDEFGH") * 5,
+            "enrolled": pd.date_range("2024-01-01", periods=40, freq="D"),
+        }
+    )
+    compute = home.get_statistics_dataframe.__wrapped__
+    store = DBManager()
+    computed = compute(
+        table,
+        DataAnalyzer(table),
+        dataset_name="cohort",
+        _db_manager=store,
+        table_key="",
+        owner=None,
+    )
+    # without an analyser the tables can only come from the files
+    read = compute(table, None, dataset_name="cohort", _db_manager=store, table_key="", owner=None)
+    for fresh, cached in zip(computed, read, strict=True):
+        pd.testing.assert_frame_equal(cached, fresh)
+    assert list(read[0].index) == ["age"]
+    assert list(read[1].index) == ["site"]
+    assert read[2].index.name == "Feature"
+    assert list(read[2].index) == ["enrolled"]
+
+
+@pytest.mark.parametrize(
+    "columns",
+    [
+        {"site": list("ABCDEFGH") * 5, "arm": ["a", "b"] * 20},  # no numeric column
+        {"age": np.arange(40.0), "site": list("ABCDEFGH") * 5},  # no date
+    ],
+    ids=["no numeric column", "no date"],
+)
+def test_the_saved_statistics_of_a_table_without_one_kind_of_variable(
+    columns: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A table without a kind of variable has an empty table of statistics for it: saved and read back as computed."""
+    from app_pages import home
+    from ingest.analyzer import DataAnalyzer
+    from manage.db_manager import DBManager
+
+    monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
+    table = pd.DataFrame(columns)
+    compute = home.get_statistics_dataframe.__wrapped__
+    store = DBManager()
+    computed = compute(
+        table,
+        DataAnalyzer(table),
+        dataset_name="cohort",
+        _db_manager=store,
+        table_key="",
+        owner=None,
+    )
+    assert any(frame.empty for frame in computed)
+    read = compute(table, None, dataset_name="cohort", _db_manager=store, table_key="", owner=None)
+    for fresh, cached in zip(computed, read, strict=True):
+        # an empty range of rows or columns reads back as an empty index of another kind, the same for the page; a
+        # full table keeps the kind of its index, the variables' names
+        relaxed = {"check_index_type": False, "check_column_type": False} if fresh.empty else {}
+        pd.testing.assert_frame_equal(cached, fresh, **relaxed)
+
+
+def test_a_lost_table_of_dates_makes_the_three_computed_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A visit read the numerical and categorical tables whenever both were saved, and a missing dates' table as "no
+    dates": its file was written last, after the two others, and a write that did not happen (the application stopped
+    while computing it, a table pyarrow refused) left every later visit without the dates' table and its Excel file."""
+    from app_pages import home
+    from ingest.analyzer import DataAnalyzer
+    from manage.db_manager import DBManager
+
+    monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
+    table = pd.DataFrame(
+        {
+            "age": np.arange(40.0),
+            "enrolled": pd.date_range("2024-01-01", periods=40, freq="D"),
+        }
+    )
+    compute = home.get_statistics_dataframe.__wrapped__
+    store = DBManager()
+    computed = compute(
+        table,
+        DataAnalyzer(table),
+        dataset_name="cohort",
+        _db_manager=store,
+        table_key="",
+        owner=None,
+    )
+    (dates_file,) = Path(store.stats_dir).glob("stats_date_*.parquet")
+    dates_file.unlink()
+    again = compute(
+        table,
+        DataAnalyzer(table),
+        dataset_name="cohort",
+        _db_manager=store,
+        table_key="",
+        owner=None,
+    )
+    pd.testing.assert_frame_equal(again[2], computed[2])
+    assert list(again[2].index) == ["enrolled"]
+    assert dates_file.exists()  # saved again with the two others
+
+
+def test_a_constant_and_a_grade_have_one_row_of_qualitative_statistics_each() -> None:
+    """The analyser lists a numeric variable of one value, or of three to ten, among the categorical variables and
+    among the numeric ones of few values: a constant, a grade, a score or a count of events had two rows in the table
+    of qualitative variables and in its Excel file."""
+    from app_pages import home
+    from ingest.analyzer import DataAnalyzer
+
+    table = pd.DataFrame(
+        {"const": [1.0] * 40, "grade": [1, 2, 3, 2] * 10, "site": list("ABCDEFGH") * 5}
+    )
+    _, qualitative, _ = home.get_statistics_dataframe.__wrapped__(
+        table, DataAnalyzer(table), table_key="", owner=None
+    )
+    rows = list(qualitative.index)
+    assert [rows.count(name) for name in ("const", "grade", "site")] == [1, 1, 1]
+
+
 def test_the_key_of_a_table_sees_what_the_statistics_see() -> None:
     from app_pages.home import _table_key
 

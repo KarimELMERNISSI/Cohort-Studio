@@ -1,14 +1,48 @@
+"""
+The workspace's saved datasets (a Parquet file per version, beside its lineage sidecar) and the cache of the tables of
+*Explore > Statistics & correlations*.
+
+**The statistics cache.** The page saves its three tables of a dataset (numerical, categorical, dates) together, so
+that a later visit with the same table and the same settings reads them rather than computing them again; it reads
+them only when all three are there. A table is saved as ``stats_<type>_<name>.v<format>.<software>.parquet``:
+
+- ``<name>`` is the page's: the dataset's name, a fingerprint of the frame and a hash of the settings that shape the
+  tables (``app_pages/home.py``);
+- ``<format>`` is ``STATS_FORMAT``. Format 2 keeps each table's index, the names of the variables. The files of format
+  1 (``stats_<type>_<name>.parquet``) were written through DuckDB, which drops it, so that a table read back named its
+  rows 0, 1, 2: they are never read again;
+- ``<software>`` names what computed the table (``utils.environment.environment``: CohortStudio's version, commit and
+  code fingerprint, the lock file, Python and the key libraries), so that after an update a table is computed again
+  rather than read as the former software computed it.
+
+A table is written whole or not at all, and writing it removes the files of the same name it supersedes (format 1,
+another software). *Reset Cache* (on the page) and *Settings > Clear my cached statistics* remove every file of the
+cache, with the temporary files of a write that stopped.
+
+The software is named once per process, the first time a table is cached or read. A session open across a change of
+the code keeps the store the former code built, and can show the tables the former code computed until a new
+session: reload the page, or restart the application, after a change. Two versions of the application on one
+workspace (a server of each) compute the tables again at every visit, as each save removes the other's files.
+"""
+
+import contextlib
 import glob
+import hashlib
+import io
+import json
 import logging
 import os
 import re
+from functools import cache
+from pathlib import Path
 from typing import Any
 
 import duckdb
 import pandas as pd
 
-from core.workspace import UserScope
+from core.workspace import UserScope, write_atomic
 from utils.data_paths import get_datasets_dir, get_stats_dir
+from utils.environment import environment
 from utils.logging_config import exception_said
 
 
@@ -18,6 +52,21 @@ def _sql_literal(value: str) -> str:
 
 
 logger = logging.getLogger(__name__)
+
+#: The format of the files that cache Statistics & correlations' tables (the module's text). Format 2 keeps each
+#: table's index, the names of the variables; the files of format 1 (no format in their name) were written through
+#: DuckDB, which drops it, so a table read back named its rows 0, 1, 2. They are never read again.
+STATS_FORMAT = 2
+#: The tables of statistics cached for a dataset, in the order the page returns them.
+STATS_TYPES = ("numerical", "categorical", "date")
+
+
+@cache
+def _software_key() -> str:
+    """Eight hexadecimal digits naming the software that computes the cached tables (the module's text); the same for
+    the whole process."""
+    described = json.dumps(environment(), sort_keys=True)
+    return hashlib.sha256(described.encode("utf-8")).hexdigest()[:8]
 
 
 def write_parquet(df: pd.DataFrame, path: str) -> None:
@@ -160,8 +209,6 @@ class DBManager:
         os.replace(tmp, path)
 
     def load_lineage(self, file_name: str) -> dict[str, Any] | None:
-        import json
-
         path = self.lineage_path(file_name)
         if not os.path.exists(path):
             return None
@@ -183,37 +230,78 @@ class DBManager:
         
         return [os.path.basename(f).replace(".parquet", "") for f in dataset_files]
 
+    def _stats_path(self, dataset_name: str, stats_type: str) -> str:
+        """Where a table of statistics is cached: its name holds the format and the software (the module's text)."""
+        return os.path.join(
+            self.stats_dir, f"stats_{stats_type}_{dataset_name}.v{STATS_FORMAT}.{_software_key()}.parquet"
+        )
+
     def save_stats(self, df: pd.DataFrame, dataset_name: str, stats_type: str) -> tuple[bool, str]:
-        """Save statistical results to parquet cache."""
-        return self.save_dataframe(df, f"stats_{stats_type}_{dataset_name}", folder=self.stats_dir)
-
-    def load_stats(self, dataset_name, stats_type):
-        """Load statistical results from parquet cache."""
-        return self.load_dataframe(f"stats_{stats_type}_{dataset_name}", folder=self.stats_dir)
-
-    def clear_stats(self, dataset_name):
-        """Delete cached statistics for a given dataset to force recalculation."""
+        """Cache a table of statistics with its index, the names of the variables, whole or not at all (another
+        session of the user may be reading it), then remove the files of the same name it supersedes. A table that
+        cannot be written (pyarrow refuses it, or the file stays held) is not cached: the page, which reads the three
+        tables only together, computes them again on the next visit."""
+        path = self._stats_path(dataset_name, stats_type)
+        frame = df.copy(deep=False)
+        frame.columns = [str(c) for c in frame.columns]
         try:
-            # Stats are saved as stats_numerical_{dataset_name} and stats_categorical_{dataset_name}
-            for stats_type in ["numerical", "categorical"]:
-                file_path = os.path.join(self.stats_dir, f"stats_{stats_type}_{dataset_name}.parquet")
-                if os.path.exists(file_path):
-                    os.remove(file_path)
-            return True, "Statistics cache cleared."
-        except Exception as e:
-            return False, f"Failed to clear stats: {e}"
+            buffer = io.BytesIO()
+            frame.to_parquet(buffer, index=True)
+            write_atomic(Path(path), buffer.getvalue(), prefix=f"{os.path.basename(path)}.")
+        except Exception as exc:
+            # the kind alone: pyarrow's text quotes the cell it could not convert, an OSError's the path
+            logger.warning("Statistics not cached (%s)", type(exc).__name__)
+            return False, f"Statistics not cached ({type(exc).__name__})"
+        current = os.path.basename(path)
+        # matched inside the folder, never through its path, whose name may hold a bracket (read as a pattern)
+        for older in glob.glob(f"stats_{stats_type}_{glob.escape(dataset_name)}.*", root_dir=self.stats_dir):
+            # format 1, or another software's; never a write in progress (its .tmp)
+            if older != current and older.endswith(".parquet"):
+                with contextlib.suppress(OSError):  # held by a reader: the next clearing removes it
+                    os.remove(os.path.join(self.stats_dir, older))
+        return True, f"Statistics saved to '{path}'"
 
-    def clear_all_stats(self):
-        """Delete ALL cached statistics files."""
+    def load_stats(self, dataset_name: str, stats_type: str) -> tuple[pd.DataFrame | None, str]:
+        """A cached table of statistics, with its index; None when there is none or it cannot be read."""
+        path = self._stats_path(dataset_name, stats_type)
+        if not os.path.exists(path):
+            return None, f"No cached statistics at '{path}'"
         try:
-            files = glob.glob(os.path.join(self.stats_dir, "*.parquet"))
-            count = 0
-            for f in files:
+            return pd.read_parquet(path), f"Statistics loaded from '{path}'"
+        except Exception as exc:
+            return None, f"Failed to read '{path}' ({type(exc).__name__})"
+
+    def remove_cached_stats(self, dataset_name: str | None = None) -> int:
+        """Delete files of the statistics cache, the temporary files of a write that stopped included: a dataset's,
+        every table under every fingerprint and settings the page named it with, in every format; or, without a
+        name, every one. Returns how many were removed: a file in use or already gone is left out of the count (the
+        cache is rebuilt on demand).
+
+        A dataset's name also takes the files of a dataset whose name continues it with a dot or a double underscore
+        (``trial_v1.5``, ``trial_v1__sub``) and, on Windows, of one that differs from it only by case: cache files,
+        computed again at the next visit. A stricter match would miss the files named before the settings were part
+        of the page's names (``<dataset>__<fingerprint>``)."""
+        if dataset_name is None:
+            patterns = ["stats_*.parquet", "stats_*.tmp"]
+        else:
+            name = glob.escape(dataset_name)
+            # the type spelled out: "stats_*_x__*" would also take the files of a dataset named "cohort_x"
+            patterns = [f"stats_{kind}_{name}{rest}" for kind in STATS_TYPES for rest in ("__*", ".*")]
+        removed = 0
+        for pattern in patterns:
+            # matched inside the folder, never through its path, whose name may hold a bracket (read as a pattern)
+            for found in glob.glob(pattern, root_dir=self.stats_dir):
                 try:
-                    os.remove(f)
-                    count += 1
+                    os.remove(os.path.join(self.stats_dir, found))
+                    removed += 1
                 except OSError:
-                    pass  # a file in use or already gone is left out of the count
-            return True, f"Cleared {count} cached statistics files."
-        except Exception as e:
-            return False, f"Failed to clean cache: {e}"
+                    pass  # in use, or already gone
+        return removed
+
+    def clear_stats(self, dataset_name: str) -> tuple[bool, str]:
+        """Delete a dataset's cached statistics (``remove_cached_stats``), to force recalculation."""
+        return True, f"Cleared {self.remove_cached_stats(dataset_name)} cached statistics file(s)."
+
+    def clear_all_stats(self) -> tuple[bool, str]:
+        """Delete every file of the statistics cache (``remove_cached_stats``)."""
+        return True, f"Cleared {self.remove_cached_stats()} cached statistics file(s)."

@@ -56,21 +56,122 @@ class TestDBManagerDatasetPersistence:
         assert "clinical_study_v2" in available
 
     def test_stats_caching_and_clearing(self, isolated_db_manager: DBManager) -> None:
-        """Statistical summaries can be saved, loaded, and cleared from cache."""
-        stats_df = pd.DataFrame({"mean": [50.0], "std": [10.0]})
-        save_ok, _ = isolated_db_manager.save_stats(stats_df, "test_set", "numerical")
-        assert save_ok is True
+        """A cached table of statistics comes back with its rows named by the variables (the dates' table by its
+        index "Feature"), and clearing a dataset's statistics clears every table, the dates' one included."""
+        numerical = pd.DataFrame({"mean": [50.0, 1.7], "std": [10.0, 0.1]}, index=["age", "height"])
+        dates = pd.DataFrame(
+            {"Min Date": pd.to_datetime(["2024-01-02"]), "Unique Values": [12]},
+            index=pd.Index(["enrol_date"], name="Feature"),
+        )
+        assert isolated_db_manager.save_stats(numerical, "test_set", "numerical")[0] is True
+        assert isolated_db_manager.save_stats(dates, "test_set", "date")[0] is True
 
         loaded_stats, _ = isolated_db_manager.load_stats("test_set", "numerical")
-        assert loaded_stats is not None
-        assert loaded_stats["mean"].iloc[0] == 50.0
+        pd.testing.assert_frame_equal(loaded_stats, numerical)
+        loaded_dates, _ = isolated_db_manager.load_stats("test_set", "date")
+        pd.testing.assert_frame_equal(loaded_dates, dates)
 
-        # Clear stats for this dataset
         clear_ok, _ = isolated_db_manager.clear_stats("test_set")
         assert clear_ok is True
+        for stats_type in ("numerical", "date"):
+            assert isolated_db_manager.load_stats("test_set", stats_type)[0] is None
+        assert not list(Path(isolated_db_manager.stats_dir).iterdir())
 
-        loaded_again, _ = isolated_db_manager.load_stats("test_set", "numerical")
-        assert loaded_again is None
+    def test_statistics_cached_without_their_names_are_not_read(self, isolated_db_manager: DBManager) -> None:
+        """The first format wrote the tables through DuckDB, which drops the index: a table read back named its rows
+        0, 1, 2, on the page and in its Excel file. Such a file is never read again; the table written in its place
+        removes it, and clearing removes it too."""
+        manager = isolated_db_manager
+        first_format = pd.DataFrame({"mean": [50.0]}, index=["age"])
+        for name in ("test_set", "other_set"):
+            assert manager.save_dataframe(first_format, f"stats_numerical_{name}", folder=manager.stats_dir)[0] is True
+        assert manager.load_stats("test_set", "numerical")[0] is None
+        assert manager.save_stats(first_format, "test_set", "numerical")[0] is True
+        assert sorted(p.name for p in Path(manager.stats_dir).iterdir()) == [
+            "stats_numerical_other_set.parquet",
+            Path(manager._stats_path("test_set", "numerical")).name,
+        ]
+        assert manager.clear_stats("other_set") == (True, "Cleared 1 cached statistics file(s).")
+        assert manager.clear_stats("test_set") == (True, "Cleared 1 cached statistics file(s).")
+        assert not list(Path(manager.stats_dir).iterdir())
+
+    def test_the_saved_statistics_follow_the_software_that_computed_them(
+        self, isolated_db_manager: DBManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The files were named by the dataset, the frame and the settings only: after an update that changes a
+        number, the next visit showed and exported the numbers the former version computed, until Reset Cache."""
+        manager = isolated_db_manager
+        stats = pd.DataFrame({"mean": [50.0]}, index=["age"])
+        monkeypatch.setattr("manage.db_manager._software_key", lambda: "0a0a0a0a")
+        assert manager.save_stats(stats, "test_set", "numerical")[0] is True
+        monkeypatch.setattr("manage.db_manager._software_key", lambda: "1b1b1b1b")
+        assert manager.load_stats("test_set", "numerical")[0] is None  # computed again
+        assert manager.save_stats(stats, "test_set", "numerical")[0] is True
+        # the former software's file goes when the table is written again
+        assert [p.name for p in Path(manager.stats_dir).iterdir()] == ["stats_numerical_test_set.v2.1b1b1b1b.parquet"]
+        pd.testing.assert_frame_equal(manager.load_stats("test_set", "numerical")[0], stats)
+
+    def test_clearing_a_dataset_clears_it_under_every_fingerprint_and_settings(self, isolated_db_manager: DBManager) -> None:
+        """The page saves a dataset's tables under its name, the frame's fingerprint and its settings: clearing the
+        dataset removed only the files named by the dataset alone, none of the page's, and reported success. A write
+        that stopped leaves a temporary file, which holds the same statistics: every clearing removes it."""
+        manager = isolated_db_manager
+        stats = pd.DataFrame({"mean": [50.0]}, index=["age"])
+        for name in ("trial_v1__0123456789ab__0a1b2c3d", "trial_v1__ba9876543210__d3c2b1a0"):
+            for kind in ("numerical", "categorical", "date"):
+                assert manager.save_stats(stats, name, kind)[0] is True
+        for name in ("cohort_trial_v1__0123456789ab__0a1b2c3d", "trial_v1x__0123456789ab__0a1b2c3d"):
+            assert manager.save_stats(stats, name, "numerical")[0] is True  # other datasets
+        stopped = Path(manager._stats_path("trial_v1__0123456789ab__0a1b2c3d", "date") + ".k3j9x2qa.tmp")
+        stopped.write_bytes(b"PAR1")
+        assert manager.clear_stats("trial_v1") == (True, "Cleared 7 cached statistics file(s).")
+        left = sorted(p.name.split(".")[0] for p in Path(manager.stats_dir).iterdir())
+        assert left == ["stats_numerical_cohort_trial_v1__0123456789ab__0a1b2c3d", "stats_numerical_trial_v1x__0123456789ab__0a1b2c3d"]
+        Path(manager._stats_path("trial_v1x__0123456789ab__0a1b2c3d", "numerical") + ".a1b2c3d4.tmp").write_bytes(b"")
+        assert manager.clear_all_stats() == (True, "Cleared 3 cached statistics file(s).")
+        assert not list(Path(manager.stats_dir).iterdir())
+
+    def test_a_bracket_in_the_data_folders_name_is_no_pattern(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The statistics folder's path was part of the glob patterns: under a data folder named "data [eu]", glob read
+        "[eu]" as "e or u", so that a save left the former software's file, and Reset Cache and Settings' clearing
+        removed nothing ("Cleared 0") while the files were there."""
+        monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path / "data [eu]"))
+        manager = DBManager()
+        name = "trial_v1__0123456789ab__0a1b2c3d"
+        stats = pd.DataFrame({"mean": [50.0]}, index=["age"])
+        monkeypatch.setattr("manage.db_manager._software_key", lambda: "0a0a0a0a")
+        assert manager.save_stats(stats, name, "numerical")[0] is True
+        monkeypatch.setattr("manage.db_manager._software_key", lambda: "1b1b1b1b")
+        for kind in ("numerical", "date"):
+            assert manager.save_stats(stats, name, kind)[0] is True
+        # the former software's file went when its table was written again
+        assert sorted(p.name for p in Path(manager.stats_dir).iterdir()) == [
+            f"stats_date_{name}.v2.1b1b1b1b.parquet",
+            f"stats_numerical_{name}.v2.1b1b1b1b.parquet",
+        ]
+        assert manager.clear_stats("trial_v1") == (True, "Cleared 2 cached statistics file(s).")
+        assert manager.save_stats(stats, "other_set", "numerical")[0] is True
+        assert manager.clear_all_stats() == (True, "Cleared 1 cached statistics file(s).")
+        assert not list(Path(manager.stats_dir).iterdir())
+
+    def test_a_table_of_statistics_pyarrow_cannot_write_is_not_cached(
+        self, isolated_db_manager: DBManager, caplog: pytest.LogCaptureFixture, plain_log_records: None
+    ) -> None:
+        """pyarrow refuses an index that mixes numbers and text (variables named 2020 and enrol_date: the tables'
+        rows are the variables, and the page makes the columns text, not the index), and its error quotes the name:
+        the table is not cached, no file is left half written, and the log names the error's kind only."""
+        import logging
+
+        stats = pd.DataFrame({"Unique Values": [3, 12]}, index=pd.Index([2020, "zq_enrol_55"], dtype=object))
+        with caplog.at_level(logging.DEBUG):
+            ok, _ = isolated_db_manager.save_stats(stats, "test_set", "date")
+        assert ok is False
+        assert "Statistics not cached (ArrowInvalid)" in caplog.text
+        assert "zq_enrol_55" not in caplog.text
+        assert isolated_db_manager.load_stats("test_set", "date")[0] is None
+        assert not list(Path(isolated_db_manager.stats_dir).iterdir())
 
 
 class TestDatasetRowIds:

@@ -380,8 +380,8 @@ def normality_column_config() -> dict:
 )
 def get_statistics_dataframe(_df, _analyzer, nb_top_categories=4, exclude_columns=None, qual_var_threshold=50, dataset_name=None, _db_manager=None, *, table_key, owner):
     """
-    Creates new DataFrames with statistics for numerical and non-numerical columns.
-    Tries to load from DuckDB/Parquet cache if dataset_name is provided.
+    Creates new DataFrames with statistics for numerical and non-numerical columns. Reads the three tables from the
+    statistics cache (``manage.db_manager``) when a dataset's name is given, and saves them there.
 
     Note: Parameters starting with _ are excluded from hashing by Streamlit: the table is known by ``table_key``
     (:func:`_table_key`), and ``owner`` is the user's workspace.
@@ -393,21 +393,17 @@ def get_statistics_dataframe(_df, _analyzer, nb_top_categories=4, exclude_column
         settings = f"{nb_top_categories}_{qual_var_threshold}_{sorted(map(str, exclude_columns or []))}"
         settings_key = hashlib.sha256(settings.encode()).hexdigest()[:8]
         dataset_name = f"{dataset_name}__{_frame_fingerprint(df)}__{settings_key}"
-    # Try to load cached stats if dataset name is available
+    # The saved statistics, when the three tables are there (they are saved together, below): a missing one (not
+    # cached, a write cut short) makes the three computed again, where a missing dates' table read as "no dates"
     if dataset_name and _db_manager:
         cached_num, _ = _db_manager.load_stats(dataset_name, "numerical")
         cached_cat, _ = _db_manager.load_stats(dataset_name, "categorical")
         cached_date, _ = _db_manager.load_stats(dataset_name, "date")
-        
-        # Simple validation: if cached stats exist and have same number of columns as current analysis
-        # (This is a basic check; for production, hash the dataframe content)
-        if cached_num is not None and cached_cat is not None:
-            # Check if columns match roughly to ensure we aren't loading stale stats for modified data
-            # This is optional but recommended
+        if cached_num is not None and cached_cat is not None and cached_date is not None:
             return (
                 sanitize_dataframe_for_arrow(cached_num),
                 sanitize_dataframe_for_arrow(cached_cat),
-                sanitize_dataframe_for_arrow(cached_date) if cached_date is not None else pd.DataFrame(),
+                sanitize_dataframe_for_arrow(cached_date),
             )
 
     # Work with copies to avoid modifying original
@@ -437,10 +433,9 @@ def get_statistics_dataframe(_df, _analyzer, nb_top_categories=4, exclude_column
         if col in df and col not in analyzer.date_cols and col not in analyzer.timedelta_cols
     ]
     numerical_df = df[numeric_feature_cols] if numeric_feature_cols else pd.DataFrame()
-    categorical_feature_cols = [
-        col for col in (analyzer.categorical_cols + analyzer.low_cardinality_numeric_cols)
-        if col in df
-    ]
+    # once each: the analyser lists a numeric column of one value, or of three to ten, in both, which then had two rows
+    qualitative_cols = list(dict.fromkeys(analyzer.categorical_cols + analyzer.low_cardinality_numeric_cols))
+    categorical_feature_cols = [col for col in qualitative_cols if col in df]
     categorical_df = df[categorical_feature_cols] if categorical_feature_cols else pd.DataFrame()
     
     # Numerical statistics (quantitative variables only)
@@ -528,7 +523,7 @@ def get_statistics_dataframe(_df, _analyzer, nb_top_categories=4, exclude_column
     categorical_stats = categorical_stats.drop(['top', 'freq', 'mean', 'unique', '25%', '50%', '75%', 'max'], axis=1, errors='ignore')
 
     # Add top categories and percentages for categorical data with cardinality below threshold
-    for col in analyzer.categorical_cols + analyzer.low_cardinality_numeric_cols:
+    for col in qualitative_cols:
         if col in df and df[col].nunique() < qual_var_threshold:
             value_counts = df[col].value_counts()
             percentage_counts = (value_counts / len(df)) * 100
@@ -553,11 +548,6 @@ def get_statistics_dataframe(_df, _analyzer, nb_top_categories=4, exclude_column
     numerical_stats = sanitize_dataframe_for_arrow(numerical_stats)
     categorical_stats = sanitize_dataframe_for_arrow(categorical_stats)
 
-    # Cache the computed stats
-    if dataset_name and _db_manager:
-        _db_manager.save_stats(numerical_stats, dataset_name, "numerical")
-        _db_manager.save_stats(categorical_stats, dataset_name, "categorical")
-    
     # ---------------------------------------------------------
     # Date Statistics
     # ---------------------------------------------------------
@@ -601,8 +591,11 @@ def get_statistics_dataframe(_df, _analyzer, nb_top_categories=4, exclude_column
             # Round fill %
             date_stats["Fill Percentage"] = date_stats["Fill Percentage"].round(2)
             date_stats = sanitize_dataframe_for_arrow(date_stats)
-            if dataset_name and _db_manager:
-                _db_manager.save_stats(date_stats, dataset_name, "date")
+
+    # Saved together once the three are computed, the dates' table too when there is no date (read only together)
+    if dataset_name and _db_manager:
+        for kind, table in (("numerical", numerical_stats), ("categorical", categorical_stats), ("date", date_stats)):
+            _db_manager.save_stats(table, dataset_name, kind)
 
     return numerical_stats, categorical_stats, date_stats
 

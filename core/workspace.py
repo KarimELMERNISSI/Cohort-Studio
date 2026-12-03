@@ -374,17 +374,20 @@ def path_lock(path: Path) -> threading.Lock:
         return _locks.setdefault(str(path), threading.Lock())
 
 
-def write_atomic(path: Path, text: str, *, prefix: str = ".tmp.") -> None:
+def write_atomic(path: Path, content: str | bytes, *, prefix: str = ".tmp.") -> None:
     """
-    Replace ``path`` with ``text`` in one step: written beside it, then moved over it, so that a crash never leaves it
-    half written. The file holds exactly ``text`` (UTF-8, its line ends as given, on every system). On Windows the
-    move is tried again for a moment while another program holds the file.
+    Replace ``path`` with ``content`` in one step: written beside it under a name of its own (``prefix``, a random
+    part, ``.tmp``), then moved over it, so that a crash never leaves it half written and two writers never share a
+    temporary file. The file holds exactly ``content``: a text in UTF-8 with its line ends as given, on every system;
+    bytes as they are. On Windows the move is tried again for a moment while another program holds the file.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
+    # a text's own bytes: UTF-8, no line end translated
+    data = content if isinstance(content, bytes) else content.encode("utf-8")
     handle, tmp = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=path.parent)
     try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="") as stream:
-            stream.write(text)
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
             stream.flush()
             os.fsync(
                 stream.fileno()

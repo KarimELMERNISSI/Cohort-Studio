@@ -143,18 +143,9 @@ def render_sidebar(state: AppState) -> None:
 
 
 def clear_workspace_statistics(state: AppState) -> int:
-    """Delete this user's cached statistics files; returns how many were removed."""
-    import glob
-    import os
-
-    removed = 0
-    for path in glob.glob(os.path.join(state.db_manager.stats_dir, "stats_*.parquet")):
-        try:
-            os.remove(path)
-            removed += 1
-        except OSError:
-            pass  # a file in use or already gone is left out of the count; the cache is rebuilt on demand
-    return removed
+    """Delete this user's cached statistics files, as the workspace's store names them (with the temporary files of
+    a write that stopped); returns how many were removed."""
+    return state.db_manager.remove_cached_stats()
 
 
 __all__ = ["clear_workspace_statistics", "confirm", "render_sidebar"]

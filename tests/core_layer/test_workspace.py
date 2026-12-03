@@ -20,6 +20,7 @@ from core.workspace import (
     safe_filename,
     validate_username,
     workspace_exists,
+    write_atomic,
 )
 
 
@@ -305,6 +306,17 @@ def test_a_sibling_directory_sharing_the_prefix_is_outside(tmp_path: Path) -> No
     assert (
         resolve_within(tmp_path / "alice", "a/../b.csv") == (tmp_path / "alice" / "b.csv").resolve()
     )
+
+
+def test_a_file_is_replaced_whole_by_a_text_or_by_bytes(tmp_path: Path) -> None:
+    """A text keeps its line ends and is written in UTF-8; bytes are written as they are (a Parquet file of the
+    statistics cache). Each write has a temporary name of its own, gone once the file is replaced."""
+    target = tmp_path / "folder" / "stats.parquet"
+    write_atomic(target, "é\r\nb\n", prefix="stats.parquet.")
+    assert target.read_bytes() == "é\r\nb\n".encode()
+    write_atomic(target, b"PAR1\x00\xff", prefix="stats.parquet.")
+    assert target.read_bytes() == b"PAR1\x00\xff"
+    assert [p.name for p in target.parent.iterdir()] == ["stats.parquet"]
 
 
 def test_only_a_pdf_of_the_library_can_be_removed(root: Path) -> None:
