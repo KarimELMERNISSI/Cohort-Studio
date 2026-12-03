@@ -1070,10 +1070,35 @@ For each connector setting that names nothing this version offers, the variable 
 
 ## db_manager.py
 
-_No module description._
+_The workspace's saved datasets (a Parquet file per version, beside its lineage sidecar) and the cache of the tables of
+*Explore > Statistics & correlations*.
+
+**The statistics cache.** The page saves its three tables of a dataset (numerical, categorical, dates) together, so
+that a later visit with the same table and the same settings reads them rather than computing them again; it reads
+them only when all three are there. A table is saved as ``stats_<type>_<name>.v<format>.<software>.parquet``:
+
+- ``<name>`` is the page's: the dataset's name, a fingerprint of the frame and a hash of the settings that shape the
+  tables (``app_pages/home.py``);
+
+- ``<format>`` is ``STATS_FORMAT``. Format 2 keeps each table's index, the names of the variables. The files of format
+  1 (``stats_<type>_<name>.parquet``) were written through DuckDB, which drops it, so that a table read back named its
+  rows 0, 1, 2: they are never read again;
+
+- ``<software>`` names what computed the table (``utils.environment.environment``: CohortStudio's version, commit and
+  code fingerprint, the lock file, Python and the key libraries), so that after an update a table is computed again
+  rather than read as the former software computed it.
+
+A table is written whole or not at all, and writing it removes the files of the same name it supersedes (format 1,
+another software). *Reset Cache* (on the page) and *Settings > Clear my cached statistics* remove every file of the
+cache, with the temporary files of a write that stopped.
+
+The software is named once per process, the first time a table is cached or read. A session open across a change of
+the code keeps the store the former code built, and can show the tables the former code computed until a new
+session: reload the page, or restart the application, after a change. Two versions of the application on one
+workspace (a server of each) compute the tables again at every visit, as each save removes the other's files._
 
 **Imports**:
-`glob`, `logging`, `os`, `re`, `typing.Any`, `duckdb`, `pandas`, `core.workspace.UserScope`, `utils.data_paths.get_datasets_dir`, `utils.data_paths.get_stats_dir`, `utils.logging_config.exception_said`
+`contextlib`, `glob`, `hashlib`, `io`, `json`, `logging`, `os`, `re`, `functools.cache`, `pathlib.Path`, `typing.Any`, `duckdb`, `pandas`, `core.workspace.UserScope`, `core.workspace.write_atomic`, `utils.data_paths.get_datasets_dir`, `utils.data_paths.get_stats_dir`, `utils.environment.environment`, `utils.logging_config.exception_said`
 
 ### class `DBManager` (db_manager.py)
 
@@ -1126,17 +1151,34 @@ Helper class to manage DuckDB connections and data persistence using Parquet wit
 - **get_available_datasets**(`self`) -> `list[str]`
   > The saved versions of the workspace's datasets, the newest first.
 
+- **_stats_path**(`self, dataset_name: str, stats_type: str`) -> `str`
+  > Where a table of statistics is cached: its name holds the format and the software (the module's text).
+
 - **save_stats**(`self, df: pd.DataFrame, dataset_name: str, stats_type: str`) -> `tuple[ComplexType]`
-  > Save statistical results to parquet cache.
+  > Cache a table of statistics with its index, the names of the variables, whole or not at all (another
+  > session of the user may be reading it), then remove the files of the same name it supersedes. A table that
+  > cannot be written (pyarrow refuses it, or the file stays held) is not cached: the page, which reads the three
+  > tables only together, computes them again on the next visit.
 
-- **load_stats**(`self, dataset_name, stats_type`) -> `None`
-  > Load statistical results from parquet cache.
+- **load_stats**(`self, dataset_name: str, stats_type: str`) -> `tuple[ComplexType]`
+  > A cached table of statistics, with its index; None when there is none or it cannot be read.
 
-- **clear_stats**(`self, dataset_name`) -> `None`
-  > Delete cached statistics for a given dataset to force recalculation.
+- **remove_cached_stats**(`self, dataset_name: ComplexType`) -> `int`
+  > Delete files of the statistics cache, the temporary files of a write that stopped included: a dataset's,
+  > every table under every fingerprint and settings the page named it with, in every format; or, without a
+  > name, every one. Returns how many were removed: a file in use or already gone is left out of the count (the
+  > cache is rebuilt on demand).
+  >
+  > A dataset's name also takes the files of a dataset whose name continues it with a dot or a double underscore
+  > (``trial_v1.5``, ``trial_v1__sub``) and, on Windows, of one that differs from it only by case: cache files,
+  > computed again at the next visit. A stricter match would miss the files named before the settings were part
+  > of the page's names (``<dataset>__<fingerprint>``).
 
-- **clear_all_stats**(`self`) -> `None`
-  > Delete ALL cached statistics files.
+- **clear_stats**(`self, dataset_name: str`) -> `tuple[ComplexType]`
+  > Delete a dataset's cached statistics (``remove_cached_stats``), to force recalculation.
+
+- **clear_all_stats**(`self`) -> `tuple[ComplexType]`
+  > Delete every file of the statistics cache (``remove_cached_stats``).
 
 ### def `_sql_literal` (db_manager.py)
 
@@ -1145,6 +1187,15 @@ Helper class to manage DuckDB connections and data persistence using Parquet wit
 - **Returns**: `str`
 
 Escape a string for use inside a single-quoted DuckDB literal (COPY ... TO does not bind parameters).
+
+### def `_software_key` (db_manager.py)
+
+- **Arguments**: ``
+
+- **Returns**: `str`
+
+Eight hexadecimal digits naming the software that computes the cached tables (the module's text); the same for
+the whole process.
 
 ### def `write_parquet` (db_manager.py)
 

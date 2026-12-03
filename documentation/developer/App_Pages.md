@@ -4321,8 +4321,8 @@ The help of the two normality columns whose name alone does not say what the num
 
 - **Returns**: `None`
 
-Creates new DataFrames with statistics for numerical and non-numerical columns.
-Tries to load from DuckDB/Parquet cache if dataset_name is provided.
+Creates new DataFrames with statistics for numerical and non-numerical columns. Reads the three tables from the
+statistics cache (``manage.db_manager``) when a dataset's name is given, and saves them there.
 
 Note: Parameters starting with _ are excluded from hashing by Streamlit: the table is known by ``table_key``
 (:func:`_table_key`), and ``owner`` is the user's workspace.
