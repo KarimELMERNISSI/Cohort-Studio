@@ -70,5 +70,5 @@ def app():
 
     st.subheader("Contact", icon=":material/contact_mail:", anchor=False)
     with st.container(horizontal=True, vertical_alignment="center"):
-        st.markdown("**Karim ELMERNISSI**")
+        st.markdown("**Karim EL MERNISSI**")
         st.link_button("LinkedIn", "https://www.linkedin.com/in/karimelmernissi/", icon=":material/open_in_new:")
