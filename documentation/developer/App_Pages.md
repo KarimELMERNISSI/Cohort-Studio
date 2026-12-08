@@ -3330,7 +3330,7 @@ Handles:
 _No module description._
 
 **Imports**:
-`html`, `dataclasses.dataclass`, `dataclasses.replace`, `numpy`, `pandas`, `plotly.express`, `plotly.figure_factory`, `plotly.graph_objects`, `scipy.cluster.hierarchy`, `streamlit`, `scipy.spatial.distance.squareform`, `utils.analysis_utils`, `utils.visualization_utils`, `app_pages.validate_dates.detected_dates`, `biostats.RANDOM_STATE`, `biostats.missing.GAPS`, `biostats.missing.MIN_GROUP`, `biostats.missing.MIN_OBSERVED`, `biostats.missing.MONTE_CARLO_TABLES`, `biostats.missing.MONTE_CARLO_TEST`, `biostats.missing.VALUES`, `biostats.missing.NotTested`, `biostats.missing.scan_missingness_dependencies`, `biostats.outliers.UNIVARIATE_METHODS`, `biostats.outliers.detect_outliers`, `core.criteria.criterion_columns`, `core.registry.as_code`, `explore.data_quality_auditor.CLEAN_AGAIN`, `explore.data_quality_auditor.CLEAN_LINK`, `explore.data_quality_auditor.COPY_KEEPS`, `explore.data_quality_auditor.DERIVED_CATEGORY`, `explore.data_quality_auditor.FORMULA`, `explore.data_quality_auditor.FORMULA_LINK`, `explore.data_quality_auditor.NO_RULE`, `explore.data_quality_auditor.TO_CLEAN`, `explore.quality_score.DEFAULT_WEIGHTS`, `explore.quality_score.DIMENSION_HELP`, `explore.quality_score.DIMENSIONS`, `explore.quality_score.OUTLIER_FREE`, `explore.quality_score.interpretation`, `explore.quality_score.ordered`, `explore.quality_score.points_text`, `explore.quality_score.score_text`, `explore.quality_score.weighted_score`, `ingest.dates.DATE_FORMATS`, `ingest.dates.Detection`, `ingest.dates.read_unasked`, `ingest.dates.recorded`, `ui.nav`, `ui.components.page_link`, `ui.components.criteria.criterion_cards`, `ui.components.levels.CLEAN_WHERE`, `ui.components.text.plain`, `ui.guidance.numbers.p_text`, `ui.progress.mark_step`, `ui.progress.record_quality_check`, `ui.quality_charts.chart_config`, `ui.quality_charts.dimension_color`, `ui.quality_charts.history_figure`, `ui.quality_charts.loss_figure`, `ui.quality_charts.ring_figure`, `ui.state.get_state`
+`html`, `collections.abc.Callable`, `collections.abc.Iterator`, `contextlib.contextmanager`, `dataclasses.dataclass`, `dataclasses.replace`, `numpy`, `pandas`, `plotly.express`, `plotly.figure_factory`, `plotly.graph_objects`, `scipy.cluster.hierarchy`, `streamlit`, `scipy.spatial.distance.squareform`, `utils.analysis_utils`, `utils.visualization_utils`, `app_pages.validate_dates.detected_dates`, `biostats.missing.GAPS`, `biostats.missing.MIN_GROUP`, `biostats.missing.MIN_OBSERVED`, `biostats.missing.MONTE_CARLO_REACHED`, `biostats.missing.MONTE_CARLO_TABLES`, `biostats.missing.MONTE_CARLO_TEST`, `biostats.missing.VALUES`, `biostats.missing.DrawnTable`, `biostats.missing.NotTested`, `biostats.missing.drawn_tables`, `biostats.missing.scan_missingness_dependencies`, `biostats.outliers.UNIVARIATE_METHODS`, `biostats.outliers.detect_outliers`, `core.criteria.criterion_columns`, `core.registry.as_code`, `explore.data_quality_auditor.CLEAN_AGAIN`, `explore.data_quality_auditor.CLEAN_LINK`, `explore.data_quality_auditor.COPY_KEEPS`, `explore.data_quality_auditor.DERIVED_CATEGORY`, `explore.data_quality_auditor.FORMULA`, `explore.data_quality_auditor.FORMULA_LINK`, `explore.data_quality_auditor.NO_RULE`, `explore.data_quality_auditor.TO_CLEAN`, `explore.quality_score.DEFAULT_WEIGHTS`, `explore.quality_score.DIMENSION_HELP`, `explore.quality_score.DIMENSIONS`, `explore.quality_score.OUTLIER_FREE`, `explore.quality_score.interpretation`, `explore.quality_score.ordered`, `explore.quality_score.points_text`, `explore.quality_score.score_text`, `explore.quality_score.weighted_score`, `ingest.dates.DATE_FORMATS`, `ingest.dates.Detection`, `ingest.dates.read_unasked`, `ingest.dates.recorded`, `ui.nav`, `ui.components.page_link`, `ui.components.criteria.criterion_cards`, `ui.components.levels.CLEAN_WHERE`, `ui.components.text.plain`, `ui.guidance.numbers.p_text`, `ui.progress.mark_step`, `ui.progress.record_quality_check`, `ui.quality_charts.chart_config`, `ui.quality_charts.dimension_color`, `ui.quality_charts.history_figure`, `ui.quality_charts.loss_figure`, `ui.quality_charts.ring_figure`, `ui.state.get_state`
 
 ### class `LeftOut` (data_quality_dashboard.py)
 
@@ -3513,7 +3513,97 @@ and are left out as its table leaves out its constant columns.
 
 - **Returns**: `str`
 
-The note's part on the tables given a Monte Carlo p-value: how many, how their test reads, how it was drawn.
+The note's part on the tables given a Monte Carlo p-value: how many, how their test reads, and what a p-value
+rests on under and above 0.05, in the order a reader of the table needs them. The seed is in the test's name in
+the downloaded file, and no longer here: one sentence of 74 words held two colons, and the p-value's floor after
+a semicolon, far from the p-value.
+
+### def `draw_seconds` (data_quality_dashboard.py)
+
+- **Arguments**: `tables: list[DrawnTable]`
+
+- **Returns**: `float`
+
+The time counted for the tables a run will draw: each drawn to its end, at LEVELS_PER_SECOND.
+
+### def `_how_long` (data_quality_dashboard.py)
+
+- **Arguments**: `seconds: float`
+
+- **Returns**: `str`
+
+The first ceiling that holds the time counted: "up to two minutes", never a figure.
+
+### def `draws_said` (data_quality_dashboard.py)
+
+- **Arguments**: `tables: list[DrawnTable], run: str`
+
+- **Returns**: `str`
+
+The line before a run (``run``: "scan" or "analysis") whose sparse tables are slow to test, from the engine's plan
+(``biostats.missing.drawn_tables``): first how long the run can take at most, then why (how many tables, which
+variables with how many different values, how many random tables at most), then what ends the run. Names and
+counts, never a value. Empty when the time counted is under SLOW_DRAWS seconds: most scans draw nothing long.
+
+### def `draws_line` (data_quality_dashboard.py)
+
+- **Arguments**: `tables: list[DrawnTable], run: str`
+
+- **Returns**: `None`
+
+Above the button of a run, the line of :func:`draws_said` when it has one: a caption up to a ceiling of LONG_DRAWS
+seconds, a box beyond. As a caption under the configuration's own caption, a run of an hour read as a footnote.
+
+### def `draws_planned` (data_quality_dashboard.py)
+
+- **Arguments**: `df: pd.DataFrame, targets, predictors, slot: str`
+
+- **Returns**: `list[DrawnTable]`
+
+The tables a run of these targets and predictors will draw, by the engine's own rules (``drawn_tables``), with the
+dates the run will read; kept in the session's ``slot`` until the data, the variables chosen or the dates detected
+change, so that the page says the work before the run without counting it again at every rerun.
+
+### def `progress_said` (data_quality_dashboard.py)
+
+- **Arguments**: `run: str, share: float`
+
+- **Returns**: `str`
+
+No description available.
+
+### def `running` (data_quality_dashboard.py)
+
+- **Arguments**: `run: str, beside`
+
+- **Returns**: `Iterator[Callable[ComplexType]]`
+
+What the page shows while a scan or an analysis runs (``run``): the button that ends it and the share of its work
+done, beside the button that started it (``beside``, the second column of its row); both are gone when it ends.
+Yields the callback the engine is given. Drawn under the button that started the run, they fell below the
+window's edge when that button stood at its bottom, and Streamlit's own *Stop*, at the top right of the page,
+was the one in view.
+
+The button ends the run as any widget does in Streamlit: its click asks for the script to run again, which the
+script running meets at the next message it sends, here the progress that the engine gives from between two tests
+and from within the draws of a sparse table. Any other choice on the page ends the run the same way, and so does
+Streamlit's own *Stop*, which draws nothing more: the progress and the button stay on screen as they were until
+the next click. The session holds the run from its start to its end (``dq_run_under_way``): a run of the page that
+finds it there knows that the run before it did not reach its end, whatever ended it, and says so
+(:func:`stopped_said`). Written by the button's click alone, the news was lost for every other end.
+
+### def `stopped_said` (data_quality_dashboard.py)
+
+- **Arguments**: `run: str, beside`
+
+- **Returns**: `None`
+
+Beside the run's button (``beside``, where its progress stood), once, after a run that did not reach its end:
+by its own button, by Streamlit's *Stop*, or by any other choice made while it ran. A run of the other mode
+stays held until its mode is shown. Under the row, where the result would stand, the words fell below the
+window's edge when the row stood at its bottom: the button that ended the run went, and nothing in view said
+what had happened. The words are written before the run is forgotten: a click between the two leaves it to be
+said by the next run of the page.
 
 ### def `scan_shown` (data_quality_dashboard.py)
 
@@ -3556,13 +3646,14 @@ No description available.
 
 ### def `_single_variable` (data_quality_dashboard.py)
 
-- **Arguments**: `df: pd.DataFrame, target, predictors: list, preference: str, correction: str`
+- **Arguments**: `df: pd.DataFrame, target, predictors: list, preference: str, correction: str, beside`
 
 - **Returns**: `None`
 
 The single-variable mode: the scan's value tests of one target, by the same engine and rules as the scan of the
 whole dataset, with its sentence, note and table; then the variable with the smallest p-value, when it is under
-0.05, and its values by group. It ran tests of its own, which crossed a date by day and headlined it: "Top
+0.05, and its values by group. ``beside``: where the run shows the button that ends it and its progress
+(:func:`running`). It ran tests of its own, which crossed a date by day and headlined it: "Top
 Influencer: enrol_date" for hf_phenotype on the tutorial (p = 6 x 10^-7 over 727 days, where the times differ by 4
 days, p = 0.94), "most strongly associated" ranking by a p-value, which measures evidence, not strength.
 
