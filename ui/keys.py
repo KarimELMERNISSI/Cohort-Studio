@@ -300,6 +300,14 @@ KEYS: tuple[Key, ...] = (
         "dataset",
         note="the parameters of that method",
     ),
+    Key(
+        "dq_run_under_way",
+        "app_pages.data_quality_dashboard",
+        "data_change",
+        note="Completeness: the run under way (the scan of the whole dataset, or the analysis of one variable), "
+        "from its start to its end; a run of the page that finds it knows the run before it did not reach its end "
+        "(its Stop button, Streamlit's Stop, any other choice) and says so once; not said over other data",
+    ),
     *(
         Key(
             control,

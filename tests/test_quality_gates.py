@@ -452,7 +452,8 @@ def test_the_list_of_unformatted_files_only_shrinks() -> None:
     missing = [path for path in listed if not (ROOT / path).exists()]
     assert not missing, f"no longer exist, delete them from the list: {missing}"
     check = subprocess.run(
-        [sys.executable, "-m", "ruff", "format", "--check", "--output-format", "concise"]
+        # without a cache: the check wrote a .ruff_cache folder into the root it reads, a review's snapshot among them
+        [sys.executable, "-m", "ruff", "format", "--check", "--no-cache", "--output-format", "concise"]
         + ["--config", "format.exclude = []", *listed],
         cwd=ROOT,
         capture_output=True,

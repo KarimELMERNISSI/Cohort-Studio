@@ -2,9 +2,17 @@ name: R reference fixtures
 
 # Manual run (Actions > R reference fixtures > Run workflow). Computes the R reference values that the parity
 # tests compare against (mice / mitml: tests/biostats_layer/test_mi_r_parity.py; poisson.test:
-# tests/biostats_layer/test_rates_r_parity.py; wilcox.test: tests/biostats_layer/test_rank_intervals_r_parity.py),
-# and pushes them to the r-fixtures branch, from which they are copied into main. The commit carries the repository
-# owner's identity.
+# tests/biostats_layer/test_rates_r_parity.py; wilcox.test: tests/biostats_layer/test_rank_intervals_r_parity.py;
+# chisq.test with simulated p-values and MChtest's Besag-Clifford boundary:
+# tests/biostats_layer/test_montecarlo_r_parity.py), and pushes them to the r-fixtures branch, from which they are
+# copied into main one folder at a time, so that a folder's parity tests meet R's values in a commit of their own.
+# Each script is a step, under a time limit of its own: one that fails or runs out of its time leaves the job red, and
+# the values of the others are still pushed (in one block, a script that failed kept every later one from running,
+# and nothing was pushed; a script that hung until the job's own limit had the push cancelled with it).
+# A script writes into a folder of the runner's, which takes the place of the repository's only once the script has
+# ended without error: one that writes two files and fails between them leaves the repository's folder as main has
+# it, never one new file beside one old. The push carries the folders of the scripts that ended without error, and
+# its commit names them. The commit carries the repository owner's identity.
 on:
   workflow_dispatch:
 
@@ -13,9 +21,10 @@ permissions:
 
 jobs:
   fixtures:
-    name: mice / mitml and poisson.test reference values
+    name: reference values computed in R
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # above the steps' own limits together (65 minutes) and the installation
+    timeout-minutes: 80
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -27,20 +36,75 @@ jobs:
           use-public-rspm: true
 
       - name: Install the R packages (binary builds)
-        run: Rscript -e 'install.packages(c("mice", "mitml", "survival", "sandwich", "jsonlite", "broom"))'
+        run: Rscript -e 'install.packages(c("mice", "mitml", "survival", "sandwich", "jsonlite", "broom", "MChtest"))'
 
-      - name: Compute the reference values
+      # install.packages only warns when a package is not available for the release of R: the scripts would run
+      # without it, and the Monte Carlo file would be written without MChtest's boundary. The job is red from here;
+      # the scripts still run, and the file gives the reason in the boundary's place
+      - name: Check that every package is installed
         run: |
-          Rscript tests/reference/r/make_mi_fixtures.R tests/reference/fixtures/mi
-          Rscript tests/reference/r/make_rates_fixtures.R tests/reference/fixtures/rates
-          Rscript tests/reference/r/make_survival_fixtures.R tests/reference/fixtures/survival
-          Rscript tests/reference/r/make_rank_fixtures.R tests/reference/fixtures/rank
+          Rscript -e 'needed <- c("mice", "mitml", "survival", "sandwich", "jsonlite", "broom", "MChtest"); absent <- needed[!vapply(needed, requireNamespace, logical(1), quietly = TRUE)]; if (length(absent)) stop("not installed: ", paste(absent, collapse = ", "))'
 
+      # Each script's step: the script writes into the runner's folder; the lines after it run only when it ended
+      # without error (the shell stops at the first failure), put its folder in the place of the repository's and
+      # write its name in the list the push reads
+      - name: Multiple imputation (mice, mitml)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          Rscript tests/reference/r/make_mi_fixtures.R "$RUNNER_TEMP/computed/mi"
+          rm -rf tests/reference/fixtures/mi
+          mv "$RUNNER_TEMP/computed/mi" tests/reference/fixtures/mi
+          echo mi >> "$RUNNER_TEMP/computed/folders"
+
+      - name: Rates (poisson.test)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          Rscript tests/reference/r/make_rates_fixtures.R "$RUNNER_TEMP/computed/rates"
+          rm -rf tests/reference/fixtures/rates
+          mv "$RUNNER_TEMP/computed/rates" tests/reference/fixtures/rates
+          echo rates >> "$RUNNER_TEMP/computed/folders"
+
+      - name: Survival (survfit quantiles)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          Rscript tests/reference/r/make_survival_fixtures.R "$RUNNER_TEMP/computed/survival"
+          rm -rf tests/reference/fixtures/survival
+          mv "$RUNNER_TEMP/computed/survival" tests/reference/fixtures/survival
+          echo survival >> "$RUNNER_TEMP/computed/folders"
+
+      - name: Rank intervals (wilcox.test)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          Rscript tests/reference/r/make_rank_fixtures.R "$RUNNER_TEMP/computed/rank"
+          rm -rf tests/reference/fixtures/rank
+          mv "$RUNNER_TEMP/computed/rank" tests/reference/fixtures/rank
+          echo rank >> "$RUNNER_TEMP/computed/folders"
+
+      # the script gives MChtest's two boundaries 300 and 900 seconds, then goes on without the one that ran out
+      - name: Monte Carlo p-values (chisq.test, MChtest)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: |
+          Rscript tests/reference/r/make_montecarlo_fixtures.R "$RUNNER_TEMP/computed/montecarlo"
+          rm -rf tests/reference/fixtures/montecarlo
+          mv "$RUNNER_TEMP/computed/montecarlo" tests/reference/fixtures/montecarlo
+          echo montecarlo >> "$RUNNER_TEMP/computed/folders"
+
+      # Red when no script ended without error. Green, saying so, when the values computed are those main holds
+      # already: there is then nothing to copy
       - name: Push them to the r-fixtures branch
+        if: ${{ !cancelled() }}
         run: |
+          if [ ! -s "$RUNNER_TEMP/computed/folders" ]; then echo "No script ended without error: no reference value to push"; exit 1; fi
+          folders="$(tr '\n' ' ' < "$RUNNER_TEMP/computed/folders" | sed 's/ $//')"
           git config user.name "Karim Elmernissi"
           git config user.email "karim.elmernissi.75@gmail.com"
           git checkout -B r-fixtures
-          git add -f tests/reference/fixtures/mi tests/reference/fixtures/rates tests/reference/fixtures/survival tests/reference/fixtures/rank
-          git commit -m "test: R reference values, mice/mitml, poisson.test, survfit quantiles and wilcox.test intervals (workflow run ${{ github.run_id }})"
+          for folder in $folders; do git add -f "tests/reference/fixtures/$folder"; done
+          if git diff --cached --quiet; then echo "The values computed ($folders) are those of main: nothing to push"; exit 0; fi
+          git commit -m "test: R reference values of the folders $folders (workflow run ${{ github.run_id }})"
           git push --force origin r-fixtures

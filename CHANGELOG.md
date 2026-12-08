@@ -6,6 +6,72 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### The missing-data scan warns of a long run before it starts, shows its progress and can be stopped
+
+- **The drawing of a sparse table stops once its p-value is settled above 0.05** (*Validate > Data Quality
+  Dashboard > Completeness*, *Missing At Random (MAR) Indicator*). Random tables are drawn until 500 of them reach
+  the table's chi-square, or 9,999 are drawn (Besag and Clifford's sequential Monte Carlo p-value, 1991): stopped at
+  the 500th, the p-value is 500 over the tables drawn, which is above 0.05 whenever it can stop. A p-value under
+  0.05 therefore rests on all 9,999 tables and is unchanged to its last digit, and no p-value changes side of 0.05,
+  adjusted or not. A table whose p-value is above 0.05 stops early: with no association, a drawing takes a fifth of
+  the tables on average. On the tutorial cohort, the p-values of the 16 sparse tables rest on 28,132 random tables
+  where they rested on 159,984 (the engine draws 31,499, in batches of 500). Above 0.05 a p-value now rests on
+  fewer tables, is known less finely (a standard error of 0.017 at most, where all 9,999 tables gave 0.005 at most)
+  and moves a little: the missingness of `egfr_ml_min_1_73m2` by sex reads 0.5938 where it read 0.6144, that of
+  `hba1c_pct` by site 0.1618 where it read 0.1664; that of `nt_probnp_pg_ml` by site stays 0.0220. With
+  Benjamini-Hochberg, the adjusted p-values above 0.05 of other tests move with them: on the tutorial 26 adjusted
+  p-values move, 16 of them of tests that are not drawn, by 0.035 at most; none under 0.05, and none with
+  Bonferroni. The counts of the tutorial do not change (8, 5 and 25 of 167 tests under 0.05 after
+  Benjamini-Hochberg, after Bonferroni and without a correction).
+- **In the downloaded file, the test of such a table is named with the rule**: "Chi-square test, Monte Carlo
+  p-value (9,999 tables, or until 500 reach the statistic; seed 20260101 with the table's counts)", where it read
+  "Chi-square test, Monte Carlo p-value (9,999 tables, seed 20260101 with the table's counts)". On screen it still
+  reads "Chi-square test, Monte Carlo". The note above the table now says, in this order: how the test reads, and
+  that its p-value is never below 0.0001; that under 0.05 it rests on all 9,999 tables; that above 0.05 it rests on
+  fewer and is less precise. The seed, which the file's name of the test gives, is no longer in the note.
+- **A long run is announced before it starts.** A text variable of thousands of different values (a postcode, a
+  practice) is crossed with each target, and up to 9,999 random tables are drawn for each of these tables, which
+  takes longer the more values the variable has: 10 to 20 seconds a table on a laptop for 6,839 values, and the
+  page said nothing before the run. When the sparse tables of a run could take twenty seconds or more, a line above
+  *Run the scan*, or *Run the analysis*, now says how long the run can take at most ("up to half a minute" to "more
+  than an hour", counted at 250 values a second for all 9,999 tables, slower than a laptop) and names the tables:
+  how many, which variables with how many different values. Beyond two minutes the line stands in a box. Most scans
+  draw nothing long, and the line is not shown (the tutorial's 16 tables have 8 and 10 values).
+- **The progress follows the work.** It counted tests, and moved only between two of them: during a drawing of
+  thousands of values it stood still, then jumped. It now moves within a drawing, and weighs a table that is drawn
+  by the number of values of its variable: a scan of 28 pairs of variables, three of them drawn to their end for
+  6,839 values, stood at 0 to 3% for 17 seconds, then at 25%; it now moves by 1 to 2% at a time. A pair of
+  variables weighs by the rows beyond 20,000, as its tests take longer the more rows there are and a drawing does
+  not. A drawing that stops early is followed by the tables that reach the chi-square, of the 500 that end it: it
+  goes through its part of the bar faster than a drawing of all 9,999 tables, as which drawing will stop is not
+  known before the run.
+- **A run can be stopped.** Beside *Run the scan* or *Run the analysis*, a button, *Stop the scan* or *Stop the
+  analysis*, ends the run within a few seconds, also in the middle of a drawing, and the page says in its place
+  "The scan was stopped before its end: it has no result." Streamlit's own *Stop*, at the top right of the page,
+  acted only at every tenth pair of variables, never within a drawing; it now acts within a drawing as well. It
+  leaves the progress on screen as it was, and at the next click the page says that the run was stopped. The page
+  says so too when any other choice made on it ended the run, and, on the way back, when another page was opened:
+  it now comes back in the mode it was left in, *Single variable analysis* or *Scan of the whole dataset*, where
+  it came back in the first whatever was left. The spinner beside "Scanning the whole dataset..." is gone: after
+  a stop it went on turning.
+- **The download keeps the result on screen.** *Download Results CSV* ran the page again: the table, its sentence
+  and its note were gone, and reading them again meant running the scan again.
+- **The p-value is held to reference software.** A drawing that runs to its end gives the p-value of SciPy's own
+  Monte Carlo chi-square test (`chi2_contingency` with `MonteCarloMethod`) to the last digit, on the tables SciPy
+  draws by the same algorithm, and one that stops does so at the 500th of the random tables counted by SciPy's
+  `monte_carlo_test` that reaches the statistic. NumPy's multivariate hypergeometric sampler, another algorithm in
+  another library, gives p-values that agree with the application's within their Monte Carlo errors on nine tables,
+  three of them the tutorial's (200,000 random tables each). A drawing of 199,999 tables by the application's own
+  code, without the rule to stop, is held to the same values more finely (to 1% of a p-value of 0.6, to 6% of one
+  near 0.05), and NumPy's values are themselves held to the exact p-value of the five tables that have one. All
+  this is tested at every run of the tests, with the exact p-value of small tables (every table with the margins
+  enumerated) and the error rate of the rule, which is at most the level at each of the 10,000 values a p-value
+  can take (0.0477 at 0.05 for a table of five values, as a drawing of all 9,999 tables). A script for R
+  (`tests/reference/r/make_montecarlo_fixtures.R`: `chisq.test` with a p-value simulated over 1,000,000 tables,
+  and the Besag-Clifford boundary of the package `MChtest`) is run by the manual workflow *R reference fixtures*;
+  its comparison is skipped until the values are in the repository, and from then on fails, with R's reason, if R
+  did not compute the boundary.
+
 ### The missing-data scan compares dates as times, leaves identifiers out and draws the p-value of a sparse table
 
 - **A date is compared as a time** (*Validate > Data Quality Dashboard > Completeness*, *Missing At Random (MAR)
@@ -21,11 +87,12 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   reason are named together, five at most; beyond three reasons, or five names, a list under the table, *Tests not
   run*, names every one.
 - **A table larger than 2x2 with an expected count below 1, or more than a fifth of the expected counts below 5, has
-  a Monte Carlo p-value** (9,999 random tables with the same margins, drawn by Patefield's algorithm: the same table
-  gives the same p-value whatever the names or order of its levels, never below 0.0001). Its test reads "Chi-square
-  test, Monte Carlo" on screen, and in full in the downloaded file. The chi-square's approximation does not hold for
-  such a table, in either direction: on the tutorial, the missingness of `nt_probnp_pg_ml` by site read p = 0.0109
-  and now reads 0.0220; that of `egfr_ml_min_1_73m2` by sex read 0.9991 and now reads 0.6144.
+  a Monte Carlo p-value** (up to 9,999 random tables with the same margins, drawn by Patefield's algorithm: the same
+  table gives the same p-value whatever the names or order of its levels, never below 0.0001). Its test reads
+  "Chi-square test, Monte Carlo" on screen, and in full in the downloaded file. The chi-square's approximation does
+  not hold for such a table, in either direction: on the tutorial, the missingness of `nt_probnp_pg_ml` by site read
+  p = 0.0109 and now reads 0.0220; that of `egfr_ml_min_1_73m2` by sex read 0.9991 and now reads 0.5938 (0.6144
+  with all 9,999 tables: the section above gives the rule that ends a drawing).
 - **The analysis of one variable runs the scan's tests**, of the values only, and says so with the scan's rules and
   choice of test; it headlines no "Top Influencer". When the smallest p-value is under 0.05, its variable is named by
   that p-value ("Smallest adjusted p-value": the clearest evidence, not necessarily the strongest association), with

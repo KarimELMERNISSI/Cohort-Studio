@@ -23,11 +23,14 @@ from app_pages.data_quality_dashboard import (
     _WHY_NOT,
     DATES_WHERE,
     GROUPS,
+    LEVELS_PER_SECOND,
+    LONG_DRAWS,
     MAR_LINE,
     MAR_MODES,
     MONTE_CARLO_SHOWN,
     MOST_BARS,
     NO_PROOF,
+    RUN_STOPPED,
     SCAN_CORRECTIONS,
     SCAN_RULES,
     SCAN_TESTS,
@@ -35,13 +38,19 @@ from app_pages.data_quality_dashboard import (
     SCAN_TESTS_NOTE,
     SHARE_LABEL,
     SINGLE_INTRO,
+    SLOW_DRAWS,
+    STOP_RUN,
+    _how_long,
     _p_cell,
     dates_for_scan,
     dates_said,
+    draw_seconds,
     drawn,
+    draws_said,
     left_out,
     list_shown,
     not_tested_said,
+    progress_said,
     scan_shown,
     sparse_said,
     value_shares,
@@ -53,10 +62,13 @@ from biostats.missing import (
     _CORRECTION_ALIASES,
     _PREFERENCE_ALIASES,
     GAPS,
+    MONTE_CARLO_REACHED,
     MONTE_CARLO_TEST,
     NOT_TESTED_REASONS,
     VALUES,
+    DrawnTable,
     NotTested,
+    drawn_tables,
     scan_missingness_dependencies,
 )
 from core.fingerprint import ensure_row_ids
@@ -236,14 +248,17 @@ def test_a_monte_carlo_p_value_is_said_in_the_note() -> None:
     assert int((table["Test Used"] == MONTE_CARLO_TEST).sum()) == 1
     shown, _, note = scan_shown(table, "Benjamini-Hochberg (FDR)")
     assert sparse_said(1) in note.split("\n\n")  # a paragraph of its own
+    # how its test reads, the p-value's floor, then what it rests on: all 9,999 tables under 0.05, fewer above
     assert sparse_said(1) == (
         "1 table larger than 2x2 is sparse (an expected count below 1, or more than a fifth of the expected counts "
-        f'below 5): its test reads "{MONTE_CARLO_SHOWN}", a p-value drawn from 9,999 random tables with the same '
-        f"margins (seed {RANDOM_STATE} with the table's counts), never below 0.0001. Its Cramer's V is imprecise."
+        f'below 5). Its test reads "{MONTE_CARLO_SHOWN}": a p-value drawn from random tables with the same margins, '
+        "never below 0.0001. Under 0.05 it rests on all 9,999 tables; above 0.05 it rests on fewer and is less "
+        "precise, as the drawing stops once 500 of them reach the table's chi-square. Its Cramer's V is imprecise."
     )
     assert sparse_said(2).startswith("2 tables larger than 2x2 are sparse")
-    assert "their test reads" in sparse_said(2) and "Their Cramer's V" in sparse_said(2)
-    assert "(seed 42 with each table's counts)" in sparse_said(2).replace(str(RANDOM_STATE), "42")
+    assert "). Their test reads" in sparse_said(2) and "Their Cramer's V" in sparse_said(2)
+    # the seed is in the downloaded file's name of the test, no longer on screen
+    assert "seed" not in sparse_said(2) and f"seed {RANDOM_STATE} with" in MONTE_CARLO_TEST
     assert sparse_said(0) == ""
     assert note.endswith("An association is not a cause.")
     # the table keeps the engine's name, which the downloaded file holds; the screen shows the short one
@@ -251,6 +266,76 @@ def test_a_monte_carlo_p_value_is_said_in_the_note() -> None:
         MONTE_CARLO_SHOWN
     )
     assert "Monte Carlo" not in scan_shown(_scan(_frame(), "Bonferroni"), "Bonferroni")[2]
+
+
+def test_a_long_drawing_is_said_before_the_run() -> None:
+    """
+    A text of thousands of values that is no identifier is crossed with each target, and up to 9,999 random tables are
+    drawn for each table: 13 seconds a table of 7,000 levels, and the page said nothing before the run. The line says
+    first how long the run can take at most, then the work by its counts (names and counts, never a value), then what
+    ends the run. It gave an order of magnitude, read as an estimate: "this can take minutes" for a scan of 12 seconds.
+    """
+    plan = [DrawnTable(target, "postcode", 6_839) for target in ("hba1c", "ldl", "egfr")]
+    assert draws_said(plan) == (
+        "This scan can take up to two minutes, for the Monte Carlo p-values of its 3 sparse tables: `postcode` (6,839 "
+        "different values) with 3 targets. Up to 9,999 random tables are drawn for each, fewer when its p-value is "
+        "above 0.05. While it runs, *Stop the scan* ends it, and so does any other choice on the page, or opening "
+        "another page."
+    )
+    # one target, as the analysis of one variable has: not counted, and the run named as the page names it
+    assert draws_said(plan[:1], "analysis") == (
+        "This analysis can take up to half a minute, for the Monte Carlo p-value of its sparse table: `postcode` "
+        "(6,839 different values). Up to 9,999 random tables are drawn for it, fewer when its p-value is above 0.05. "
+        "While it runs, *Stop the analysis* ends it, and so does any other choice on the page, or opening another "
+        "page."
+    )
+    # the longest to draw first, three variables named, the others counted
+    more = [
+        *plan,
+        DrawnTable("hba1c", "ward", 400),
+        *(DrawnTable(target, "gp_practice", 9_000) for target in ("hba1c", "ldl")),
+        DrawnTable("ldl", "employer", 2_500),
+        DrawnTable("ldl", "village", 120),
+    ]
+    assert draws_said(more).startswith(
+        "This scan can take up to five minutes, for the Monte Carlo p-values of its 8 sparse tables: `postcode` (6,839 "
+        "different values) with 3 targets, `gp_practice` (9,000 different values) with 2 targets, `employer` (2,500 "
+        "different values) with 1 target and 2 more variables. "
+    )
+    # a ceiling, never a figure: every table drawn to its end at 250 levels a second (4 ms a level), slower than the
+    # laptop measured, and the first limit that holds the time counted
+    assert LEVELS_PER_SECOND == 250 and SLOW_DRAWS == 20 and LONG_DRAWS == 120
+    assert draw_seconds(plan) == pytest.approx(3 * 6_839 / 250)
+    assert [
+        _how_long(seconds) for seconds in (20, 30, 30.1, 60, 120, 120.1, 300, 600, 1_800, 3_600)
+    ] == [
+        "up to half a minute",
+        "up to half a minute",
+        "up to a minute",
+        "up to a minute",
+        "up to two minutes",
+        "up to five minutes",
+        "up to five minutes",
+        "up to ten minutes",
+        "up to half an hour",
+        "up to an hour",
+    ]
+    assert _how_long(3_600.1) == "more than an hour"
+    assert "can take up to half an hour" in draws_said(
+        [DrawnTable(f"t{i}", "code", 20_000) for i in range(12)]
+    )
+    assert "can take more than an hour" in draws_said(
+        [DrawnTable(f"t{i}", "code", 50_000) for i in range(30)]
+    )
+    # most scans draw nothing long: nothing is said under 20 seconds (the tutorial's 16 tables of 8 and 10 levels)
+    assert draws_said([]) == ""
+    assert draws_said([DrawnTable(f"t{i}", "site", 8) for i in range(16)]) == ""
+    assert draws_said([DrawnTable("lab", "code", 4_999)]) == ""
+    assert draws_said([DrawnTable("lab", "code", 5_000)]).startswith(
+        "This scan can take up to half a minute, for the Monte Carlo p-value of its sparse table: `code` (5,000 "
+    )
+    # a name is the user's text: as code, without its backticks, a line break as a space
+    assert "`post code` (" in draws_said([DrawnTable("lab", "po`st\ncode", 5_000)])
 
 
 def test_p_values_are_written_as_elsewhere_in_the_application() -> None:
@@ -419,7 +504,9 @@ def _list_under_the_table() -> None:
 
 
 def test_the_list_under_the_table_names_every_test_not_run() -> None:
-    at = AppTest.from_function(_list_under_the_table).run()
+    # the time given to the file's other scripts: under AppTest's own 3 seconds this one, of just under 3 seconds
+    # alone, failed on a loaded machine
+    at = AppTest.from_function(_list_under_the_table).run(timeout=60)
     assert not at.exception, [str(e.value)[:300] for e in at.exception]
     labels = [expander.label for expander in at.expander]
     assert (
@@ -433,11 +520,13 @@ def test_the_list_under_the_table_names_every_test_not_run() -> None:
     assert alone["Variable"].tolist() == ["v0", "v1", "v2", "v3"]
 
 
-def _one_variable_with_four_reasons() -> None:
+def _one_variable_with_four_reasons(tested: bool) -> None:
+    """One analysis a script, as on the page (its Stop button is one widget): with a variable that is tested, or none."""
     import numpy as np
     import pandas as pd
+    import streamlit as st
 
-    from app_pages.data_quality_dashboard import _single_variable
+    from app_pages.data_quality_dashboard import RUN_ROW, _single_variable
 
     rng = np.random.default_rng(7)
     x1 = rng.normal(size=200)
@@ -456,10 +545,9 @@ def _one_variable_with_four_reasons() -> None:
         }
     )
     untested = ["few", "fewer", "same", "code"]
-    _single_variable(frame, "lab", ["x1", *untested], "Auto-Detect", "Benjamini-Hochberg (FDR)")
-    _single_variable(
-        frame, "lab", untested, "Auto-Detect", "Benjamini-Hochberg (FDR)"
-    )  # nothing tested
+    predictors = ["x1", *untested] if tested else untested
+    _, beside = st.columns(RUN_ROW)
+    _single_variable(frame, "lab", predictors, "Auto-Detect", "Benjamini-Hochberg (FDR)", beside)
 
 
 def test_the_one_variable_list_comes_after_the_reading_of_its_table() -> None:
@@ -468,17 +556,24 @@ def test_the_one_variable_list_comes_after_the_reading_of_its_table() -> None:
     heading and figure that read the table (between them, once opened, its rows pushed them down), and stands under the
     note when nothing could be tested.
     """
-    at = AppTest.from_function(_one_variable_with_four_reasons).run(
-        timeout=60
-    )  # two scans and a figure
-    assert not at.exception, [str(e.value)[:300] for e in at.exception]
-    assert [expander.label for expander in at.expander] == ["Tests not run (4 tests)"] * 2
-    lists = [
-        frame.value for frame in at.dataframe if list(frame.value.columns) == ["Variable", "Why"]
-    ]
-    assert [listed["Variable"].tolist() for listed in lists] == [
-        ["few", "fewer", "same", "code"]
-    ] * 2
+    ran = {
+        tested: AppTest.from_function(
+            _one_variable_with_four_reasons, kwargs={"tested": tested}
+        ).run(timeout=60)  # a scan, and a figure when a variable is tested
+        for tested in (True, False)
+    }
+    for at in ran.values():
+        assert not at.exception, [str(e.value)[:300] for e in at.exception]
+        assert [expander.label for expander in at.expander] == ["Tests not run (4 tests)"]
+        lists = [
+            frame.value
+            for frame in at.dataframe
+            if list(frame.value.columns) == ["Variable", "Why"]
+        ]
+        assert [listed["Variable"].tolist() for listed in lists] == [
+            ["few", "fewer", "same", "code"]
+        ]
+    at = ran[True]
     nodes = list(at.main)
     heading = next(
         i
@@ -489,7 +584,7 @@ def test_the_one_variable_list_comes_after_the_reading_of_its_table() -> None:
     first_list = next(i for i, node in enumerate(nodes) if node.type == "expander")
     assert heading < figure < first_list
     assert "None of the selected variables could be tested." in [
-        str(info.value) for info in at.info
+        str(info.value) for info in ran[False].info
     ]
 
 
@@ -676,7 +771,10 @@ def test_the_tutorial_numbers_hold_through_the_pages_functions() -> None:
     """
     The CHANGELOG's numbers, with the page's defaults (the targets by their gaps, the first 20 columns, the dates
     Data > Clean > Dates converts without asking): 8, 5 and 25 of 167 tests under 0.05 (Benjamini-Hochberg,
-    Bonferroni, none), 16 tables drawn, and the same table on a second run.
+    Bonferroni, none), 16 tables drawn, and the same table on a second run. The drawing of a table stops at its 500th
+    random table that reaches the statistic: the one p-value under 0.05 among the 16 rests on all 9,999 tables, the
+    15 others on 18,133 tables in all where they rested on 149,985, and the counts under 0.05 are those of a scan that
+    draws every table.
     """
     df = _tutorial_frame()
     counts = df.isnull().sum()
@@ -691,11 +789,31 @@ def test_the_tutorial_numbers_hold_through_the_pages_functions() -> None:
         ).table
         sentence = scan_shown(tables[correction], correction)[1]
         assert sentence.startswith(f"{under} of 167 tests "), sentence
-    assert int((tables["None"]["Test Used"] == MONTE_CARLO_TEST).sum()) == 16
+    drawn_rows = tables["None"][tables["None"]["Test Used"] == MONTE_CARLO_TEST]
+    assert len(drawn_rows) == 16
     again = scan_missingness_dependencies(
         df, targets, predictors, correction="fdr_bh", dates=dates_for_scan(df, found, predictors)
     ).table
     pd.testing.assert_frame_equal(again, tables["Benjamini-Hochberg (FDR)"])
+    # the plan the page makes before the run names those 16 tables, of sex and site, and the page says nothing: their
+    # drawing is short
+    plan = drawn_tables(df, targets, predictors, dates=read)
+    assert sorted((t.target, t.predictor) for t in plan) == sorted(
+        zip(drawn_rows["Target Variable"], drawn_rows["Predictor Variable"], strict=True)
+    )
+    assert {(t.predictor, t.levels) for t in plan} == {("sex", 10), ("site", 8)}
+    assert draws_said(plan) == ""
+    # the p-values the CHANGELOG gives
+    p = {
+        (row["Target Variable"], row["Predictor Variable"]): row["P-Value"]
+        for _, row in drawn_rows.iterrows()
+    }
+    assert p["nt_probnp_pg_ml", "site"] == pytest.approx(0.0220, abs=1e-12)
+    assert round(p["egfr_ml_min_1_73m2", "sex"], 4) == 0.5938
+    under = [value for value in p.values() if value < 0.05]
+    assert under == [p["nt_probnp_pg_ml", "site"]]
+    stopped = [round(MONTE_CARLO_REACHED / value) for value in p.values() if value >= 0.05]
+    assert len(stopped) == 15 and sum(stopped) == 18_133
 
 
 def _signed_in(cohort: str) -> AppTest:
@@ -906,3 +1024,345 @@ def test_the_single_variable_mode_runs_the_scans_engine(tutorial: AppTest) -> No
 def _run_analysis(app: AppTest) -> None:
     next(button for button in app.button if button.label == "Run the analysis").click().run()
     assert not app.exception, [str(e.value)[:300] for e in app.exception]
+
+
+def _long_draws(app: AppTest, box: bool = False) -> list[str]:
+    """The page's lines on tables that are slow to test, above the button of the mode shown: captions, or boxes."""
+    shown = app.info if box else app.caption
+    return [str(one.value) for one in shown if " can take " in str(one.value)]
+
+
+def test_the_page_says_the_drawing_before_the_run_when_it_is_long(
+    tutorial: AppTest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Above the button of each mode, from the engine's plan for the variables chosen. The tutorial's tables are short to
+    draw, and nothing is said; with the threshold at 0 seconds, the line names them, and follows the variables chosen.
+    """
+    tutorial.switch_page(nav.page_path("validate")).run()
+    tutorial.radio(key="dq_mar_mode").set_value("Global Dependency Scan").run()
+    assert not tutorial.exception, [str(e.value)[:300] for e in tutorial.exception]
+    assert _long_draws(tutorial) == []
+    monkeypatch.setattr("app_pages.data_quality_dashboard.SLOW_DRAWS", 0)
+    tutorial.run()
+    assert _long_draws(tutorial) == [
+        "This scan can take up to half a minute, for the Monte Carlo p-values of its 16 sparse tables: `sex` (10 "
+        "different values) with 8 targets and `site` (8 different values) with 8 targets. Up to 9,999 random tables "
+        "are drawn for each, fewer when its p-value is above 0.05. While it runs, *Stop the scan* ends it, and so "
+        "does any other choice on the page, or opening another page."
+    ]
+    assert _long_draws(tutorial, box=True) == []
+    # the line stands before the run: no table of results on the page yet
+    assert not any("Compared" in frame.value.columns for frame in tutorial.dataframe)
+    targets = tutorial.multiselect(key="dq_scan_targets")
+    chosen = list(targets.value)
+    targets.set_value(["hba1c_pct", "sbp_6m"]).run()
+    assert _long_draws(tutorial)[0].startswith(
+        "This scan can take up to half a minute, for the Monte Carlo p-values of its 4 sparse tables: `sex` (10 "
+        "different values) with 2 targets and `site` (8 different values) with 2 targets. "
+    )
+    tutorial.multiselect(key="dq_scan_targets").set_value(chosen).run()
+    # the analysis of one variable: its target is not counted, and the run is named as that mode names it
+    tutorial.radio(key="dq_mar_mode").set_value("Single Variable Analysis").run()
+    tutorial.selectbox(key="mar_target").set_value("hf_phenotype").run()
+    predictors = tutorial.multiselect(key="dq_mar_predictors")
+    predictors.set_value(list(predictors.options[:20])).run()
+    assert not tutorial.exception, [str(e.value)[:300] for e in tutorial.exception]
+    assert _long_draws(tutorial) == [
+        "This analysis can take up to half a minute, for the Monte Carlo p-values of its 2 sparse tables: `sex` (10 "
+        "different values) and `site` (8 different values). Up to 9,999 random tables are drawn for each, fewer when "
+        "its p-value is above 0.05. While it runs, *Stop the analysis* ends it, and so does any other choice on the "
+        "page, or opening another page."
+    ]
+    # beyond two minutes counted, starting the run is a decision: the line stands in a box, no longer a caption
+    # (here the 18 levels of the two tables counted at a level every 7 seconds)
+    monkeypatch.setattr("app_pages.data_quality_dashboard.LEVELS_PER_SECOND", 1 / 7)
+    tutorial.run()
+    assert _long_draws(tutorial) == []
+    (box,) = [info for info in tutorial.info if " can take " in str(info.value)]
+    assert str(box.value).startswith(
+        "This analysis can take up to five minutes, for the Monte Carlo p-values"
+    )
+    assert box.icon == ":material/hourglass_top:"
+    monkeypatch.setattr("app_pages.data_quality_dashboard.LEVELS_PER_SECOND", LEVELS_PER_SECOND)
+    tutorial.run()
+    assert len(_long_draws(tutorial)) == 1 and _long_draws(tutorial, box=True) == []
+    predictors = tutorial.multiselect(key="dq_mar_predictors")
+    predictors.set_value([name for name in predictors.value if name not in ("sex", "site")]).run()
+    assert _long_draws(tutorial) == []
+
+
+def _progress(app: AppTest) -> list[tuple[int, str]]:
+    """The progress bars on the page: the share shown, in hundredths, and the text."""
+    return [(bar.proto.value, bar.proto.text) for bar in app.get("progress")]
+
+
+def test_the_progress_and_the_button_of_a_run_are_named_by_the_run() -> None:
+    assert progress_said("scan", 0.0) == "Scanning... 0%"
+    assert progress_said("analysis", 0.429) == "Analysing... 42%"
+    assert STOP_RUN.format(run="scan") == "Stop the scan"
+    assert (
+        RUN_STOPPED.format(run="analysis")
+        == "The analysis was stopped before its end: it has no result."
+    )
+    # the line before a run names the button as the page draws it
+    said = draws_said([DrawnTable("lab", "code", 5_000)], "analysis")
+    assert (
+        "While it runs, *Stop the analysis* ends it, and so does any other choice on the page"
+        in said
+    )
+
+
+def _engine_that_stops(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """
+    The engine replaced by one that gives a progress and ends the script, as Streamlit's own Stop does from the
+    message a progress bar sends: the bar and the button are then left on the page. Returns its calls.
+    """
+    import streamlit as st
+
+    calls: list[dict] = []
+
+    def ended(*args, progress_callback, **kwargs):
+        calls.append(kwargs)
+        progress_callback(0.4)
+        st.stop()
+
+    monkeypatch.setattr("app_pages.data_quality_dashboard.scan_missingness_dependencies", ended)
+    return calls
+
+
+def _beside_its_button(app: AppTest, label: str, message: str) -> bool:
+    """Whether ``message`` stands in the row of the button named ``label``, in the column beside it."""
+
+    def rows(block):
+        for child in getattr(block, "children", {}).values():
+            columns = list(getattr(child, "children", {}).values())
+            if len(columns) == 2 and all(getattr(c, "type", "") == "column" for c in columns):
+                yield columns
+            yield from rows(child)
+
+    return any(
+        any(b.label == label for b in first.button) and any(i.value == message for i in second.info)
+        for first, second in rows(app.main)
+    )
+
+
+def _stopped(app: AppTest, run: str) -> int:
+    """How many times the page says that the run was stopped."""
+    return [str(info.value) for info in app.info].count(RUN_STOPPED.format(run=run))
+
+
+RUNS = [
+    ("Global Dependency Scan", "Run the scan", "scan", "scan_correction"),
+    ("Single Variable Analysis", "Run the analysis", "analysis", "dq_mar_correction"),
+]
+
+
+@pytest.mark.parametrize(("mode", "button", "run", "correction"), RUNS)
+def test_a_run_is_ended_by_its_button_and_the_page_says_so(
+    tutorial: AppTest,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    button: str,
+    run: str,
+    correction: str,
+) -> None:
+    """
+    While a scan or an analysis runs, the page shows, beside the button that started it, the button that ends it and
+    the share of its work done. The click asks for the script to run again: no run of the scan is asked for in it, and
+    the page says, once, that the scan was stopped. A spinner turned beside "Scanning the whole dataset..." after a
+    stop, with the bar and its text, and nothing said the scan had ended.
+    """
+    calls = _engine_that_stops(monkeypatch)
+    tutorial.switch_page(nav.page_path("validate")).run()
+    tutorial.radio(key="dq_mar_mode").set_value(mode).run()
+    assert _progress(tutorial) == [] and f"dq_stop_{run}" not in tutorial.session_state
+    assert "dq_run_under_way" not in tutorial.session_state
+    next(b for b in tutorial.button if b.label == button).click().run()
+    assert not tutorial.exception, [str(e.value)[:300] for e in tutorial.exception]
+    assert len(calls) == 1
+    # the script ended under the bar: the share the engine gave, and the button that ends the run, named by it
+    assert _progress(tutorial) == [(40, progress_said(run, 0.4))]
+    stop = tutorial.button(key=f"dq_stop_{run}")
+    assert stop.label == STOP_RUN.format(run=run) and stop.icon == ":material/stop_circle:"
+    # the labels of the row's buttons wrap: in a narrow column a button cuts its label with an ellipsis
+    assert stop.proto.wrap and next(b for b in tutorial.button if b.label == button).proto.wrap
+    # the session holds the run from its start
+    assert tutorial.session_state["dq_run_under_way"] == run
+    stop.click().run()
+    assert not tutorial.exception, [str(e.value)[:300] for e in tutorial.exception]
+    # the click's run: no scan asked for, the page clean, and the stop said
+    assert len(calls) == 1 and _progress(tutorial) == []
+    assert not any(b.label == STOP_RUN.format(run=run) for b in tutorial.button)
+    assert _stopped(tutorial, run) == 1
+    # beside the run's button, in its row: under the row, where the result would stand, the words fell below the
+    # window's edge when the row stood at its bottom, and nothing in view said what had happened
+    assert _beside_its_button(tutorial, button, RUN_STOPPED.format(run=run))
+    # said once: gone at the next run
+    tutorial.run()
+    assert _stopped(tutorial, run) == 0
+    assert "dq_run_under_way" not in tutorial.session_state
+
+
+@pytest.mark.parametrize(("mode", "button", "run", "correction"), RUNS)
+def test_a_run_ended_by_another_choice_is_said_too(
+    tutorial: AppTest,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    button: str,
+    run: str,
+    correction: str,
+) -> None:
+    """
+    A run ends at any choice made on the page while it runs, and at Streamlit's own Stop, which draws nothing more.
+    Only the page's own button led to the message: after Streamlit's Stop then a change of the correction, or after
+    the change alone, the bar was gone, no result stood, and nothing said why. The run the session holds says it,
+    once, whatever the click.
+    """
+    calls = _engine_that_stops(monkeypatch)
+    tutorial.switch_page(nav.page_path("validate")).run()
+    tutorial.radio(key="dq_mar_mode").set_value(mode).run()
+    next(b for b in tutorial.button if b.label == button).click().run()
+    assert _progress(tutorial) == [(40, progress_said(run, 0.4))] and _stopped(tutorial, run) == 0
+    tutorial.selectbox(key=correction).set_value("Bonferroni").run()
+    assert not tutorial.exception, [str(e.value)[:300] for e in tutorial.exception]
+    assert len(calls) == 1 and _progress(tutorial) == []
+    assert not any(b.label == STOP_RUN.format(run=run) for b in tutorial.button)
+    assert _stopped(tutorial, run) == 1
+    tutorial.run()
+    assert _stopped(tutorial, run) == 0 and "dq_run_under_way" not in tutorial.session_state
+    # a run asked for again is a run: nothing of the one before is said
+    next(b for b in tutorial.button if b.label == button).click().run()
+    assert len(calls) == 2 and _stopped(tutorial, run) == 0
+
+
+def test_a_run_ended_by_a_change_of_mode_is_said_when_its_mode_is_shown(
+    tutorial: AppTest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other mode has no place for the scan's result: the stop is said where that result would stand."""
+    _engine_that_stops(monkeypatch)
+    tutorial.switch_page(nav.page_path("validate")).run()
+    tutorial.radio(key="dq_mar_mode").set_value("Global Dependency Scan").run()
+    next(b for b in tutorial.button if b.label == "Run the scan").click().run()
+    tutorial.radio(key="dq_mar_mode").set_value("Single Variable Analysis").run()
+    assert not tutorial.exception, [str(e.value)[:300] for e in tutorial.exception]
+    assert _stopped(tutorial, "scan") == 0 and _stopped(tutorial, "analysis") == 0
+    assert tutorial.session_state["dq_run_under_way"] == "scan"
+    tutorial.radio(key="dq_mar_mode").set_value("Global Dependency Scan").run()
+    assert _stopped(tutorial, "scan") == 1
+    tutorial.run()
+    assert _stopped(tutorial, "scan") == 0
+
+
+def test_a_scan_asked_for_during_its_stop_is_not_said_to_be_stopped(
+    tutorial: AppTest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The stop's own run takes a few seconds, the button that runs the scan still on screen: a click on it then runs
+    the scan to its result. The news of the stop, written by the Stop button's click and kept until a later run read
+    it, was then said after that result, at the next click, the download's among them. The session holds the run
+    under way, and a run that reaches its end leaves nothing behind.
+    """
+    with monkeypatch.context() as patch:
+        _engine_that_stops(patch)
+        tutorial.switch_page(nav.page_path("validate")).run()
+        tutorial.radio(key="dq_mar_mode").set_value("Global Dependency Scan").run()
+        next(b for b in tutorial.button if b.label == "Run the scan").click().run()
+        assert _progress(tutorial) == [(40, progress_said("scan", 0.4))]
+    # the two clicks in one run: the scan's button during the run that the Stop button asked for
+    tutorial.button(key="dq_stop_scan").click()
+    next(b for b in tutorial.button if b.label == "Run the scan").click().run()
+    assert not tutorial.exception, [str(e.value)[:300] for e in tutorial.exception]
+    infos = [str(info.value) for info in tutorial.info]
+    assert any("tests have" in text for text in infos), infos
+    assert _stopped(tutorial, "scan") == 0 and "dq_run_under_way" not in tutorial.session_state
+    tutorial.run()
+    assert _stopped(tutorial, "scan") == 0
+
+
+@pytest.mark.parametrize(("mode", "button", "run"), [each[:3] for each in RUNS])
+def test_a_run_ended_by_leaving_the_page_is_said_on_the_way_back(
+    tutorial: AppTest, monkeypatch: pytest.MonkeyPatch, mode: str, button: str, run: str
+) -> None:
+    """
+    Opening another page ends a run as any other choice does. The page comes back in the mode it was left in (the
+    session keeps it), and says the stop there, once, beside the run's button: kept for the page only, the mode came
+    back as the analysis, and a scan's stop was not said until the scan's mode was chosen again. The run is held with
+    the data it read, so that it is not said over other data.
+    """
+    from ui.keys import BY_NAME
+    from ui.state import DERIVED_KEYS
+
+    _engine_that_stops(monkeypatch)
+    tutorial.switch_page(nav.page_path("validate")).run()
+    tutorial.radio(key="dq_mar_mode").set_value(mode).run()
+    next(b for b in tutorial.button if b.label == button).click().run()
+    tutorial.switch_page(nav.page_path("start")).run()
+    assert not tutorial.exception, [str(e.value)[:300] for e in tutorial.exception]
+    assert tutorial.session_state["dq_run_under_way"] == run
+    # no choice is made on the way back: the page is read as it comes
+    tutorial.switch_page(nav.page_path("validate")).run()
+    assert tutorial.radio(key="dq_mar_mode").value == mode
+    assert _stopped(tutorial, run) == 1
+    assert _beside_its_button(tutorial, button, RUN_STOPPED.format(run=run))
+    tutorial.run()
+    assert _stopped(tutorial, run) == 0 and "dq_run_under_way" not in tutorial.session_state
+    # cleared with any change of the data, and with another dataset
+    assert (
+        BY_NAME["dq_run_under_way"].lifetime == "data_change" and "dq_run_under_way" in DERIVED_KEYS
+    )
+    assert "dq_run_stopped" not in BY_NAME
+
+
+@pytest.mark.parametrize(("mode", "button", "run", "correction"), RUNS)
+def test_a_run_that_fails_is_not_said_to_be_stopped(
+    tutorial: AppTest,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    button: str,
+    run: str,
+    correction: str,
+) -> None:
+    """A failure is shown by Streamlit as a failure: the bar and the button go, and no run is held by the session."""
+
+    def failed(*args, progress_callback, **kwargs):
+        progress_callback(0.4)
+        raise ArithmeticError("planted")
+
+    monkeypatch.setattr("app_pages.data_quality_dashboard.scan_missingness_dependencies", failed)
+    tutorial.switch_page(nav.page_path("validate")).run()
+    tutorial.radio(key="dq_mar_mode").set_value(mode).run()
+    next(b for b in tutorial.button if b.label == button).click().run()
+    assert len(tutorial.exception) == 1 and "planted" in str(tutorial.exception[0].value)
+    assert _progress(tutorial) == []
+    assert not any(b.label == STOP_RUN.format(run=run) for b in tutorial.button)
+    assert "dq_run_under_way" not in tutorial.session_state
+    tutorial.run()
+    assert not tutorial.exception and _stopped(tutorial, run) == 0
+
+
+def test_the_download_of_the_scan_keeps_its_result(tutorial: AppTest) -> None:
+    """The click downloaded the file, then ran the page again: the table, its sentence and its note were gone."""
+    tutorial.switch_page(nav.page_path("validate")).run()
+    tutorial.radio(key="dq_mar_mode").set_value("Global Dependency Scan").run()
+    _run_scan(tutorial)
+    (download,) = [
+        button.proto
+        for button in tutorial.get("download_button")
+        if button.proto.label == "Download Results CSV"
+    ]
+    assert download.ignore_rerun
+
+
+def test_a_run_that_ends_leaves_neither_its_progress_nor_its_button(tutorial: AppTest) -> None:
+    tutorial.switch_page(nav.page_path("validate")).run()
+    tutorial.radio(key="dq_mar_mode").set_value("Global Dependency Scan").run()
+    infos = _run_scan(tutorial)
+    assert any("tests have" in text for text in infos), infos
+    assert _progress(tutorial) == []
+    assert not any(b.label.startswith("Stop the") for b in tutorial.button)
+    assert not any(text.startswith("The scan was stopped") for text in infos)
+    tutorial.radio(key="dq_mar_mode").set_value("Single Variable Analysis").run()
+    _run_analysis(tutorial)
+    assert _progress(tutorial) == []
+    assert not any(b.label.startswith("Stop the") for b in tutorial.button)

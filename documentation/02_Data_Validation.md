@@ -45,10 +45,16 @@ Analyzes missing values and helps diagnose the mechanism of missingness (MCAR, M
     there to keep it as dates;
   - a categorical variable (text, category or True/False) by Pearson's chi-square; a 2x2 table with an expected
     count below 5 by Fisher's exact test; a larger table with an expected count below 1, or more than a fifth of
-    the expected counts below 5, by the chi-square with a Monte Carlo p-value (*Chi-square test, Monte Carlo*: 9,999
+    the expected counts below 5, by the chi-square with a Monte Carlo p-value (*Chi-square test, Monte Carlo*:
     random tables with the same margins, drawn by Patefield's algorithm from the application's seed and the table's
     counts, so that the same table gives the same p-value whatever the names or order of its levels; never below
-    0.0001);
+    0.0001). The tables are drawn until 500 of them reach the table's chi-square, or 9,999 are drawn (Besag and
+    Clifford's sequential p-value). Stopped at its 500th such table, the p-value is 500 over the tables drawn;
+    otherwise it is the tables that reach it, plus one, over 10,000. A drawing can stop only where the p-value is
+    above 0.05, so a p-value under 0.05 rests on all 9,999 tables. Above 0.05 it rests on the tables drawn until
+    the 500th (500 divided by the p-value, which the downloaded file gives unrounded) and is known less finely: a
+    standard error of at most 0.017, about 3% of the p-value at 0.5, where all 9,999 tables gave 0.005 at most.
+    Such a drawing also ends sooner: with no association, at a fifth of the tables on average;
   - a text with more different values than half its recorded values (an identifier, free text, or numbers written
     as text) is not tested.
 
@@ -61,6 +67,18 @@ Analyzes missing values and helps diagnose the mechanism of missingness (MCAR, M
   and a dependence on the unobserved values cannot be tested. On screen, the table reads in the order of a row: the
   two variables and the way (*Values* or *Missingness*), the p-values, the effect and its direction, then the test
   and the counts of rows. The downloaded file keeps every column, with the engine's names, in the engine's order.
+
+  A text variable of thousands of different values, such as a postcode, is slow to test: up to 9,999 random tables
+  are drawn for each target, and the more values, the longer each table. When the sparse tables of a run could
+  take twenty seconds or more, a line above its button says so before the run: how long the run can take at most
+  (counted at 250 values a second for all 9,999 tables, slower than a laptop; a table whose p-value is above 0.05
+  takes less), how many tables, and which variables with how many different values. Beyond two minutes the line
+  stands in a box. While it runs, the page shows the share of the work done and, beside its button, *Stop the
+  scan* or *Stop the analysis*, which ends it: a run that was stopped has no result. Any other choice on the page
+  ends it too, as do opening another page and Streamlit's own *Stop*, at the top right. Beside the run's button
+  the page then says that the run was stopped; after another page it says so on the way back (the page comes
+  back in the mode it was left in), and after Streamlit's own *Stop* at the next click (until then, the share of
+  the work done and the run's own *Stop* button stay on screen as they were).
 
 ---
 

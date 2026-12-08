@@ -9,7 +9,7 @@ there (too small or too large); and a test left out was counted, never named.
 from __future__ import annotations
 
 import itertools
-from math import comb
+from math import comb, hypot, sqrt
 
 import numpy as np
 import pandas as pd
@@ -20,15 +20,25 @@ from biostats import RANDOM_STATE
 from biostats.missing import (
     GAPS,
     MONTE_CARLO_CELLS,
+    MONTE_CARLO_REACHED,
+    MONTE_CARLO_REFERENCES,
     MONTE_CARLO_TABLES,
     MONTE_CARLO_TEST,
     NOT_TESTED_REASONS,
+    PAIR_ROWS,
+    PAIR_WORK,
     VALUES,
+    DrawnTable,
     NotTested,
     ScanResult,
+    _drawn,
     _monte_carlo_p,
+    _sequential_p,
+    drawn_tables,
     scan_missingness_dependencies,
 )
+from biostats.references import REFERENCES
+from tests import montecarlo_reference as mc
 
 
 def _later_gaps(n: int = 400, seed: int = 3) -> pd.DataFrame:
@@ -233,11 +243,16 @@ def test_a_sparse_table_has_a_monte_carlo_p_value_that_does_not_move() -> None:
     df = _sparse()
     row = _row(scan_missingness_dependencies(df, targets=["lab"], correction="none"), "site")
     assert row["Test Used"] == MONTE_CARLO_TEST
-    assert row["Test Used"].startswith("Chi-square test, Monte Carlo p-value (9,999 tables, seed ")
+    assert row["Test Used"].startswith(
+        "Chi-square test, Monte Carlo p-value (9,999 tables, or until 500 reach the statistic; seed "
+    )
     # the seed alone draws other tables: the file says that the table's counts seed them too
     assert row["Test Used"].endswith(f"seed {RANDOM_STATE} with the table's counts)")
     p = row["P-Value"]
-    assert 0.0001 <= p <= 1 and round(p * 10_000) == pytest.approx(p * 10_000, abs=1e-6)
+    # above 0.05, the drawing stopped at its 500th table that reaches the statistic: 500 over the tables drawn till then
+    tables = MONTE_CARLO_REACHED / p
+    assert 0.05 < p <= 1 and round(tables) == pytest.approx(tables, abs=1e-6)
+    assert MONTE_CARLO_REACHED <= round(tables) <= MONTE_CARLO_TABLES
     assert row["Effect"].startswith("Cramer's V (bias-corrected) = ")
     # the same table, whatever the order of the rows or the names of the columns: the same p-value
     again = scan_missingness_dependencies(df, targets=["lab"], correction="none")
@@ -331,13 +346,45 @@ def test_a_drawn_p_value_meets_the_exact_one() -> None:
     assert abs(drawn - exact) <= 4 * standard_error
     # (1 + k) / (B + 1): a count of 10,000ths, from the seed and the table's counts
     assert drawn == pytest.approx(0.0065, abs=1e-12)
+    # 500 over the 1,433 tables drawn when the 500th reached the statistic (0.3476 with every table drawn)
     assert _row(
         scan_missingness_dependencies(_sparse(), targets=["lab"], correction="none"), "site"
-    )["P-Value"] == pytest.approx(0.3476, abs=1e-12)
+    )["P-Value"] == pytest.approx(500 / 1433, abs=1e-12)
 
 
-def test_the_tables_are_drawn_in_batches_of_bounded_size(monkeypatch: pytest.MonkeyPatch) -> None:
-    """MONTE_CARLO_TABLES tables in all, by Patefield's algorithm, and no batch of more than MONTE_CARLO_CELLS cells."""
+@pytest.mark.parametrize(
+    ("missing", "exact", "tables"),
+    [
+        ([2, 0, 1, 2, 3], 0.0698, 7445),  # near 0.05: most of the 9,999 tables are drawn
+        ([0, 2, 1, 1, 4], 0.2460, 2028),
+        ([1, 0, 1, 3, 3], 0.6160, 788),
+        ([1, 1, 1, 2, 3], 0.9121, 542),
+    ],
+)
+def test_a_p_value_of_a_drawing_that_stopped_meets_the_exact_one(
+    missing: list[int], exact: float, tables: int
+) -> None:
+    """
+    The same five levels, with gaps that give an exact p-value above 0.05: the drawing stops at its 500th table that
+    reaches the statistic, and 500 over the tables drawn till then meets the exact value within 4 standard errors of
+    such a p-value, p x sqrt((1 - p) / 500) (the number of tables drawn until the 500th is negative binomial).
+    """
+    rows = [2, 3, 5, 10, 20]
+    table = pd.DataFrame(
+        {False: [r - k for r, k in zip(rows, missing, strict=True)], True: missing},
+        index=[f"level_{i}" for i in range(len(rows))],
+    )
+    enumerated = _exact_p(rows, missing)
+    assert enumerated == pytest.approx(exact, abs=5e-5)
+    drawn = _monte_carlo_p(table)
+    assert abs(drawn - enumerated) <= 4 * enumerated * np.sqrt(
+        (1 - enumerated) / MONTE_CARLO_REACHED
+    )
+    assert drawn == pytest.approx(MONTE_CARLO_REACHED / tables, abs=1e-12)
+
+
+def _drawings(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int, str]]:
+    """Each batch the engine draws from here on: its tables, the cells of one table, the algorithm."""
     drawn: list[tuple[int, int, str]] = []
     draw = stats.random_table.rvs
 
@@ -346,12 +393,31 @@ def test_the_tables_are_drawn_in_batches_of_bounded_size(monkeypatch: pytest.Mon
         return draw(row, col, size=size, method=method, random_state=random_state)
 
     monkeypatch.setattr(stats.random_table, "rvs", spy)
-    sizes = [20] * 3 + [1] * 97  # 100 levels, 200 cells: 1,000 tables a batch
-    table = pd.DataFrame({False: [s - s // 4 for s in sizes], True: [s // 4 for s in sizes]})
-    _monte_carlo_p(table)
+    return drawn
+
+
+def test_the_tables_are_drawn_in_batches_of_bounded_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    By Patefield's algorithm, no batch of more than MONTE_CARLO_CELLS cells, nor of more tables than a drawing needs
+    to stop. Three levels missing in every row: no random table reaches the statistic, and all 9,999 are drawn. The
+    same levels with a quarter of each missing: the drawing stops in the batch of its 500th table that reaches it.
+    """
+    sizes = [20] * 3 + [
+        1
+    ] * 97  # 100 levels, 200 cells: 1,000 tables fit the cells, 500 are drawn at once
+    drawn = _drawings(monkeypatch)
+    table = pd.DataFrame({False: [0] * 3 + [1] * 97, True: [20] * 3 + [0] * 97})
+    assert _monte_carlo_p(table) == 1 / (MONTE_CARLO_TABLES + 1)
     assert sum(size for size, _, _ in drawn) == MONTE_CARLO_TABLES
     assert max(size * cells for size, cells, _ in drawn) <= MONTE_CARLO_CELLS
-    assert len(drawn) == 10 and {method for _, _, method in drawn} == {"patefield"}
+    assert max(size for size, _, _ in drawn) == MONTE_CARLO_REACHED
+    assert len(drawn) == 20 and {method for _, _, method in drawn} == {"patefield"}
+    drawn.clear()
+    table = pd.DataFrame({False: [s - s // 4 for s in sizes], True: [s // 4 for s in sizes]})
+    p = _monte_carlo_p(table)
+    place = round(MONTE_CARLO_REACHED / p)  # of the 500th table that reaches the statistic
+    assert p > 0.05 and place == pytest.approx(MONTE_CARLO_REACHED / p, abs=1e-6)
+    assert place <= sum(size for size, _, _ in drawn) < place + MONTE_CARLO_REACHED
 
 
 def test_a_reason_not_to_test_is_one_the_page_has_words_for() -> None:
@@ -364,19 +430,674 @@ def test_a_table_of_many_levels_has_a_p_value_that_does_not_depend_on_the_batch(
 ) -> None:
     """
     About 570 levels among 2,000 rows: left to choose, SciPy draws such a table by Boyett's algorithm, whose tables
-    depend on the batch (this table: 0.666 in batches of 1,000 tables, 0.6593 in one). Patefield's, named, draws the
-    same tables in any batch (0.6728 in both).
+    depend on the batch (this table, every one of the 9,999 drawn: 0.666 in batches of 1,000 tables, 0.6593 in one).
+    Patefield's, named, draws the same tables in any batch (0.6728 in both), and the tables that reach the statistic
+    are counted one by one: the drawing stops at the same table in any batch, the 772nd.
     """
+    df = _many_levels()
+    first = _row(scan_missingness_dependencies(df, targets=["lab"], correction="none"), "code")
+    assert first["Test Used"] == MONTE_CARLO_TEST
+    assert first["P-Value"] == pytest.approx(MONTE_CARLO_REACHED / 772, abs=1e-12)
+    monkeypatch.setattr("biostats.missing.MONTE_CARLO_CELLS", 10_000)  # 8 tables a batch
+    again = _row(scan_missingness_dependencies(df, targets=["lab"], correction="none"), "code")
+    assert again["P-Value"] == first["P-Value"]
+
+
+def _many_levels() -> pd.DataFrame:
+    """About 570 codes among 2,000 rows, and a laboratory value missing in a fifth of them, whatever the code."""
     rng = np.random.default_rng(2)
     code = rng.integers(0, 600, size=2_000).astype(str)
     lab = rng.normal(size=2_000)
     lab[rng.random(2_000) < 0.2] = np.nan
-    df = pd.DataFrame({"code": code, "lab": lab})
-    first = _row(scan_missingness_dependencies(df, targets=["lab"], correction="none"), "code")
-    assert first["Test Used"] == MONTE_CARLO_TEST
-    monkeypatch.setattr("biostats.missing.MONTE_CARLO_CELLS", 10_000)  # 8 tables a batch
-    again = _row(scan_missingness_dependencies(df, targets=["lab"], correction="none"), "code")
-    assert again["P-Value"] == first["P-Value"]
+    return pd.DataFrame({"code": code, "lab": lab})
+
+
+def _counted(rows: list[int], missing: list[int]) -> pd.DataFrame:
+    """A table of two columns from each level's rows and, of them, those where the target is missing."""
+    return pd.DataFrame(
+        {False: [r - k for r, k in zip(rows, missing, strict=True)], True: missing},
+        index=[f"level_{i}" for i in range(len(rows))],
+    )
+
+
+def _crossed(df: pd.DataFrame, predictor: str, target: str = "lab") -> pd.DataFrame:
+    return pd.crosstab(df[predictor].astype(str).to_numpy(), df[target].isna().to_numpy())
+
+
+# Tables the engine draws, by what SciPy gives each with every table drawn: under 0.05, just under, just above, above
+_FIVE = [2, 3, 5, 10, 20]
+_REFERENCE_TABLES = {
+    "an association: 0.0065": lambda: _counted(_FIVE, [2, 2, 1, 2, 1]),
+    "the smallest p-value: 0.0001": lambda: pd.DataFrame(
+        {False: [0] * 3 + [1] * 97, True: [20] * 3 + [0] * 97}
+    ),
+    "just under 0.05: 0.0496": lambda: _counted(_FIVE, [0, 2, 1, 4, 1]),
+    "just above 0.05: 0.0507": lambda: _counted(_FIVE, [2, 1, 1, 2, 2]),
+    "ten levels, eight of one row: 0.3476": lambda: _crossed(_sparse(), "site"),
+    "about 570 levels: 0.6728": lambda: _crossed(_many_levels(), "code"),
+    "no association at all: 0.9139": lambda: _counted(_FIVE, [1, 1, 1, 2, 3]),
+}
+
+
+def _scipys(table: pd.DataFrame):
+    """
+    The reference the engine's drawing is held to: SciPy's ``monte_carlo_test`` of Pearson's statistic over all 9,999
+    random tables, drawn by Patefield's algorithm from the application's seed and the table's counts, the rows in the
+    order of their counts. In batches of 1,000 tables, which are not the engine's. Its result holds the p-value, the
+    table's statistic and the statistic of each random table in the order drawn.
+    """
+    counts = table.to_numpy().astype(np.int64)
+    counts = counts[np.lexsort(counts.T[::-1])]
+    margins = counts.sum(axis=1), counts.sum(axis=0)
+    expected = stats.contingency.expected_freq(counts).ravel()
+    rng = np.random.default_rng(np.random.SeedSequence([RANDOM_STATE, *counts.ravel().tolist()]))
+
+    def draw(size: tuple[int, int]) -> np.ndarray:
+        tables = stats.random_table.rvs(
+            *margins, size=size[0], method="patefield", random_state=rng
+        )
+        return tables.reshape(size)
+
+    def pearson(tables: np.ndarray, axis: int) -> np.ndarray:
+        return np.sum((tables - expected) ** 2 / expected, axis=axis)
+
+    return stats.monte_carlo_test(
+        counts.ravel(),
+        draw,
+        pearson,
+        alternative="greater",
+        n_resamples=MONTE_CARLO_TABLES,
+        batch=1_000,
+    )
+
+
+def _scipys_own(table: pd.DataFrame) -> float:
+    """
+    SciPy's Monte Carlo chi-square test, whole: ``chi2_contingency`` with a ``MonteCarloMethod`` builds the draws, the
+    statistic and the count itself, where :func:`_scipys` gives SciPy's counting loop the engine's recipe typed again
+    (an error in the recipe would be typed on both sides). Given the rows in the engine's order and the engine's seed.
+    """
+    counts = table.to_numpy().astype(np.int64)
+    counts = counts[np.lexsort(counts.T[::-1])]
+    rng = np.random.default_rng(np.random.SeedSequence([RANDOM_STATE, *counts.ravel().tolist()]))
+    method = stats.MonteCarloMethod(n_resamples=MONTE_CARLO_TABLES, batch=1_000, rng=rng)
+    return float(stats.chi2_contingency(counts, correction=False, method=method).pvalue)
+
+
+@pytest.mark.parametrize("name", list(_REFERENCE_TABLES))
+def test_a_drawing_that_runs_to_its_end_gives_scipys_p_value(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Without the rule to stop (more tables to reach than are drawn), every table has SciPy's p-value, to the bit: that
+    of its counting loop given the engine's draws and statistic, and that of its own Monte Carlo chi-square test,
+    which builds both itself.
+    """
+    table = _REFERENCE_TABLES[name]()
+    reference = float(_scipys(table).pvalue)
+    assert reference == pytest.approx(float(name.rsplit(": ", 1)[1]), abs=1e-12)
+    monkeypatch.setattr("biostats.missing.MONTE_CARLO_REACHED", MONTE_CARLO_TABLES + 1)
+    p = _monte_carlo_p(table)
+    assert p == reference
+    own = _scipys_own(table)
+    if name.startswith("about 570 levels"):
+        # left to choose, SciPy draws this table by Boyett's algorithm (more cells than n / log(n + 1)): other tables
+        # with the same margins, so another estimate of the same p-value, within 4 standard errors of the difference.
+        # A release of SciPy that chose otherwise would move a table from one assertion to the other
+        assert own != p
+        assert abs(own - p) <= 4 * np.sqrt(2 * p * (1 - p) / MONTE_CARLO_TABLES)
+    else:
+        # five of these six tables are drawn by Patefield's algorithm on both sides, the same tables; the table of
+        # the smallest p-value is drawn by Boyett's, and is equal because no random table reaches its statistic under
+        # either: 1 / 10,000
+        assert own == p
+
+
+@pytest.mark.parametrize("name", list(_REFERENCE_TABLES))
+def test_a_drawing_stops_at_the_500th_of_scipys_tables_that_reaches_the_statistic(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Besag and Clifford's rule, read on SciPy's own random tables in the order it drew them. Fewer than 500 of the
+    9,999 reach the table's statistic: the engine gives SciPy's p-value to the bit, at or under 0.05. 500 or more do:
+    it gives 500 over the place of the 500th, above 0.05, and has drawn no batch beyond that table's. So no p-value
+    changes side of 0.05, and one under 0.05 rests on every table.
+    """
+    table = _REFERENCE_TABLES[name]()
+    reference = _scipys(table)
+    # SciPy's comparison: a random table reaches the statistic within 100 machine epsilons of it
+    tolerance = abs(np.finfo(reference.statistic.dtype).eps * 100 * reference.statistic)
+    reaching = np.flatnonzero(reference.null_distribution >= reference.statistic - tolerance)
+    assert float(reference.pvalue) == (len(reaching) + 1) / (MONTE_CARLO_TABLES + 1)
+    drawn = _drawings(monkeypatch)
+    p = _monte_carlo_p(table)
+    tables = sum(size for size, _, _ in drawn)
+    if len(reaching) < MONTE_CARLO_REACHED:
+        assert p == float(reference.pvalue) <= 0.05
+        assert tables == MONTE_CARLO_TABLES
+    else:
+        place = int(reaching[MONTE_CARLO_REACHED - 1]) + 1
+        assert p == MONTE_CARLO_REACHED / place > 0.05
+        assert place <= tables < place + MONTE_CARLO_REACHED
+    assert (p < 0.05) == (float(reference.pvalue) < 0.05)
+    assert name.startswith("just") == (0.049 < float(reference.pvalue) < 0.051)
+
+
+@pytest.mark.parametrize("name", list(mc.TABLES))
+def test_a_drawn_p_value_meets_another_librarys_draws(name: str) -> None:
+    """
+    The reference set by another library and another algorithm than the engine's: for a table of two columns with
+    both margins fixed, the counts of one column are multivariate hypergeometric, which NumPy draws (the engine draws
+    by SciPy's ``random_table``, Patefield's algorithm). Over 200,000 tables, on nine tables of up to 10 levels and
+    1,206 rows, three of them the tutorial's: the engine's p-value, of all 9,999 tables or of a drawing that stops,
+    is an estimate of the same exact p-value. The exact enumeration holds tables of 40 rows only, and R's 1,000,000
+    tables are compared once its values are in the repository (test_montecarlo_r_parity.py).
+    """
+    rows, missing = mc.TABLES[name]
+    counts = mc.counts(rows, missing)
+    assert _drawn(counts.shape, stats.contingency.expected_freq(counts))  # a table the scan draws
+    p = _monte_carlo_p(pd.DataFrame(counts))
+    numpys, its_error = mc.numpys(rows, missing)
+    assert mc.meets(p, numpys, its_error), (p, numpys, its_error)
+    if not name.startswith("five levels, just"):
+        # the seven others are 16 standard errors or more from 0.05; of the two near it, the estimates of the table
+        # just above 0.05 would fall on one side 58 times in 100 under other draws, which says nothing of the engine
+        assert (p > 0.05) == (numpys > 0.05)
+
+
+LONG = 199_999  # the tables of a long drawing: with the observed one, as many as NumPy's
+
+
+@pytest.mark.parametrize("name", list(mc.TABLES))
+def test_a_long_drawing_meets_another_librarys_draws(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    The engine's own drawing made long: 199,999 tables and no rule to stop, against NumPy's 200,000. The comparison
+    above rests on the application's 9,999 tables at most, and sees an error of a p-value only beyond 4 to 5 of the
+    engine's own standard errors: a fifth of a p-value near 0.05, half of one near 0.007. Over a long drawing the
+    same code (the draws, the statistic, the tolerance for ties, the batches) is held to 1% of a p-value of 0.6, 6% of
+    one near 0.05 and 15% of one near 0.007, within 4 standard errors of the difference.
+    """
+    monkeypatch.setattr("biostats.missing.MONTE_CARLO_TABLES", LONG)
+    monkeypatch.setattr("biostats.missing.MONTE_CARLO_REACHED", LONG + 1)
+    drawn = _drawings(monkeypatch)
+    rows, missing = mc.TABLES[name]
+    p = _monte_carlo_p(pd.DataFrame(mc.counts(rows, missing)))
+    assert sum(size for size, _, _ in drawn) == LONG  # the long drawing itself, to its last table
+    numpys, its_error = mc.numpys(rows, missing)
+    assert abs(p - numpys) <= 4 * hypot(sqrt(p * (1 - p) / LONG), its_error), (p, numpys, its_error)
+
+
+@pytest.mark.parametrize("name", [name for name, (rows, _) in mc.TABLES.items() if rows == mc.FIVE])
+def test_another_librarys_draws_meet_the_exact_p_value(name: str) -> None:
+    """
+    The reference is itself held where an exact p-value exists: NumPy's 200,000 tables, within 4 standard errors of
+    the enumeration's p-value on the five tables of 40 rows. A reference and an engine wrong in the same way would
+    agree with each other, and not with it.
+    """
+    rows, missing = mc.TABLES[name]
+    exact = _exact_p(list(rows), list(missing))
+    numpys, _ = mc.numpys(rows, missing)
+    assert abs(numpys - exact) <= 4 * sqrt(exact * (1 - exact) / 200_000), (numpys, exact)
+
+
+def test_two_estimates_of_one_p_value_are_told_from_two_p_values() -> None:
+    """The rule the comparisons with NumPy and with R use (``meets``), on values whose answer is known."""
+    # every table drawn, 219 of them reaching the statistic: 0.0220 beside a reference of 0.0199, not beside 0.0300
+    assert mc.meets(0.0220, 0.0199, 0.0003) and not mc.meets(0.0220, 0.0300, 0.0003)
+    assert not mc.meets(0.0220, 0.0140, 0.0003)
+    # stopped at the 842nd table: 0.5938 beside 0.62, not beside 0.70 nor beside 0.50
+    stopped = MONTE_CARLO_REACHED / 842
+    assert mc.meets(stopped, 0.6207, 0.0005)
+    assert not mc.meets(stopped, 0.70, 0.0005) and not mc.meets(stopped, 0.50, 0.0005)
+    # far under the floor, exact 3 in a million: one random table reaching the statistic has a chance of 3%, and
+    # gives 0.0002, which 4 standard errors of the difference refuse; twenty of them have none
+    floor = 1 / (MONTE_CARLO_TABLES + 1)
+    assert mc.meets(floor, 3e-6, 1.7e-6) and mc.meets(2 * floor, 3e-6, 1.7e-6)
+    assert not mc.meets(21 * floor, 3e-6, 1.7e-6)
+    # an exact reference, without error
+    assert mc.meets(0.0075, _exact_p(_FIVE, [2, 2, 1, 2, 1]), 0.0)
+    assert mc.TABLES["five levels, an association"] == (tuple(_FIVE), (2, 2, 1, 2, 1))
+    # the reference's own error counts: 0.68 known to 0.02 holds a p-value of 0.5938, known to 0.002 it does not
+    assert mc.meets(stopped, 0.68, 0.02) and not mc.meets(stopped, 0.68, 0.002)
+    # the tail is that of 4 standard errors: beside an exact 0.0220 (220 tables of 9,999 awaited), 264 tables are 3
+    # standard errors away and are taken, 293 are 5 away and are not
+    assert mc.meets(0.0265, 0.0220, 0.0) and not mc.meets(0.0294, 0.0220, 0.0)
+    # and to the count: beside 3 in a million, three tables reaching the statistic are taken, four are not
+    assert mc.meets(4 * floor, 3e-6, 1.7e-6) and not mc.meets(5 * floor, 3e-6, 1.7e-6)
+
+
+def _where_a_drawing_ends() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Every point where a drawing can end, as (tables reaching the statistic, tables drawn), with the p-value the engine
+    gives there: stopped at its 500th table that reaches the statistic, the 500th to the 9,999th drawn; or at 9,999
+    tables with 0 to 499 of them reaching it.
+    """
+    stopped = np.arange(MONTE_CARLO_REACHED, MONTE_CARLO_TABLES + 1)
+    fewer = np.arange(MONTE_CARLO_REACHED)
+    reached = np.concatenate([np.full(len(stopped), MONTE_CARLO_REACHED), fewer])
+    drawn = np.concatenate([stopped, np.full(len(fewer), MONTE_CARLO_TABLES)])
+    p = np.array([_sequential_p(int(r), int(n)) for r, n in zip(reached, drawn, strict=True)])
+    return reached, drawn, p
+
+
+def test_the_p_value_given_where_a_drawing_ends_is_the_valid_one() -> None:
+    """
+    The property that makes a p-value of a drawing that can stop early a p-value (Besag and Clifford 1991; Fay, Kim
+    and Hachey 2007): when the share of the random tables that reach the statistic is uniform between 0 and 1, as a
+    continuous statistic's is under the null hypothesis, the p-value given is at or below each value it can take
+    exactly that often. Computed exactly over the 10,000 points where a drawing can end: one stopped at the n-th table
+    has probability 500 / (n (n + 1)), one that drew every table with k of them reaching the statistic 1 / 10,000.
+    """
+    reached, drawn, p = _where_a_drawing_ends()
+    probability = np.where(
+        reached == MONTE_CARLO_REACHED,
+        MONTE_CARLO_REACHED / (drawn * (drawn + 1.0)),
+        1 / (MONTE_CARLO_TABLES + 1),
+    )
+    assert probability.sum() == pytest.approx(1, abs=1e-12)
+    # the two formulas are SciPy's distributions under a uniform share: the tables drawn beyond the 500th that reaches
+    # the statistic are beta negative binomial, those that reach it among 9,999 beta binomial
+    scipys = np.where(
+        reached == MONTE_CARLO_REACHED,
+        stats.betanbinom.pmf(drawn - MONTE_CARLO_REACHED, MONTE_CARLO_REACHED, 1, 1),
+        stats.betabinom.pmf(reached, MONTE_CARLO_TABLES, 1, 1),
+    )
+    np.testing.assert_allclose(scipys, probability, rtol=1e-9, atol=0)
+    order = np.argsort(p, kind="stable")
+    assert len(np.unique(p)) == len(p) == MONTE_CARLO_TABLES + 1  # no two ends share a p-value
+    np.testing.assert_allclose(np.cumsum(probability[order]), p[order], rtol=0, atol=1e-12)
+    # the p-values a drawing of every table gave, 1 / 10,000 to 500 / 10,000, are kept; the others are above 0.05
+    np.testing.assert_allclose(
+        p[order][:MONTE_CARLO_REACHED] * (MONTE_CARLO_TABLES + 1),
+        np.arange(1, MONTE_CARLO_REACHED + 1),
+        rtol=0,
+        atol=1e-9,
+    )
+    assert p[order][MONTE_CARLO_REACHED] == MONTE_CARLO_REACHED / MONTE_CARLO_TABLES > 0.05
+    # 500 is the smallest number of tables to reach that stops no drawing at or under 0.05: with 499, one stops at
+    # 499 / 9,999, under 0.05
+    assert MONTE_CARLO_REACHED == 500
+    assert (
+        (MONTE_CARLO_REACHED - 1) / MONTE_CARLO_TABLES
+        < 0.05
+        < MONTE_CARLO_REACHED / MONTE_CARLO_TABLES
+    )
+
+
+def test_the_p_value_keeps_its_error_rate_on_a_table_of_few_rows() -> None:
+    """
+    A statistic of few values, with ties: the five levels of 40 rows with 8 gaps, every table with those margins
+    enumerated with its hypergeometric probability and its exact p-value. Given a table, the tables drawn until the
+    500th reaches its statistic are negative binomial and those that reach it among 9,999 binomial: the chance that
+    the engine's p-value is at or under a level, summed over the tables, is no more than the level, at every level.
+    """
+    rows, gaps = _FIVE, 8
+    total = sum(rows)
+    share = gaps / total
+    cells = np.array(
+        [c for c in itertools.product(*(range(r + 1) for r in rows)) if sum(c) == gaps], dtype=float
+    )
+    sizes = np.array(rows, dtype=float)
+    statistic = ((cells - sizes * share) ** 2 / (sizes * share)).sum(axis=1) + (
+        ((sizes - cells) - sizes * (1 - share)) ** 2 / (sizes * (1 - share))
+    ).sum(axis=1)
+    chance = np.array(
+        [np.prod([comb(r, int(k)) for r, k in zip(rows, c, strict=True)]) for c in cells],
+        dtype=float,
+    ) / comb(total, gaps)
+    assert chance.sum() == pytest.approx(1, abs=1e-12)
+    # each table's exact p-value: the chance of a table at least as far from independence
+    exact = np.array([chance[statistic >= s - 1e-9].sum() for s in statistic]).clip(max=1.0)
+    reached, drawn, p = _where_a_drawing_ends()
+    stopped = reached == MONTE_CARLO_REACHED
+    # for each table (a row), the chance that its drawing ends at each of the 10,000 points (a column)
+    ends = np.empty((len(exact), len(p)))
+    for i, e in enumerate(exact):
+        ends[i, stopped] = stats.nbinom.pmf(
+            drawn[stopped] - MONTE_CARLO_REACHED, MONTE_CARLO_REACHED, e
+        )
+        ends[i, ~stopped] = stats.binom.pmf(reached[~stopped], MONTE_CARLO_TABLES, e)
+    np.testing.assert_allclose(ends.sum(axis=1), 1, rtol=0, atol=1e-9)
+    at_or_under = {
+        level: float(chance @ ends[:, p <= level].sum(axis=1))
+        for level in (0.0001, 0.001, 0.01, 0.025, 0.05, 0.0501, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0)
+    }
+    assert all(rate <= level + 1e-9 for level, rate in at_or_under.items()), at_or_under
+    # and at each of the 10,000 values the p-value can take, not at these twelve levels alone
+    order = np.argsort(p)
+    assert (np.cumsum((chance @ ends)[order]) <= p[order] + 1e-9).all()
+    # and the rate is not kept by rejecting less: at 0.05, a table whose exact p-value is under 0.045 is under 0.05
+    # in 99 drawings of 100, and the tables are under 0.05 as often as their exact p-values are, within the share of
+    # the tables whose exact p-value is between 0.045 and 0.055
+    assert at_or_under[0.05] >= 0.99 * float(chance[exact <= 0.045].sum())
+    near = float(chance[(exact > 0.045) & (exact <= 0.055)].sum())
+    assert abs(at_or_under[0.05] - float(chance[exact <= 0.05].sum())) <= near + 1e-3
+
+
+def _associated() -> pd.DataFrame:
+    """
+    100 levels among 314 rows, three of 40 rows where the laboratory value is missing in every row: no random table
+    reaches the statistic, and all 9,999 are drawn, in 20 batches.
+    """
+    level = np.repeat([f"level_{i}" for i in range(100)], [40] * 3 + [2] * 97)
+    lab = np.array([np.nan] * 120 + [1.0] * 194)
+    return pd.DataFrame({"level": level, "lab": lab, "x": np.arange(314.0)})
+
+
+def test_the_progress_is_given_from_within_a_drawing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    A drawing of thousands of levels runs for seconds: the progress was given between two tests only, every tenth,
+    so that a page could neither show the work nor end it. It is given by the time passed, also between two batches of
+    a drawing, and never steps back. It counts work, not tests, so that it follows the time: a pair of variables counts
+    PAIR_WORK, and a table that is drawn one more for each of its levels, done by the part of its drawing done: here
+    the share of its tables drawn, as none reaches the statistic (counted in tests, the drawing of 100 levels was half
+    of this scan's progress; it is 100 parts of 104).
+    """
+    monkeypatch.setattr("biostats.missing.PROGRESS_SECONDS", 0.0)  # every time it can be given
+    seen: list[float] = []
+    result = scan_missingness_dependencies(
+        _associated(), ["lab"], ["level", "x"], progress_callback=seen.append, correction="none"
+    )
+    assert _row(result, "level")["P-Value"] == 1 / (MONTE_CARLO_TABLES + 1)
+    assert seen == sorted(seen) and seen[0] == 0.0 and seen[-1] == 1.0
+    # the work: two pairs, and the 100 levels of the one table drawn, in 20 batches
+    total = 2 * PAIR_WORK + 100
+    within = [share for share in seen if 0 < share <= 100 / total]
+    assert len(within) == 20
+    assert within[0] == pytest.approx(100 * MONTE_CARLO_REACHED / MONTE_CARLO_TABLES / total)
+    assert within[-1] == pytest.approx(100 / total)
+    # then the second pair begins, the first one done: its own work and its table's levels
+    assert seen[21:] == [pytest.approx((PAIR_WORK + 100) / total), 1.0]
+    # a scan that draws nothing counts its pairs
+    seen.clear()
+    scan_missingness_dependencies(
+        _later_gaps(), ["lab"], ["visit", "lab"], progress_callback=seen.append
+    )
+    assert seen == [0.0, 0.5, 1.0]
+    # the tables to draw are looked for only when a caller follows the progress
+    with monkeypatch.context() as patch:
+        patch.setattr("biostats.missing._drawn_levels", lambda *args: 1 / 0)
+        assert len(scan_missingness_dependencies(_associated(), ["lab"], ["x"]).table) == 1
+    # by the time passed: with a year between two, the scan gives its end only
+    monkeypatch.setattr("biostats.missing.PROGRESS_SECONDS", 3.0e7)
+    seen.clear()
+    scan_missingness_dependencies(
+        _associated(), ["lab"], ["level", "x"], progress_callback=seen.append
+    )
+    assert seen == [1.0]
+
+
+def test_a_drawing_that_stops_early_is_followed_by_the_tables_that_reach_the_statistic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A drawing ends at the 500th table that reaches the statistic, or at the 9,999th drawn: its part done is the fuller
+    of the two counts. Followed by the tables drawn alone, a drawing that stops at its 772nd table stood at 7% of its
+    work, then at its end. The tables that reach the statistic are read here on SciPy's own, in the order it drew
+    them.
+    """
+    monkeypatch.setattr("biostats.missing.PROGRESS_SECONDS", 0.0)
+    df = _many_levels()
+    reference = _scipys(_crossed(df, "code"))
+    tolerance = abs(np.finfo(reference.statistic.dtype).eps * 100 * reference.statistic)
+    reaching = np.flatnonzero(reference.null_distribution >= reference.statistic - tolerance)
+    place = int(reaching[MONTE_CARLO_REACHED - 1]) + 1
+    assert place == 772
+    (table,) = drawn_tables(df, ["lab"], ["code"])
+    total = PAIR_WORK + table.levels
+    drawn = _drawings(monkeypatch)
+    seen: list[float] = []
+    result = scan_missingness_dependencies(
+        df, ["lab"], ["code"], progress_callback=seen.append, correction="none"
+    )
+    # followed or not, the drawing gives the same p-value: 500 over the place of the 500th table
+    assert _row(result, "code")["P-Value"] == MONTE_CARLO_REACHED / place
+    # the batches before the one where the drawing stops: the progress is given after each
+    batch = drawn[0][0]
+    ends = [batch * i for i in range(1, len(drawn))]
+    assert len(ends) == 4 and ends[-1] < place <= ends[-1] + batch
+    reached = [int((reaching < n).sum()) for n in ends]
+    assert seen[0] == 0.0 and seen[-1] == 1.0 and seen == sorted(seen)
+    assert seen[1:-1] == [
+        pytest.approx(table.levels * k / MONTE_CARLO_REACHED / total) for k in reached
+    ]
+    # nine tenths of the drawing done at its last batch but one, where the tables drawn are 7% of the 9,999
+    assert reached[-1] / MONTE_CARLO_REACHED > 0.85 and ends[-1] / MONTE_CARLO_TABLES < 0.08
+    # and a drawing that no table ends early is followed by its tables drawn: the fuller count is theirs
+    seen.clear()
+    monkeypatch.setattr("biostats.missing.MONTE_CARLO_REACHED", MONTE_CARLO_TABLES + 1)
+    scan_missingness_dependencies(
+        df, ["lab"], ["code"], progress_callback=seen.append, correction="none"
+    )
+    within = seen[1:-1]
+    assert len(within) == -(-MONTE_CARLO_TABLES // batch)
+    assert within[0] == pytest.approx(table.levels * batch / MONTE_CARLO_TABLES / total)
+    assert within[-1] == pytest.approx(table.levels / total)
+
+
+def test_a_pair_weighs_by_the_rows_and_a_drawing_by_its_levels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A pair's time grows with the rows, a drawing's does not: a pair counts PAIR_WORK for each PAIR_ROWS rows, and
+    PAIR_WORK at least. Counted alike at any size, a scan of 30 pairs and two drawings among 100,000 rows showed 49% at
+    a quarter of its time. Here 40,000 rows: each of the two pairs counts 4, beside the 100 levels of the table drawn.
+    """
+    monkeypatch.setattr("biostats.missing.PROGRESS_SECONDS", 0.0)
+    rows = 2 * PAIR_ROWS
+    rng = np.random.default_rng(5)
+    level = np.repeat(
+        [f"level_{i}" for i in range(100)],
+        [2] * 97 + [(rows - 194) // 3] * 2 + [rows - 194 - 2 * ((rows - 194) // 3)],
+    )
+    lab = rng.normal(size=rows)
+    lab[rng.random(rows) < 0.1] = np.nan
+    frame = pd.DataFrame({"level": level, "lab": lab, "x": rng.normal(size=rows)})
+    assert drawn_tables(frame, ["lab"], ["level", "x"]) == [DrawnTable("lab", "level", 100)]
+    seen: list[float] = []
+    scan_missingness_dependencies(frame, ["lab"], ["level", "x"], progress_callback=seen.append)
+    pair = PAIR_WORK * rows / PAIR_ROWS
+    total = 2 * pair + 100
+    assert pair == 4 and seen == sorted(seen) and seen[0] == 0.0 and seen[-1] == 1.0
+    # the second pair begins once the first is done, its own work and its table's levels: 104 of 108, not 102 of 104
+    assert seen[-2] == pytest.approx((pair + 100) / total)
+    assert all(share <= 100 / total + 1e-12 for share in seen[1:-2])
+    # and the size of a frame under PAIR_ROWS rows plays no part
+    seen.clear()
+    scan_missingness_dependencies(
+        _later_gaps(), ["lab"], ["visit", "lab"], progress_callback=seen.append
+    )
+    assert seen == [0.0, 0.5, 1.0]
+
+
+def test_a_date_read_for_the_scan_is_neither_in_its_plan_nor_in_its_progress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Dates held as text on 40 days among 400 rows are, as text, a sparse table of 40 levels, which a scan draws. Read as
+    dates they are compared as a time, and nothing is drawn: the plan and the progress read the same dates as the scan.
+    Without them the line before a run named the column and the bar weighed its 40 levels.
+    """
+    rng = np.random.default_rng(11)
+    days = pd.date_range("2022-01-01", periods=40, freq="D")[rng.integers(0, 40, size=400)]
+    lab = rng.normal(size=400)
+    lab[rng.random(400) < 0.25] = np.nan
+    frame = pd.DataFrame(
+        {"visit": days.strftime("%d/%m/%Y"), "lab": lab, "x": rng.normal(size=400)}
+    )
+    read = {"visit": pd.Series(days, index=frame.index)}
+    assert frame["visit"].nunique() == 40
+    assert drawn_tables(frame, ["lab"], ["visit"]) == [DrawnTable("lab", "visit", 40)]
+    assert drawn_tables(frame, ["lab"], ["visit"], dates=read) == []
+    as_text = scan_missingness_dependencies(frame, ["lab"], ["visit"], cooccurrence=False)
+    assert _row(as_text, "visit")["Test Used"] == MONTE_CARLO_TEST
+    monkeypatch.setattr("biostats.missing.PROGRESS_SECONDS", 0.0)
+    seen: list[float] = []
+    result = scan_missingness_dependencies(
+        frame, ["lab"], ["visit", "x"], dates=read, progress_callback=seen.append
+    )
+    assert MONTE_CARLO_TEST not in set(result.table["Test Used"])
+    assert seen == [0.0, 0.5, 1.0]  # two pairs, and no level of a drawing
+
+
+class _Stopped(BaseException):
+    """What a page raises to end its script, as Streamlit's Stop: not an ``Exception``."""
+
+
+@pytest.mark.parametrize("raised", [_Stopped, RuntimeError])
+def test_a_scan_ends_where_its_callback_ends_it(
+    raised: type[BaseException], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Within a drawing, at the batch under way: Streamlit raises its Stop from the message a progress bar sends, and
+    the scan lets it through. An error of the callback is the caller's too: it is not listed as a test that failed
+    while the scan runs on.
+    """
+    monkeypatch.setattr("biostats.missing.PROGRESS_SECONDS", 0.0)
+    drawn = _drawings(monkeypatch)
+    calls: list[float] = []
+
+    def callback(share: float) -> None:
+        calls.append(share)
+        if len(calls) == 3:  # before the test, after its first batch, then after its second
+            raise raised
+
+    with pytest.raises(raised):
+        scan_missingness_dependencies(_associated(), ["lab"], ["level"], progress_callback=callback)
+    assert [size for size, _, _ in drawn] == [MONTE_CARLO_REACHED] * 2 and len(calls) == 3
+
+
+def _mixed() -> tuple[pd.DataFrame, dict[str, pd.Series]]:
+    """
+    Predictors of each kind beside two targets: a sparse text, a text that is not sparse, an identifier, True/False, a
+    number, a date, a date held as text that the caller reads, and a text recorded in too few rows.
+    """
+    rng = np.random.default_rng(21)
+    n = 400
+    frame = pd.DataFrame(
+        {
+            "ward": rng.choice([f"w{i}" for i in range(60)], size=n),
+            "arm": rng.choice(["a", "b", "c"], size=n),
+            "id": [f"p{i:04d}" for i in range(n)],
+            "smoker": rng.random(n) < 0.3,
+            "age": rng.normal(60, 10, size=n),
+            "visit": pd.date_range("2023-01-01", periods=n, freq="D"),
+            "seen": pd.date_range("2022-01-01", periods=n, freq="D").strftime("%d/%m/%Y"),
+            "note": [f"n{i % 4}" if i < 8 else None for i in range(n)],
+        }
+    )
+    for name, share in (("lab", 0.25), ("scan", 0.1), ("full", 0.0)):
+        value = rng.normal(size=n)
+        value[rng.random(n) < share] = np.nan
+        frame[name] = value
+    frame["none"] = np.nan
+    read = {"seen": pd.to_datetime(frame["seen"], format="%d/%m/%Y")}
+    return frame, read
+
+
+def test_the_tables_a_scan_will_draw_are_found_before_it_runs() -> None:
+    """
+    By the scan's own rules, without a draw: the plan names the tables whose test the scan then reads "Monte Carlo",
+    no other, with the levels of each. A date the caller reads is not crossed, nor is one the frame holds.
+    """
+    frame, read = _mixed()
+    targets = ["lab", "scan", "full", "none"]
+    predictors = [c for c in frame.columns if c not in ("full", "none")]
+    plan = drawn_tables(frame, targets, predictors, dates=read)
+    table = scan_missingness_dependencies(
+        frame, targets, predictors, dates=read, correction="none"
+    ).table
+    drawn = table[table["Test Used"] == MONTE_CARLO_TEST]
+    assert sorted((t.target, t.predictor) for t in plan) == sorted(
+        zip(drawn["Target Variable"], drawn["Predictor Variable"], strict=True)
+    )
+    assert plan == [DrawnTable("lab", "ward", 60), DrawnTable("scan", "ward", 60)]
+    # read as text, the dates held as text are 400 values among 400 rows, an identifier: nothing more is drawn
+    assert drawn_tables(frame, targets, predictors) == plan
+    # by default the targets are the columns with a gap and the predictors every column, as the scan's
+    assert drawn_tables(frame, dates=read) == drawn_tables(
+        frame, [c for c in frame.columns if frame[c].isna().any()], list(frame.columns), dates=read
+    )
+    assert drawn_tables(_sparse(), ["lab"]) == [DrawnTable("lab", "site", 10)]
+    assert drawn_tables(_many_levels()) == [DrawnTable("lab", "code", 573)]
+    assert drawn_tables(_later_gaps()) == []
+    with pytest.raises(ValueError, match="the dates given for 'seen' are not datetimes"):
+        drawn_tables(frame, targets, predictors, dates={"seen": frame["seen"]})
+
+
+@pytest.mark.parametrize("text_gaps", [0.0, 0.2])
+@pytest.mark.parametrize("seed", range(6))
+def test_the_plan_from_the_margins_is_the_scans_own(seed: int, text_gaps: float) -> None:
+    """
+    The plan reads Cochran's rule on the expected counts its margins give, without crossing a table; the scan crosses
+    each table and reads the rule on SciPy's expected counts. On frames of texts of 2 to 60 levels, some of them of
+    one row, under several shares of gaps: the tables planned are the rows the scan gives a Monte Carlo p-value. With
+    every text recorded, and with a fifth of each missing: the scan's table leaves those rows out, and so must the
+    margins.
+    """
+    rng = np.random.default_rng(seed)
+    rows = 300
+    frame = pd.DataFrame(
+        {
+            f"text_{levels}": rng.choice(
+                [f"v{i}" for i in range(levels)], size=rows, p=rng.dirichlet(np.full(levels, 0.6))
+            )
+            for levels in (2, 3, 5, 12, 30, 60)
+        }
+    )
+    for share in (0.03, 0.1, 0.3, 0.6):
+        values = rng.normal(size=rows)
+        values[rng.random(rows) < share] = np.nan
+        frame[f"lab_{share}"] = values
+    if text_gaps:
+        gaps = np.random.default_rng(100 + seed)
+        for name in [name for name in frame.columns if name.startswith("text_")]:
+            frame.loc[gaps.random(rows) < text_gaps, name] = np.nan
+    targets = [name for name in frame.columns if name.startswith("lab_")]
+    predictors = [name for name in frame.columns if name.startswith("text_")]
+    planned = {
+        (table.target, table.predictor) for table in drawn_tables(frame, targets, predictors)
+    }
+    table = scan_missingness_dependencies(frame, targets, predictors, cooccurrence=False).table
+    drawn = table[table["Test Used"] == MONTE_CARLO_TEST]
+    assert planned == set(zip(drawn["Target Variable"], drawn["Predictor Variable"], strict=True))
+    assert planned and len(planned) < len(table)  # some are drawn and some are not
+
+
+def test_the_plan_leaves_out_the_rows_where_the_predictor_is_missing() -> None:
+    """
+    The scan's table holds only the rows where the predictor is recorded, and so do the plan's margins: the levels'
+    rows, the target's gaps and the rows they are divided by. A text of three levels recorded in 50 of 100 rows (20,
+    15 and 15), the target missing in 26 of those 50: over the 50 rows every expected count is 7.2 or more, the scan
+    gives the chi-square and the plan lists nothing. Divided by all 100 rows, five of the six counts would fall under
+    5: the line before a run would name a table that is not drawn, and the bar would weigh its levels.
+    """
+    text = ["a"] * 20 + ["b"] * 15 + ["c"] * 15 + [None] * 50
+    lab = np.arange(100, dtype=float)
+    lab[[*range(0, 20, 2), *range(20, 35, 2), *range(35, 50, 2)]] = (
+        np.nan
+    )  # 10, 8 and 8 of the three levels
+    lab[50:60] = np.nan  # gaps where the text is missing too: they play no part
+    frame = pd.DataFrame({"text": text, "lab": lab})
+    assert int(frame.loc[frame["text"].notna(), "lab"].isna().sum()) == 26
+    table = scan_missingness_dependencies(frame, ["lab"], ["text"], cooccurrence=False).table
+    assert table["Test Used"].tolist() == ["Chi-square test"]
+    assert drawn_tables(frame, ["lab"], ["text"]) == []
+
+
+def test_the_sources_of_a_drawn_p_value_are_in_the_references() -> None:
+    assert len(MONTE_CARLO_REFERENCES) == 6
+    assert set(MONTE_CARLO_REFERENCES) <= set(REFERENCES.values())
+    assert [reference.split(" (")[0] for reference in MONTE_CARLO_REFERENCES] == [
+        "Cochran WG",
+        "Hope ACA",
+        "Patefield WM",
+        "Besag J, Clifford P",
+        "Fay MP, Kim HJ, Hachey M",
+        "Phipson B, Smyth GK",
+    ]
 
 
 def _table_of(sizes: list[int], gaps: int) -> pd.DataFrame:

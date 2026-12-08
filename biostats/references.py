@@ -45,6 +45,12 @@ REFERENCES: dict[str, str] = {
     "wasserstein2016": "Wasserstein RL, Lazar NA (2016). The ASA statement on p-values: context, process, and purpose. Am Stat 70:129-133.",
     "vonhippel2009": "von Hippel PT (2009). How to impute interactions, squares, and other transformed variables. Sociol Methodol 39:265-291.",
     "bartlett2015": "Bartlett JW, Seaman SR, White IR, Carpenter JR (2015). Multiple imputation of covariates by fully conditional specification: accommodating the substantive model. Stat Methods Med Res 24:462-487.",
+    "cochran1954": "Cochran WG (1954). Some methods for strengthening the common chi-square tests. Biometrics 10:417-451.",
+    "hope1968": "Hope ACA (1968). A simplified Monte Carlo significance test procedure. JRSS B 30:582-598.",
+    "patefield1981": "Patefield WM (1981). Algorithm AS 159: an efficient method of generating random R x C tables with given row and column totals. Appl Stat 30:91-97.",
+    "besag1991": "Besag J, Clifford P (1991). Sequential Monte Carlo p-values. Biometrika 78:301-304.",
+    "fay2007": "Fay MP, Kim HJ, Hachey M (2007). On using truncated sequential probability ratio test boundaries for Monte Carlo implementation of hypothesis tests. J Comput Graph Stat 16:946-967.",
+    "phipson2010": "Phipson B, Smyth GK (2010). Permutation P-values should never be zero: calculating exact P-values when permutations are randomly drawn. Stat Appl Genet Mol Biol 9:Article 39.",
 }
 
 

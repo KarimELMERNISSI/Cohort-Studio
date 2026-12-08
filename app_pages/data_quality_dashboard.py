@@ -1,4 +1,6 @@
 import html
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -13,15 +15,17 @@ from scipy.spatial.distance import squareform
 import utils.analysis_utils as au
 import utils.visualization_utils as vu
 from app_pages.validate_dates import detected_dates
-from biostats import RANDOM_STATE
 from biostats.missing import (
     GAPS,
     MIN_GROUP,
     MIN_OBSERVED,
+    MONTE_CARLO_REACHED,
     MONTE_CARLO_TABLES,
     MONTE_CARLO_TEST,
     VALUES,
+    DrawnTable,
     NotTested,
+    drawn_tables,
     scan_missingness_dependencies,
 )
 from biostats.outliers import UNIVARIATE_METHODS, detect_outliers
@@ -514,18 +518,194 @@ def tests_not_run(clauses: list[LeftOut], one_target: bool = False) -> None:
 
 
 def sparse_said(count: int) -> str:
-    """The note's part on the tables given a Monte Carlo p-value: how many, how their test reads, how it was drawn."""
+    """
+    The note's part on the tables given a Monte Carlo p-value: how many, how their test reads, and what a p-value
+    rests on under and above 0.05, in the order a reader of the table needs them. The seed is in the test's name in
+    the downloaded file, and no longer here: one sentence of 74 words held two colons, and the p-value's floor after
+    a semicolon, far from the p-value.
+    """
     if not count:
         return ""
     one = count == 1
     return (
         f"{count:,} table{'' if one else 's'} larger than 2x2 {'is' if one else 'are'} sparse (an expected count "
-        f"below 1, or more than a fifth of the expected counts below 5): {'its' if one else 'their'} test reads "
-        f'"{MONTE_CARLO_SHOWN}", a p-value drawn from {MONTE_CARLO_TABLES:,} random tables with the same margins (seed '
-        f"{RANDOM_STATE} with {'the' if one else 'each'} table's counts), never below "
-        f"{1 / (MONTE_CARLO_TABLES + 1):.4f}. "
-        f"{'Its' if one else 'Their'} Cramer's V is imprecise."
+        f"below 1, or more than a fifth of the expected counts below 5). {'Its' if one else 'Their'} test reads "
+        f'"{MONTE_CARLO_SHOWN}": a p-value drawn from random tables with the same margins, never below '
+        f"{1 / (MONTE_CARLO_TABLES + 1):.4f}. Under 0.05 it rests on all {MONTE_CARLO_TABLES:,} tables; above 0.05 it "
+        f"rests on fewer and is less precise, as the drawing stops once {MONTE_CARLO_REACHED:,} of them reach the "
+        f"table's chi-square. {'Its' if one else 'Their'} Cramer's V is imprecise."
     )
+
+
+# The time of the tables a run will draw, said before it as a ceiling. A drawing of all 9,999 tables follows the
+# levels of its variable, not the rows: 1.0 to 2.3 ms per level on a laptop (500 to 8,000 levels among 5,000 to
+# 320,000 rows, 2% to 30% of them missing; 1.4 to 2.9 ms in the biostatistician's runs), and 2.6 to 2.9 ms once the
+# laptop had worked for a minute, from the page as from the engine alone. The page counts every table as drawn to its
+# end at 4 ms a level, 250 levels a second, slower than the laptop: its line says what a run can take at most, and a
+# drawing whose p-value is above 0.05 stops early (where the gaps follow nothing, about a fifth of the tables are
+# drawn on average). An order of magnitude read as an estimate: "this can take minutes" stood above a scan of 12
+# seconds. Under SLOW_DRAWS seconds counted the line says nothing (the tutorial's 16 tables of 8 and 10 levels: under
+# a second; 5,000 levels: 5 to 15 seconds on the laptop); beyond LONG_DRAWS it stands in a box, as starting the run is
+# then a decision
+LEVELS_PER_SECOND = 250
+SLOW_DRAWS = 20
+LONG_DRAWS = 120
+_NAMED_DRAWS = 3  # the variables the line names, the longest to draw first
+_CEILINGS = (
+    (30, "half a minute"), (60, "a minute"), (120, "two minutes"), (300, "five minutes"),
+    (600, "ten minutes"), (1800, "half an hour"), (3600, "an hour"),
+)
+
+
+def draw_seconds(tables: list[DrawnTable]) -> float:
+    """The time counted for the tables a run will draw: each drawn to its end, at LEVELS_PER_SECOND."""
+    return sum(table.levels for table in tables) / LEVELS_PER_SECOND
+
+
+def _how_long(seconds: float) -> str:
+    """The first ceiling that holds the time counted: "up to two minutes", never a figure."""
+    return next((f"up to {said}" for limit, said in _CEILINGS if seconds <= limit), "more than an hour")
+
+
+def draws_said(tables: list[DrawnTable], run: str = "scan") -> str:
+    """
+    The line before a run (``run``: "scan" or "analysis") whose sparse tables are slow to test, from the engine's plan
+    (``biostats.missing.drawn_tables``): first how long the run can take at most, then why (how many tables, which
+    variables with how many different values, how many random tables at most), then what ends the run. Names and
+    counts, never a value. Empty when the time counted is under SLOW_DRAWS seconds: most scans draw nothing long.
+    """
+    seconds = draw_seconds(tables)
+    if seconds < SLOW_DRAWS:
+        return ""
+    levels: dict[str, int] = {}
+    targets: dict[str, int] = {}
+    for table in tables:
+        levels[table.predictor] = table.levels
+        targets[table.predictor] = targets.get(table.predictor, 0) + 1
+    # the longest to draw first: a variable's levels by its tables
+    by_work = sorted(levels, key=lambda name: (-levels[name] * targets[name], name))
+    one_target = len({table.target for table in tables}) == 1
+    named = [
+        f"{as_code(name)} ({levels[name]:,} different values)"
+        + ("" if one_target else f" with {targets[name]:,} target{'' if targets[name] == 1 else 's'}")
+        for name in by_work[:_NAMED_DRAWS]
+    ]
+    more = len(by_work) - len(named)
+    if more:
+        named.append(f"{more:,} more variable{'' if more == 1 else 's'}")
+    one = len(tables) == 1
+    return (
+        f"This {run} can take {_how_long(seconds)}, for the Monte Carlo p-value{'' if one else 's'} of "
+        f"{'its sparse table' if one else f'its {len(tables):,} sparse tables'}: {_names(named, str)}. Up to "
+        f"{MONTE_CARLO_TABLES:,} random tables are drawn for {'it' if one else 'each'}, fewer when its p-value is above "
+        f"0.05. While it runs, *{STOP_RUN.format(run=run)}* ends it, and so does any other choice on the page, or "
+        "opening another page."
+    )
+
+
+def draws_line(tables: list[DrawnTable], run: str) -> None:
+    """
+    Above the button of a run, the line of :func:`draws_said` when it has one: a caption up to a ceiling of LONG_DRAWS
+    seconds, a box beyond. As a caption under the configuration's own caption, a run of an hour read as a footnote.
+    """
+    said = draws_said(tables, run)
+    if said and draw_seconds(tables) > LONG_DRAWS:
+        st.info(said, icon=":material/hourglass_top:")
+    elif said:
+        st.caption(said)
+
+
+def draws_planned(df: pd.DataFrame, targets, predictors, slot: str) -> list[DrawnTable]:
+    """
+    The tables a run of these targets and predictors will draw, by the engine's own rules (``drawn_tables``), with the
+    dates the run will read; kept in the session's ``slot`` until the data, the variables chosen or the dates detected
+    change, so that the page says the work before the run without counting it again at every rerun.
+    """
+    if not len(targets) or not len(predictors):
+        return []
+    state = get_state()
+    found = detected_dates(state)
+    key = (tuple(targets), tuple(predictors), tuple(found.items()))
+    return state.session.memo(
+        slot,
+        key,
+        lambda: drawn_tables(
+            df, list(targets), list(predictors), dates=dates_for_scan(df, found, predictors)
+        ),
+    )
+
+
+# A run under way (the scan of the whole dataset, or the analysis of one variable): its button to end it, what the
+# page says once it did not reach its end, and the session's key that holds the run from its start to its end (ui.keys)
+STOP_RUN = "Stop the {run}"
+RUN_STOPPED = "The {run} was stopped before its end: it has no result."
+RUN_VERBS = {"scan": "Scanning", "analysis": "Analysing"}
+RUN_ROW = (1, 4)  # the row of a run: its button, and beside it what the run shows, or that it was stopped
+RUN_BESIDE = (1, 3)  # beside the button while it runs: the button that ends it, the share of its work done
+# The row's columns are shares of the page's width, and a button cuts a label wider than its column with an
+# ellipsis: "Stop the analysis" under a window of about 1,180 px with the sidebar open (a laptop zoomed to 125%,
+# half of a wide screen). The labels of the row's buttons wrap instead (``wrap=True``)
+
+
+def progress_said(run: str, share: float) -> str:
+    return f"{RUN_VERBS[run]}... {int(share * 100)}%"
+
+
+@contextmanager
+def running(run: str, beside) -> Iterator[Callable[[float], None]]:
+    """
+    What the page shows while a scan or an analysis runs (``run``): the button that ends it and the share of its work
+    done, beside the button that started it (``beside``, the second column of its row); both are gone when it ends.
+    Yields the callback the engine is given. Drawn under the button that started the run, they fell below the
+    window's edge when that button stood at its bottom, and Streamlit's own *Stop*, at the top right of the page,
+    was the one in view.
+
+    The button ends the run as any widget does in Streamlit: its click asks for the script to run again, which the
+    script running meets at the next message it sends, here the progress that the engine gives from between two tests
+    and from within the draws of a sparse table. Any other choice on the page ends the run the same way, and so does
+    Streamlit's own *Stop*, which draws nothing more: the progress and the button stay on screen as they were until
+    the next click. The session holds the run from its start to its end (``dq_run_under_way``): a run of the page that
+    finds it there knows that the run before it did not reach its end, whatever ended it, and says so
+    (:func:`stopped_said`). Written by the button's click alone, the news was lost for every other end.
+    """
+    slot = beside.empty()
+
+    def ended() -> None:
+        st.session_state.pop("dq_run_under_way", None)
+        slot.empty()
+
+    st.session_state["dq_run_under_way"] = run
+    try:
+        stop_place, bar_place = slot.container().columns(RUN_BESIDE, vertical_alignment="center")
+        stop_place.button(
+            STOP_RUN.format(run=run), key=f"dq_stop_{run}", icon=":material/stop_circle:", wrap=True
+        )
+        bar = bar_place.progress(0.0, text=progress_said(run, 0.0))
+
+        def progress(share: float) -> None:
+            bar.progress(share, text=progress_said(run, share))
+
+        yield progress
+    except Exception:
+        # a failure of the run, which Streamlit shows: not a stop. Streamlit's stop and rerun are not ``Exception``:
+        # the run stays held by the session, and nothing more can be sent to the page
+        ended()
+        raise
+    ended()
+
+
+def stopped_said(run: str, beside) -> None:
+    """
+    Beside the run's button (``beside``, where its progress stood), once, after a run that did not reach its end:
+    by its own button, by Streamlit's *Stop*, or by any other choice made while it ran. A run of the other mode
+    stays held until its mode is shown. Under the row, where the result would stand, the words fell below the
+    window's edge when the row stood at its bottom: the button that ended the run went, and nothing in view said
+    what had happened. The words are written before the run is forgotten: a click between the two leaves it to be
+    said by the next run of the page.
+    """
+    if st.session_state.get("dq_run_under_way") == run:
+        beside.info(RUN_STOPPED.format(run=run))
+        del st.session_state["dq_run_under_way"]
 
 
 def scan_shown(
@@ -641,28 +821,30 @@ def _p_cell(p) -> str:
     return p_text(p).removeprefix("= ")
 
 
-def _single_variable(df: pd.DataFrame, target, predictors: list, preference: str, correction: str) -> None:
+def _single_variable(
+    df: pd.DataFrame, target, predictors: list, preference: str, correction: str, beside
+) -> None:
     """
     The single-variable mode: the scan's value tests of one target, by the same engine and rules as the scan of the
     whole dataset, with its sentence, note and table; then the variable with the smallest p-value, when it is under
-    0.05, and its values by group. It ran tests of its own, which crossed a date by day and headlined it: "Top
+    0.05, and its values by group. ``beside``: where the run shows the button that ends it and its progress
+    (:func:`running`). It ran tests of its own, which crossed a date by day and headlined it: "Top
     Influencer: enrol_date" for hf_phenotype on the tutorial (p = 6 x 10^-7 over 727 days, where the times differ by 4
     days, p = 0.94), "most strongly associated" ranking by a p-value, which measures evidence, not strength.
     """
     found = detected_dates(get_state())
     read = dates_for_scan(df, found, predictors)
-    progress = st.progress(0.0)
-    result = scan_missingness_dependencies(
-        df,
-        [target],
-        list(predictors),
-        test_preference=preference,
-        correction=SCAN_CORRECTIONS[correction],
-        progress_callback=progress.progress,
-        dates=read,
-        cooccurrence=False,
-    )
-    progress.empty()
+    with running("analysis", beside) as progress:
+        result = scan_missingness_dependencies(
+            df,
+            [target],
+            list(predictors),
+            test_preference=preference,
+            correction=SCAN_CORRECTIONS[correction],
+            progress_callback=progress,
+            dates=read,
+            cooccurrence=False,
+        )
     dates_text = dates_said(df, read, found)
     dated = [c for c in predictors if str(c) in found and c not in read]
     clauses = left_out(result.not_tested, [target], dated)
@@ -1217,10 +1399,13 @@ def render_dashboard(df, config):
                 st.markdown("#### Missing At Random (MAR) Indicator")
                 st.markdown(MAR_LINE)
 
-                # the options are the values the session keeps, each shown as the page names its mode (MAR_MODES)
+                # the options are the values the session keeps, each shown as the page names its mode (MAR_MODES).
+                # Kept for the session, whatever the page: the page comes back in the mode it was left in, where a
+                # run ended by opening another page is said to be stopped. Kept for the page only, it came back in
+                # the analysis mode, and a scan's stop was not said until the scan's mode was chosen again
                 mar_mode = st.radio(
                     "Analysis Mode", list(MAR_MODES), key="dq_mar_mode",
-                    persist_state="page", horizontal=True, format_func=MAR_MODES.get,
+                    persist_state="session", horizontal=True, format_func=MAR_MODES.get,
                 )
 
                 if mar_mode == "Single Variable Analysis":
@@ -1244,11 +1429,17 @@ def render_dashboard(df, config):
                                 correction = st.selectbox("Multiple Testing Correction", list(SCAN_CORRECTIONS), key="dq_mar_correction", persist_state="page", index=2)
                             st.caption(SCAN_TESTS_NOTE)
 
-                        if st.button("Run the analysis"):
+                        # the work of the sparse tables, said before the run when it is long (draws_line)
+                        draws_line(draws_planned(df, [target_col], predictors, "missing_single_draws"), "analysis")
+                        # the button and its run on one row, where a stop is said too; what the run gives stands under the row
+                        run_col, beside = st.columns(RUN_ROW, vertical_alignment="center")
+                        if run_col.button("Run the analysis", wrap=True):
                             if not predictors:
                                 st.error("Please select at least one predictor.")
                             else:
-                                _single_variable(df, target_col, predictors, test_pref, correction)
+                                _single_variable(df, target_col, predictors, test_pref, correction, beside)
+                        else:
+                            stopped_said("analysis", beside)
 
                 else: # Global Dependency Scan
                     st.markdown(f"""
@@ -1289,7 +1480,11 @@ def render_dashboard(df, config):
                             scan_correction = st.selectbox("Multiple Testing Correction", list(SCAN_CORRECTIONS), index=2, persist_state="page", key="scan_correction")
                         st.caption(SCAN_TESTS_NOTE)
 
-                    if st.button("Run the scan"):
+                    # the work of the sparse tables, said before the run when it is long (draws_line)
+                    draws_line(draws_planned(df, scan_targets, scan_predictors, "missing_scan_draws"), "scan")
+                    # the button and its run on one row, where a stop is said too; what the run gives stands under the row
+                    run_col, beside = st.columns(RUN_ROW, vertical_alignment="center")
+                    if run_col.button("Run the scan", wrap=True):
                         if not scan_targets or not scan_predictors:
                             st.error("Please select at least one target and one predictor.")
                         else:
@@ -1298,14 +1493,9 @@ def render_dashboard(df, config):
                             # associated with the gaps at p = 6 x 10^-7 where the times differ by 4 days, p = 0.94)
                             found = detected_dates(get_state())
                             read = dates_for_scan(df, found, scan_predictors)
-                            progress_bar = st.progress(0)
-                            status_text = st.empty()
-
-                            def update_progress(p):
-                                progress_bar.progress(p)
-                                status_text.text(f"Scanning... {int(p*100)}%")
-
-                            with st.spinner("Scanning the whole dataset... (This may take a moment)"):
+                            # the progress and the button that ends the scan, in place of a spinner: after a stop
+                            # it went on turning beside "Scanning the whole dataset..."
+                            with running("scan", beside) as update_progress:
                                 # the engine adjusts over every test it performed (biostats.missing): the page once
                                 # computed the correction again on its table
                                 result = scan_missingness_dependencies(
@@ -1318,8 +1508,6 @@ def render_dashboard(df, config):
                                     dates=read,
                                 )
 
-                            status_text.empty()
-                            progress_bar.empty()
                             dates_text = dates_said(df, read, found)
                             dated = [c for c in scan_predictors if str(c) in found and c not in read]
                             clauses = left_out(result.not_tested, list(scan_targets), dated)
@@ -1340,15 +1528,19 @@ def render_dashboard(df, config):
                                 scan_table(scan_results)
                                 tests_not_run(clauses)
 
-                                # Download: the table with the engine's names of the tests and unrounded p-values
+                                # Download: the table with the engine's names of the tests and unrounded p-values.
+                                # Its click runs nothing again: a run of the page cleared the result it gave
                                 csv = scan_results.to_csv(index=False).encode('utf-8')
                                 st.download_button(
                                     "Download Results CSV",
                                     csv,
                                     "missingness_dependencies.csv",
                                     "text/csv",
-                                    key='download-scan'
+                                    key='download-scan',
+                                    on_click="ignore",
                                 )
+                    else:
+                        stopped_said("scan", beside)
 
         else:
             st.success("No missing values detected in the dataset!")
