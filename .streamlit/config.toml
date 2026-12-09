@@ -19,6 +19,14 @@ enableRich = false
 [server]
 maxUploadSize = 500
 enableXsrfProtection = true
+# The source files are not watched. With Streamlit's default ("auto"), a file that changes under a running server (an
+# update put in place without a restart) has the application's modules loaded again while sessions are open: a
+# session then works with objects of the code as it was, beside the code as it is. Here no module is loaded again: an
+# update takes effect at a restart. For development, one run with reloading: --server.fileWatcherType=auto on the
+# command line, or STREAMLIT_SERVER_FILE_WATCHER_TYPE=auto (documentation/10_Developer_Guide.md, "Runtime").
+# Streamlit reads this file again when it changes, and this option when a session opens: change it with the server
+# stopped.
+fileWatcherType = "none"
 
 [client]
 # Hide the Deploy button and developer-only menu entries; the menu keeps Settings (light/dark theme switch).

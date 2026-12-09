@@ -57,4 +57,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
 
 # The administrator bootstrap runs before the server: the account from CMP_ADMIN_* when set, otherwise a one-time
 # setup token written to the container log (`docker compose logs cohortstudio`) to create it on the login page.
-ENTRYPOINT ["sh", "-c", "python manage_users.py bootstrap; exec streamlit run main.py --server.port=8501 --server.address=0.0.0.0"]
+# The source files are not watched (.streamlit/config.toml says why). Written here too, so that no variable of the
+# container's environment turns the watching on: a command-line option comes before an environment variable.
+ENTRYPOINT ["sh", "-c", "python manage_users.py bootstrap; exec streamlit run main.py --server.port=8501 --server.address=0.0.0.0 --server.fileWatcherType=none"]

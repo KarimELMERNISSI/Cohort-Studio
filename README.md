@@ -337,6 +337,11 @@ packages that the lock no longer lists.
 On macOS the full install needs Apple silicon, with pip as with conda: some locked packages (LanceDB, numba,
 cryptography) ship no wheel for Intel Macs.
 
+Whichever of these starts it, restart the server after an update of its files (`git pull`): it keeps the modules it
+has loaded, and until the restart it can run them beside new files (a page opened for the first time, a worker
+process). Streamlit's reloading of changed source files is off (`.streamlit/config.toml`); the
+[developer guide](documentation/10_Developer_Guide.md#runtime) says how to turn it on for a development run.
+
 ### Option C: Containerized Deployment (Docker)
 
 ```bash

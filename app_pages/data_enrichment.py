@@ -1361,7 +1361,9 @@ def define_new_variables(main_data):
                             st.code(suggestions_text, language="json")
 
                 except TypeError:
-                    st.error("Session outdated. Please refresh the page (F5) to apply the latest updates.")
+                    # a page of newer code than the engine's: with the file watcher off a new session builds its
+                    # engine from the same loaded class, so a refresh of the page no longer ends it
+                    st.error("The application's code changed while the server ran, and the server needs a restart.")
                     return main_data
 
                 if error:

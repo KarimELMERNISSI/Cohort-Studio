@@ -181,6 +181,38 @@ below in place raises `UntracedMutationError`.
 
 ### Runtime
 
+- **The source files are not watched: no module is loaded again while the server runs.** `.streamlit/config.toml`
+  sets `server.fileWatcherType = "none"`, and the image's command passes `--server.fileWatcherType=none`
+  (`Dockerfile`). With Streamlit's default (`"auto"`), a file that changes under a running server has the
+  application's modules loaded again while sessions are open: a session then works with objects of the code as it
+  was, beside the code as it is (a criterion of an open session stopped so, on a class that was "not the same
+  object" as itself).
+  - **To develop with reloading,** start that run with the option:
+    `uv run streamlit run main.py --server.fileWatcherType=auto`. The variable
+    `STREAMLIT_SERVER_FILE_WATCHER_TYPE=auto` does the same when the shell that starts the server holds it (in
+    PowerShell, `$env:STREAMLIT_SERVER_FILE_WATCHER_TYPE = "auto"` stays set in that window until
+    `Remove-Item Env:STREAMLIT_SERVER_FILE_WATCHER_TYPE`); a line of `.env` turns nothing on, since the application
+    reads `.env` after Streamlit has read its options. Streamlit then says "File change." at the top of the page,
+    with Rerun. Restart the server before you rely on a result: after an edit, a session opened then computes its
+    formulas and criteria in the server's own process, without the workers' limits.
+  - **Without it, restart the server after any change of its files.** A module is loaded at its first import and
+    kept until the server stops; until the restart, such a server runs new code beside old, because what it reads
+    later comes from the files as they are then:
+    - a module first imported after the change (a page's modules at its first visit, a connector at its first use);
+    - a page's own file (`app_pages/views/`) at its first run; it and `main.py` again once no session is open, and
+      when Streamlit's configuration file changes (`.streamlit/config.toml`, or the one in the home folder) after a
+      session has reconnected (Streamlit 1.67 then shows that session "File change." too);
+    - a process started after the change: an expression's worker imports the new `core.expressions` (it refuses a
+      job whose rules are not the ones it knows; a job whose rules are the same is computed by its newer
+      evaluator), and a parallel multiple imputation runs the new `biostats.mi.worker`, and nothing checks its
+      code against the server's before its result is used;
+    - the commit and the lock file that a trace records at each loading of a dataset, and its code fingerprint
+      when the process had not computed it before the change (it is computed once per process;
+      `utils.environment.environment`): those of the files on disk, not of the code that runs.
+  - **In the image** the command's option comes before any variable of the container's environment (Streamlit's
+    order: command line, then environment, then `config.toml`), so a variable that Compose takes from `.env`
+    turns nothing on there. `tests/test_settings.py` reads the committed option, the variable, and the options of
+    the image's command.
 - **Only the open tab runs** on Validate (`app_pages/data_monitoring.py`), Statistics & correlations
   (`app_pages/home.py`) and Hypothesis tests & epidemiology (`app_pages/epidemiology.py`):
   `st.tabs(list(TABS), key=TAB_KEY, on_change="rerun")`, then `if tab.open:` around each tab's body. Validate's

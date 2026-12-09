@@ -19,10 +19,35 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   not the ones it knows (the server and the worker then run different code), and says that the server needs a
   restart.
 - **Restart the server after any change of its code.** This ends one error; it does not make a server whose code
-  changed under it a sound one. Until the restart, an open session still works with objects of the code as it
-  was, and can stop on another error; a session opened after the change computes its formulas and criteria in the
-  server's own process, without the workers' time and memory limits; and a worker started after the change runs
-  the new code.
+  changed under it a sound one. Until the restart, where Streamlit loads the code again (its default before the
+  change of the next section; since then, a development run with reloading on), an open session still works with
+  objects of the code as it was, and can stop on another error, and a session opened after the change computes
+  its formulas and criteria in the server's own process, without the workers' time and memory limits. On any
+  server, a worker started after the change runs the new code.
+
+### The source files are no longer watched while the server runs
+
+- **Before**, Streamlit watched the application's source files, which is its default: when one changed under a
+  running server, it loaded the application's modules again while sessions were open. The error of the section
+  above came about so. A server in use is not the place to load code again.
+- **Now** `.streamlit/config.toml` sets `server.fileWatcherType = "none"`, and the Docker image's command passes
+  the same option. A source file that changes under a running server loads no module again, and brings no
+  "File change." notice with its Rerun. **An update of the code takes effect when the server is restarted:**
+  restart it after any change of its files, as before. Until then, what the server reads for the first time, or
+  again, comes from the new files: a module first imported after the change (a page opened for the first time),
+  `main.py` and a page's own file whenever Streamlit empties its cache of scripts (once no session is open, for
+  one), and a worker process started after the change. Such a server runs new code beside the modules it loaded
+  before, and a dataset loaded in that time is recorded with the commit of the new files (and, at the process's
+  first record, their code fingerprint), not that of the code that runs.
+- **Data > Enrich > Create New Variables > AI Variable Suggestions (RAG)**: the message shown when the page and the AI
+  engine no longer match said "Please refresh the page (F5) to apply the latest updates". A new session no
+  longer takes an update, so it now says that the application's code changed while the server ran, and that the
+  server needs a restart.
+- **If you develop on CohortStudio** and want the page to follow your edits, start that run with
+  `--server.fileWatcherType=auto`, or set `STREAMLIT_SERVER_FILE_WATCHER_TYPE=auto` in the shell that starts the
+  server; the developer guide's "Runtime" says more. A line of `.env` does not turn it on (the application reads
+  `.env` after Streamlit has read its options), and in the Docker image the command's option comes before the
+  variable.
 
 ### The server's log: a quoted string that holds a quote, or that is cut before its end, is hidden whole
 

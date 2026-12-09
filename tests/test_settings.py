@@ -261,6 +261,50 @@ def test_streamlit_reads_no_secrets_file() -> None:
     assert out.stdout.strip().splitlines()[-1] == "[]"
 
 
+def test_streamlit_watches_no_source_file() -> None:
+    """With Streamlit's default, a source file that changes under a running server has the application's modules loaded
+    again while sessions are open, and a session then works with objects of the code as it was. The committed
+    configuration turns the watching off; a developer's variable turns it on for one run; the image's command turns it
+    off whatever the container's environment says."""
+    import os
+    import subprocess
+    import sys
+    import tomllib
+
+    variable = "STREAMLIT_SERVER_FILE_WATCHER_TYPE"
+    config = tomllib.loads((ROOT / ".streamlit" / "config.toml").read_text(encoding="utf-8"))
+    assert config["server"]["fileWatcherType"] == "none"
+
+    def watcher(*options: str, **variables: str) -> str:
+        """What a server started from the repository's root would read, as `streamlit config show` prints it; no
+        Streamlit variable of the shell that runs the tests is passed on."""
+        around = {n: value for n, value in os.environ.items() if not n.startswith("STREAMLIT_")}
+        out = subprocess.run(
+            [sys.executable, "-m", "streamlit", "config", "show", *options],
+            cwd=ROOT,
+            env={**around, **variables},
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=True,
+        )
+        (said,) = re.findall(r'^(?:# )?fileWatcherType = "(\w+)"$', out.stdout, flags=re.MULTILINE)
+        return said
+
+    assert watcher() == "none"
+    assert watcher(**{variable: "auto"}) == "auto"
+    # the image: the options of its command, read from the Dockerfile, under a variable that asks for the watching
+    (command,) = re.findall(
+        r"^ENTRYPOINT .*streamlit run main\.py([^\"]*)\"\]$",
+        (ROOT / "Dockerfile").read_text(encoding="utf-8"),
+        flags=re.MULTILINE,
+    )
+    options = command.split()
+    assert "--server.fileWatcherType=none" in options
+    assert all(option.startswith("--server.") for option in options), options
+    assert watcher(*options, **{variable: "auto"}) == "none"
+
+
 def test_a_server_without_a_home_folder_starts(env: pytest.MonkeyPatch) -> None:
     def no_home() -> Path:
         raise RuntimeError("Could not determine home directory.")
