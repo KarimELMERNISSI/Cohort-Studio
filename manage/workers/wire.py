@@ -3,8 +3,9 @@ What a worker that computes an expression is sent, and what it gives back.
 
 - **A message** is a pickle (protocol 5) after its length in 8 bytes.
 - **A job:** the tree, the table cut to the columns the expression reads (whole when it reads the table in another
-  way), the policy, the values among the expression's names, and the helpers by their names: a callable that is not a
-  registered helper (:data:`core.expressions.runner.HELPERS`) cannot be sent.
+  way), the policy as its fields (never its class: see :func:`policy_values`), the values among the expression's
+  names, and the helpers by their names: a callable that is not a registered helper
+  (:data:`core.expressions.runner.HELPERS`) cannot be sent.
 - **An answer:** the value, or the expression's error, with the warnings it raised. It is read by a reader that knows
   the names values and errors need and nothing else (an answer that names ``os.system`` is refused), its size capped
   before it is read: code that got past the evaluator in a worker cannot run in the server through its answer.
@@ -16,6 +17,7 @@ every expression through it, so that what a worker computes is shown to be what 
 from __future__ import annotations
 
 import ast
+import dataclasses
 import logging
 import pickle
 import re
@@ -30,7 +32,7 @@ import pandas as pd
 
 from core.expressions.errors import ExpressionError, ExpressionStopped, WorkerUnavailable
 from core.expressions.runner import HELPERS, columns_read
-from core.expressions.safe_eval import compute_here
+from core.expressions.safe_eval import ExpressionPolicy, compute_here
 
 logger = logging.getLogger(__name__)
 
@@ -172,6 +174,29 @@ def read_exactly(stream: IO[bytes], size: int) -> bytes:
 # --- the job --------------------------------------------------------------------------------------------------------
 
 
+def policy_values(policy: Any) -> dict[str, Any]:
+    """A policy as its fields by name, which is how a job holds it. A policy object is pickled by the name of its
+    class, and refused when the module no longer names that very class: the case of a session that holds a policy
+    made before the application's code was loaded again under it (a source file changed while the server ran).
+    Its fields are sets, numbers and Python's own functions, which are sent whatever code made them."""
+    return {one.name: getattr(policy, one.name) for one in dataclasses.fields(policy)}
+
+
+def policy_of(values: Mapping[str, Any]) -> ExpressionPolicy:
+    """The policy of this process from the fields a job holds (:func:`policy_values`). The names must be this
+    process's own, no more and no fewer: a worker started after the code changed on disk can know a field the server
+    does not, would fill it with its own default, and would compute under other rules than the server's. Such a job
+    is refused, with what ends the difference; so is one that holds a policy object in the place of its fields,
+    as a server sends that runs the code from before the fields were sent."""
+    own = {one.name for one in dataclasses.fields(ExpressionPolicy)}
+    if not isinstance(values, Mapping) or set(values) != own:
+        raise TypeError(
+            "the rules sent with the expression are not those this worker knows: the application's code changed "
+            "while the server ran, and the server needs a restart"
+        )
+    return ExpressionPolicy(**values)
+
+
 def job_for(
     tree: ast.Expression, df: pd.DataFrame | None, *, policy: Any, extra_locals: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -192,7 +217,13 @@ def job_for(
         read = columns_read(tree, policy.frame_names)
         if read is not None:
             table = df.loc[:, df.columns.isin(read)]
-    return {"tree": tree, "table": table, "policy": policy, "values": values, "helpers": helpers}
+    return {
+        "tree": tree,
+        "table": table,
+        "policy": policy_values(policy),
+        "values": values,
+        "helpers": helpers,
+    }
 
 
 def rows_of(job: Mapping[str, Any]) -> int:
@@ -213,9 +244,10 @@ def compute_job(job: Mapping[str, Any]) -> dict[str, Any]:
             warnings.simplefilter("always")
             names = dict(job["values"])
             names.update({name: HELPERS[name] for name in job["helpers"]})
-            value = compute_here(
-                job["tree"], job["table"], policy=job["policy"], extra_locals=names
-            )
+            policy = policy_of(
+                job["policy"]
+            )  # refused when its fields are not this process's own: the job's error
+            value = compute_here(job["tree"], job["table"], policy=policy, extra_locals=names)
         return {"value": value, "warnings": [(one.category, str(one.message)) for one in caught]}
     except MemoryError:
         return {"stopped": ("memory", None), "warnings": []}

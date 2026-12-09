@@ -9,8 +9,10 @@ reads no attribute by name but a time zone's rebuilder), an answer over its cap 
 from __future__ import annotations
 
 import ast
+import dataclasses
 import decimal
 import gc
+import io
 import os
 import pickle
 import re
@@ -25,7 +27,7 @@ import pytest
 
 from core.expressions import ExpressionStopped, WorkerUnavailable, compute_here
 from core.expressions.runner import running
-from core.expressions.safe_eval import DEFAULT_POLICY
+from core.expressions.safe_eval import DEFAULT_POLICY, ExpressionPolicy
 from manage.workers import wire
 from manage.workers.wire import compute_job
 
@@ -136,6 +138,94 @@ def test_a_table_is_cut_to_the_columns_an_expression_reads() -> None:
         wire.job_for(
             ast.parse("f(1)", mode="eval"), None, policy=DEFAULT_POLICY, extra_locals={"f": print}
         )
+
+
+def test_a_policy_made_before_the_code_was_loaded_again_is_still_sent() -> None:
+    """When a source file changes under a running server, the application's modules are imported again, and a
+    session can still hold a policy made by the code as it was: an object of a class its module no longer names,
+    which pickle refuses ("it's not the same object as ..."). A job holds the policy's fields, so it is sent all
+    the same, and the worker computes under a policy of its own class with the same fields."""
+    earlier = type(  # as after a reload: the same name in the same module, and another object
+        "ExpressionPolicy",
+        (ExpressionPolicy,),
+        {"__module__": ExpressionPolicy.__module__, "__qualname__": ExpressionPolicy.__qualname__},
+    )
+    fields = {
+        one.name: getattr(DEFAULT_POLICY, one.name) for one in dataclasses.fields(DEFAULT_POLICY)
+    }
+    policy = earlier(**{**fields, "max_nodes": 499})
+    with pytest.raises(pickle.PicklingError, match="not the same object"):
+        wire.pack(policy)  # what a job that held the object met
+    tree = ast.parse("df['weight'] > 70", mode="eval")
+    job = wire.job_for(tree, _table(), policy=policy, extra_locals={})
+    assert job["policy"] == {**fields, "max_nodes": 499} and type(job["policy"]) is dict
+    answer = compute_job(pickle.loads(wire.pack(job)))
+    assert list(answer["value"]) == list(compute_here(tree, _table()))
+    # the fields are the policy the worker computes under. One it does not know, or one it knows and the job lacks
+    # (the server and the worker run different code: the worker's default would be other rules than the server's),
+    # is the job's error, not a crash, and says what ends it. So does the policy object itself, which a server
+    # that runs the code as it was sends to a worker started from the code as it is now
+    fewer = {name: value for name, value in job["policy"].items() if name != "max_nodes"}
+    for other in ({**job["policy"], "unknown": 1}, fewer, DEFAULT_POLICY):
+        refused = compute_job({**job, "policy": other})["error"]
+        assert isinstance(refused, TypeError) and "the server needs a restart" in str(refused)
+    seen: list[object] = []
+    real = wire.compute_here
+
+    def recording(
+        tree: ast.Expression, df: object, *, policy: object, extra_locals: object
+    ) -> object:
+        seen.append(policy)
+        return real(tree, df, policy=policy, extra_locals=extra_locals)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(wire, "compute_here", recording)
+        compute_job(pickle.loads(wire.pack(job)))
+    assert type(seen[0]) is ExpressionPolicy and seen[0] == dataclasses.replace(
+        DEFAULT_POLICY, max_nodes=499
+    )
+
+
+def test_a_job_names_no_class_of_the_application() -> None:
+    """The property the test above rests on: what is packed for a worker names Python's own classes and the data
+    libraries', none of the application's. An object of the application in a job is pickled by its class's name,
+    and refused once the application's code has been loaded again under the session that holds it."""
+    from core import criteria
+    from core.expressions import kleene, safe_eval
+
+    class Names(pickle.Unpickler):
+        """Reads a job back and notes the package of every class and function it names."""
+
+        def __init__(self, data: bytes) -> None:
+            super().__init__(io.BytesIO(data))
+            self.packages: set[str] = set()
+
+        def find_class(self, module: str, name: str) -> object:
+            self.packages.add(module.split(".")[0])
+            return super().find_class(module, name)
+
+    def named(job: object) -> set[str]:
+        reader = Names(wire.pack(job))
+        reader.load()
+        return reader.packages
+
+    # the folders of the repository that hold Python modules (several are packages without an __init__)
+    application = {path.name for path in ROOT.iterdir() if path.is_dir() and any(path.glob("*.py"))}
+    assert {"core", "manage", "enrich", "ui"} <= application
+    formula = wire.job_for(
+        ast.parse("df['weight'].round(1)", mode="eval"),
+        _table(),
+        policy=DEFAULT_POLICY,
+        extra_locals={},
+    )
+    ticked = kleene.three_valued(safe_eval.validate("(df['count'] < 0) | (df['count'] > 4)"))
+    criterion = wire.job_for(
+        ticked, _table(), policy=criteria._THREE_VALUED, extra_locals=kleene.HELPERS
+    )
+    for job in (formula, criterion):
+        assert named(job) and not named(job) & application
+    # the reader sees what a job named when it held the policy itself
+    assert "core" in named({**criterion, "policy": criteria._THREE_VALUED})
 
 
 def test_a_warning_comes_back_and_meets_the_callers_filters() -> None:

@@ -6,6 +6,24 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### A criterion is still computed after the application's code is loaded again
+
+- **What happened.** When a source file of the application changed while the server ran (an update put in place
+  without a restart, or a developer's edit), Streamlit loaded the code again while sessions were open. A session
+  still held rules made by the code as it was, and each ticked criterion, or formula, that a worker process computes
+  stopped with "Can't pickle <class 'core.expressions.safe_eval.ExpressionPolicy'>: it's not the same object as
+  core.expressions.safe_eval.ExpressionPolicy"; the analyses stopped with it until the application was restarted.
+- **Now** the job sent to a worker holds what an expression may use as plain values (`policy_values` in
+  `manage.workers.wire`), and the worker builds its own rules from them: the criteria and formulas of an open
+  session are computed again, under the rules the session was made with. A worker refuses a job whose rules are
+  not the ones it knows (the server and the worker then run different code), and says that the server needs a
+  restart.
+- **Restart the server after any change of its code.** This ends one error; it does not make a server whose code
+  changed under it a sound one. Until the restart, an open session still works with objects of the code as it
+  was, and can stop on another error; a session opened after the change computes its formulas and criteria in the
+  server's own process, without the workers' time and memory limits; and a worker started after the change runs
+  the new code.
+
 ### Settings offers the chat models Gemini and Claude list for the key
 
 - **Settings > AI engine > Chat model** offers, for Google Gemini and Anthropic Claude, the chat models the provider
