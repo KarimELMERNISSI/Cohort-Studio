@@ -24,6 +24,31 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   server's own process, without the workers' time and memory limits; and a worker started after the change runs
   the new code.
 
+### The server's log: a quoted string that holds a quote, or that is cut before its end, is hidden whole
+
+- An error's text goes to the server's log, and to the error a replay shows, without its quoted strings, which may
+  hold a value of the data or a key typed by mistake. Python writes a string that holds both kinds of quote between
+  single quotes, with a backslash before each single quote inside it (`'isn\'t "x"'`): the string was read up to
+  that quote, and what stood before it stayed in the record. Such a string is now hidden whole
+  (`utils.logging_config.without_values`), and every string the earlier reading hid is still hidden. No answer of
+  a provider is known to have had that form.
+- **A string cut before its closing quote is hidden to the end of its line.** Python writes the first 200
+  characters of a text that `int()` could not read, and no closing quote. When a recorded change of type was
+  replayed on a column that held a long cell of free text, the error shown on **Reproduce > Versions & traces**
+  held the start of that cell: a string that nothing closes was not read as one. The rest of the line is now
+  hidden after a quote that opens a string and that nothing closes, and after a string whose only closing quote
+  follows a backslash (`'the participants\' diary …`, the start of a cut text that holds both kinds of quote). The
+  server's log held the error's kind alone, then as now.
+- **What it costs.** A line whose strings are all closed is written as before, with one exception: a folder's path
+  written between quotes with its last backslash, by a writer that doubles none (`no folder 'C:\data\' here`),
+  reads as a cut string when no other string follows it, and the words after it on its line are hidden with it.
+  An apostrophe opens no string after a letter from a to z or a digit (`the file's name`); after an accented
+  letter it does, and the rest of that line is hidden.
+- **Not hidden, as before:** a value that no quote surrounds (`KeyError: 990017`); a value written as bytes
+  (`b'…'`); and what follows a quote inside a value where that quote reads as a closing one, its writer adding no
+  backslash (pyarrow writes `'the participants' notes'` so, and `notes'` stays; `'O'Brien'` is now hidden to the
+  end of its line). An error raised on the data is logged by its kind alone, for that reason.
+
 ### Settings offers the chat models Gemini and Claude list for the key
 
 - **Settings > AI engine > Chat model** offers, for Google Gemini and Anthropic Claude, the chat models the provider

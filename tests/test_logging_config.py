@@ -21,6 +21,7 @@ from utils.logging_config import (
     records_without_values,
     redact_secrets,
     traceback_without_values,
+    without_values,
 )
 
 # the shapes of a Google and an OpenAI key, built here so that no secret scanner sees one
@@ -204,6 +205,164 @@ def test_an_exception_is_said_by_its_kind_and_its_text_without_values() -> None:
             raise RuntimeError(MARK)
 
     assert exception_said(Unwritable()) == "Unwritable"
+
+
+def test_a_quoted_string_that_holds_a_quote_is_hidden_whole() -> None:
+    """Python writes a string that holds both kinds of quote with a backslash before its own ('isn\\'t "x"'). Read
+    up to that quote, the string was only partly hidden, and a value before the quote stayed in the record."""
+    typed = "a-value-CANARY-typed-by-mistake"
+    both = f'Key {typed} isn\'t valid for "this project"'
+    assert "\\'" in repr(both)  # the case: Python's own writing of such a string
+    said = without_values(f"refused: {both!r} (status 400)")
+    assert said == 'refused: "…" (status 400)' and "CANARY" not in said
+    assert (
+        exception_said(KeyError(both)) == 'KeyError: "…"'
+    )  # a KeyError's text is its key, so written
+    # double quotes, with the quote inside written the same way
+    assert without_values('said "he wrote \\"' + typed + '\\" there" twice') == 'said "…" twice'
+    # a string that ends with a backslash, as Python writes it, is still taken, and so is each of two strings
+    folder = "C:\\data\\"
+    assert without_values(f"no folder {folder!r} here") == 'no folder "…" here'
+    assert without_values(f"'{typed}' is not 'one'") == '"…" is not "…"'
+    # an apostrophe inside a word opens nothing
+    assert without_values("the file's name isn't read") == "the file's name isn't read"
+
+
+def test_what_either_reading_of_a_quoted_string_takes_is_hidden() -> None:
+    """A string in double quotes that ends with a backslash (a Windows folder with its last separator) and another
+    string after it on the line: read with the backslash, the first string ends at the second one's opening quote.
+    One reading applied to what the other left showed the second string's text; both are read on the text itself,
+    and what either takes is hidden."""
+    said = without_values('no file "C:\\Users\\x\\" in "a-value-CANARY" (row 4)')
+    assert "CANARY" not in said and said.startswith('no file "…"') and said.endswith(" (row 4)")
+    for text in (  # as libraries that add no backslash write them: a folder, a cell, a separator, then a value
+        "no folder 'C:\\data\\' for 'Émile Dupont-CANARY' here",
+        'Cannot open "C:\\data\\" for "Jean CANARY" here',
+        'Could not convert "abc\\" in row "Jean CANARY"',
+        "bad separator '\\' near 'Émile CANARY'",
+        "path 'C:\\data\\' and 'a-value-CANARY'",
+    ):
+        assert "CANARY" not in without_values(text), text
+    # two strings side by side stay two
+    assert without_values("\"one\"'two'") == '"…""…"'
+    # the property, on made-up texts of quotes, backslashes, spaces and letters that each stand once in their text:
+    # no letter inside a string that either reading takes is left in what is written
+    import random
+    import string
+
+    from utils.logging_config import _QUOTED_TEXT, _QUOTED_WHOLE
+
+    drawn = random.Random(7)
+    letters = string.ascii_letters + string.digits
+    for _ in range(40_000):
+        once = iter(drawn.sample(letters, 30))
+        pieces = (drawn.choice("'\"\\ aaa") for _ in range(drawn.randint(2, 30)))
+        text = "".join(next(once) if piece == "a" else piece for piece in pieces)
+        said = set(without_values(text))
+        for reading in (_QUOTED_TEXT, _QUOTED_WHOLE):
+            for taken in reading.finditer(text):
+                assert not said & set(letters) & set(taken.group(0)), text
+
+
+def test_a_long_line_of_quotes_written_with_a_backslash_is_read_in_little_time() -> None:
+    """A text cut before its closing quote, after thousands of quotes written with a backslash (a long message of a
+    library): a quote after a backslash opens no string, so the line is read once. Each of them opened a reading
+    to the end of the line, and such a text held the server for seconds."""
+    import time
+
+    texts = [f"said {quote}" + f"\\{quote}" * 16_000 for quote in ('"', "'")]
+    texts.append("said '" + "\\'" * 16_000 + "'a")  # closed, with a letter after the closing quote
+    texts.append("said " + "'a " * 16_000)  # quotes that open and that a letter keeps from closing
+    texts.append("a 'b\n" * 16_000)  # a string cut on each of thousands of lines
+    for text in texts:
+        began = time.perf_counter()
+        without_values(text)
+        # about 0.02 s; 10 to 20 s with a reading opened at each quote
+        assert time.perf_counter() - began < 2.0
+
+
+def test_a_string_cut_before_its_closing_quote_is_hidden_to_the_end_of_its_line() -> None:
+    """Python writes the first 200 characters of what ``int()`` could not read, and no closing quote. A cell of free
+    text, replayed through a recorded change of type, was then written from its opening quote on: neither reading
+    takes a string that nothing closes. A quote that opens a string and that nothing closes hides the rest of its
+    line."""
+    cell = "Jean CANARY Dupont, seen on the ward " + "and again " * 30
+    with pytest.raises(ValueError) as raised:
+        int(cell)
+    written = str(raised.value)
+    # the case: Python's own cut of a long value
+    assert "CANARY" in written and not written.endswith("'")
+    assert exception_said(raised.value) == 'ValueError: invalid literal for int() with base 10: "…"'
+    # a closed string before the cut one is hidden as a string, and the words between them are kept
+    assert without_values("column 'age' holds 'Jean CANARY Dupont") == 'column "…" holds "…"'
+    # a closed string after the cut one is part of what the cut hides
+    assert without_values('read \'Jean CANARY and "one" more') == 'read "…"'
+    # the cut ends with its line: the next line keeps its words, and its own strings are hidden as strings
+    assert without_values("bad value 'Jean CANARY\nin column 'age' (row 4)") == (
+        'bad value "…"\\nin column "…" (row 4)'
+    )
+    # a string cut on each of several lines that hold no closed string
+    several = "a 'CANARY one\nb \"CANARY two\nc 'CANARY three\nd kept"
+    assert without_values(several) == 'a "…"\\nb "…"\\nc "…"\\nd kept'
+    # a quote inside a string that one reading takes whole is no cut, though the other reading ends before it
+    assert without_values("'\\'a\\' ' kept") == '"…" kept'
+    # a cut value that holds both kinds of quote: Python's backslash before the apostrophe reads as a closing quote
+    # to the first reading, and nothing closes the string for the reading with the backslash
+    both = 'the participants\' diary says "pain" Jean CANARY Dupont, ' + "and again " * 30
+    with pytest.raises(ValueError) as raised:
+        int(both)
+    assert "participants\\' diary" in str(raised.value) and "CANARY" in str(raised.value)
+    assert exception_said(raised.value) == 'ValueError: invalid literal for int() with base 10: "…"'
+    # the same form between double quotes, as an answer's body cut before its end
+    body = 'answer {"message": "no value \\"Jean CANARY\\" in the'
+    assert without_values(body) == 'answer {"…": "…"'
+    # a folder's path written with its last backslash, by a writer that adds none, has that form: the words after
+    # it on its line go with it (more is hidden, never less), and the next line keeps its own
+    raw = "no folder 'C:\\data\\' here\nnext line kept"
+    assert without_values(raw) == 'no folder "…"\\nnext line kept'
+    # nothing more is hidden where every string is closed, and an apostrophe after a letter opens nothing
+    assert without_values("refused: 'a-value' (status 400)") == 'refused: "…" (status 400)'
+    plain = "the participants' ages aren't read"
+    assert without_values(plain) == plain
+
+
+def test_a_cut_string_hides_its_line_and_no_more() -> None:
+    """The property, on made-up texts of quotes, backslashes, spaces, line ends and letters that each stand once in
+    their text, read here one character at a time: no letter is written that stands inside a string either reading
+    takes, or on its line after the opening quote of a string read as cut (a quote that opens a string outside
+    them; a string of the first reading that ends on a backslash and its quote, and opens outside every string of
+    the reading with the backslash); every other letter is written."""
+    import random
+    import string
+
+    from utils.logging_config import _QUOTED_TEXT, _QUOTED_WHOLE, _quoted_hidden
+
+    drawn = random.Random(11)
+    letters = string.ascii_letters + string.digits
+    cuts = 0
+    for _ in range(40_000):
+        once = iter(drawn.sample(letters, 30))
+        pieces = (drawn.choice("'\"\\ \naaa") for _ in range(drawn.randint(2, 30)))
+        text = "".join(next(once) if piece == "a" else piece for piece in pieces)
+        first = [found.span() for found in _QUOTED_TEXT.finditer(text)]
+        whole = {at for found in _QUOTED_WHOLE.finditer(text) for at in range(*found.span())}
+        taken = whole | {at for span in first for at in range(*span)}
+        ends_cut = {start for start, end in first if text[end - 2] == "\\" and start not in whole}
+        hidden: set[str] = set()
+        kept: set[str] = set()
+        cut = False
+        for at, char in enumerate(text):
+            opens = char in "'\"" and at not in taken and not (at and text[at - 1] in letters)
+            if char == "\n":
+                cut = False
+            elif opens or at in ends_cut:
+                cuts += not cut
+                cut = True
+            if char in letters:
+                (hidden if cut or at in taken else kept).add(char)
+        said = set(_quoted_hidden(text))
+        assert not said & hidden and kept <= said, text
+    assert cuts > 10_000  # the texts hold the case
 
 
 def test_a_traceback_keeps_its_frames_and_names_each_exception_by_its_kind() -> None:

@@ -92,19 +92,82 @@ def audit_logger() -> logging.Logger:
 # A folder's name can hold spaces (C:\Users\Jean Dupont\...): a part with spaces counts while a separator follows it,
 # so the last part, the file's name, ends at the first space
 _QUOTED_TEXT = re.compile(r"(?<![A-Za-z0-9])'[^'\n]*'(?![A-Za-z0-9])|\"[^\"\n]*\"")
+# the same, read as Python writes a string that holds both kinds of quote ('isn\'t "x"'): a quote after a backslash
+# is inside the string, which is then taken whole, and opens none. Neither reading is enough alone: the first stops
+# at the quote inside, this one does not close a string that ends with a backslash, as a folder's path does
+# ("C:\data\"). _quoted_hidden hides what either takes. A quote after a backslash opens no string (the look-behind):
+# a line of thousands of such quotes, cut before its end, opens one string, where each quote would open a reading
+# to the line's end and the text would hold the whole server for seconds (the pattern engine runs under the
+# interpreter's lock). The string's body gives nothing back once read (*+)
+_QUOTED_WHOLE = re.compile(r"(?<![A-Za-z0-9\\])'(?:[^'\\\n]|\\.)*+'(?![A-Za-z0-9])|(?<!\\)\"(?:[^\"\\\n]|\\.)*+\"")
+# a quote that opens a string (not an apostrophe after a letter a to z or a digit, as the readings above take it):
+# where neither reading closes it, the string was cut before its end, and the rest of its line is the value
+# (_quoted_hidden)
+_QUOTE_OPENS = re.compile(r"(?<![A-Za-z0-9])['\"]")
 _PATH_PART = r"[^\\/\s'\"():;,]+"
 _PATH_TEXT = re.compile(
     rf"(?<![\w:/.])(?:[A-Za-z]:)?(?:[\\/]{_PATH_PART}(?: {_PATH_PART})*(?=[\\/]))+[\\/]{_PATH_PART}"
 )
 
 
+def _line_end(text: str, at: int) -> int:
+    """Where the line that holds ``at`` ends: its line end, or the text's end."""
+    found = text.find("\n", at)
+    return len(text) if found < 0 else found
+
+
+def _quoted_hidden(text: str) -> str:
+    """
+    Every quoted string as "…", by both readings of the text itself: what either takes is hidden, and two takes that
+    overlap are hidden as one. One reading is never applied to what the other left: the closing quote of a string the
+    first hid would open a string for the second, and the text between two strings would be the one shown.
+
+    A string cut before its closing quote hides the rest of its line: Python cuts a long value there (``int()``
+    writes the first 200 characters of what it could not read, a cell of free text for a recorded change of type),
+    and what follows the opening quote is the value. Two forms are read as cut:
+
+    - a quote that opens a string and that neither reading closes;
+    - a string of the first reading whose closing quote follows a backslash, when the reading with the backslash
+      takes no string over its opening quote: read as Python writes it, that quote is inside the string, and nothing
+      closes it (``'the participants\\' diary says "pain" ...``, cut). A folder's path written with its last
+      backslash by a writer that adds none has the same form, and the words after it on its line go with it.
+
+    A line whose strings are all closed keeps the words around them.
+    """
+    whole = [found.span() for found in _QUOTED_WHOLE.finditer(text)]
+    taken = list(whole)
+    over = cut_to = 0  # the string of the backslash reading that ends after the one read; where the last cut ends
+    for start, end in (found.span() for found in _QUOTED_TEXT.finditer(text)):
+        while over < len(whole) and whole[over][1] <= start:
+            over += 1
+        closed = text[end - 2] != "\\" or (over < len(whole) and whole[over][0] <= start)
+        if not closed and start >= cut_to:  # inside a cut already made, the line's end is not looked for again
+            end = cut_to = _line_end(text, start)
+        taken.append((start, end))
+    taken.sort()
+    cut: list[tuple[int, int]] = []  # from a quote that nothing closes to the end of its line
+    read_to = 0  # each character is read once: the search goes on after a string taken, or after a line hidden
+    for start, end in [*taken, (len(text), len(text))]:
+        while read_to < start and (opened := _QUOTE_OPENS.search(text, read_to, start)):
+            read_to = _line_end(text, opened.start())
+            cut.append((opened.start(), read_to))
+        read_to = max(read_to, end)
+    said: list[str] = []
+    shown_to = hidden_to = 0  # the text is written up to shown_to; hidden_to is the end of the last span hidden
+    for start, end in sorted([*taken, *cut]):
+        if start >= hidden_to:  # a new string (one that overlaps the last is part of what is hidden already)
+            said += [text[shown_to:start], '"…"']
+        shown_to = hidden_to = max(hidden_to, end)
+    return "".join([*said, text[shown_to:]])
+
+
 def without_values(text: object) -> str:
     """
     An error's text for a record that travels (a replay's error, the log): every quoted string, which may be a cell of
-    the data ("could not convert string to float: 'Jean Dupont'"), becomes "…", and a path its file name (an absolute
-    path names the account); on one line.
+    the data ("could not convert string to float: 'Jean Dupont'"), becomes "…", one cut before its closing quote with
+    the rest of its line, and a path its file name (an absolute path names the account); on one line.
     """
-    said = _QUOTED_TEXT.sub('"…"', str(text))
+    said = _quoted_hidden(str(text))
     said = _PATH_TEXT.sub(lambda m: m.group(0).replace("\\", "/").rsplit("/", 1)[-1], said)
     return single_line(said)
 
