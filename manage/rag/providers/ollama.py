@@ -40,8 +40,9 @@ class OllamaChatConnector(BaseLLMConnector):
 
     def get_available_models(self) -> list[str]:
         """
-        Query the local Ollama server for currently downloaded models.
-        Falls back to recommended open-source models if Ollama is unreachable.
+        The models the Ollama server holds, as it lists them; none when it does not answer, or holds none. No list
+        is answered in the server's place: Settings then offers the declared Ollama models, and knows that the list
+        is not the server's (a saved model may be one only the server lists).
         """
         endpoint = f"{self.base_url}/api/tags"
         try:
@@ -49,21 +50,10 @@ class OllamaChatConnector(BaseLLMConnector):
                 resp = client.get(endpoint)
                 if resp.status_code == 200:
                     data = resp.json()
-                    models = [m.get("name") for m in data.get("models", []) if m.get("name")]
-                    if models:
-                        return models
+                    return [m.get("name") for m in data.get("models", []) if m.get("name")]
         except Exception as e:
             logger.debug("Ollama local ping failed (%s): %s", endpoint, exception_said(e))
-
-        # Recommended open-weights models
-        return [
-            "llama3.2:latest",
-            "llama3.1:8b",
-            "mistral:latest",
-            "deepseek-r1:8b",
-            "qwen2.5:7b",
-            "phi3:latest",
-        ]
+        return []
 
     def _generate(
         self,

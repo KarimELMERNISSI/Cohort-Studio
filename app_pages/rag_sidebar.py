@@ -101,7 +101,8 @@ def _documents_dir() -> str:
 
 @st.cache_data(ttl=60, show_spinner=False)
 def _discover_ollama_models(base_url: str) -> list[str]:
-    """Ollama model list, probed at most once a minute per endpoint (audit E11)."""
+    """Ollama model list, probed at most once a minute per endpoint (audit E11); none when the server does not
+    answer, or holds no model."""
     try:
         cfg = ProviderConfig(provider=ProviderType.OLLAMA, base_url=base_url)
         return list(ConnectorFactory.get_llm_connector(cfg, for_models=True).get_available_models() or [])
@@ -676,14 +677,17 @@ def _provider_card() -> dict:
         info = declared(provider)  # its key, its models (manage.rag.providers)
         where = None  # an Ollama's: where the data goes, drawn once the model is known
         listing = ""  # a cloud provider's: whose list of chat models is offered, said under it
-        awaited = ""  # a cloud provider's name, while its own list of chat models has not come
+        awaited = ""  # who gives the list of chat models (a cloud provider, the Ollama server), while none has come
         if provider == "ollama":
             cfg["base_url"] = _address_choice(
                 "rag_ollama_base_url", "Ollama address", "The Ollama services this server offers.", OLLAMA_PLACE
             )
             where = st.container()  # where the data goes, once the model is known: a cloud model runs elsewhere
             _manage_addresses("rag_ollama_base_url", OLLAMA_PLACE)  # below the address's badge
-            chat_options = _discover_ollama_models(cfg["base_url"]) or list(info.chat_models)
+            served = _discover_ollama_models(cfg["base_url"])  # none: a server that does not answer, or holds no model
+            chat_options = served or list(info.chat_models)
+            if not served:  # a saved model may be one only the server's own list holds
+                awaited = "your Ollama server"
             embed_options = list(info.embedding_models)
             chat_key, embed_key = "rag_ollama_model_select", "rag_ollama_embed_select"
             chat_help = (
@@ -749,7 +753,22 @@ def _provider_card() -> dict:
                 runs_on=runs_on,
             ),
         ]
-        cfg["model_notes"] = (f"{chat_key}{_LEFT}", f"{embed_key}{_LEFT}")  # forgotten once an engine starts with them
+        # the models a start of the engine may keep: once an engine has started, the model it started with takes the
+        # place of a saved one it was selected in the place of, and a saved model that no list holds is then named
+        # no more at each session. Not the chat model while the provider's own list, or the Ollama server's, has
+        # not come: the saved one may be a model only that list holds, and its note stays, so that the model is
+        # selected again when the list comes (each: the preference, whose model it is, where the engine card reads
+        # the model, its kind in a sentence, its note, which a start ends). The notes of _model_choice say it of
+        # the same models
+        kept = (
+            *(() if awaited else (("ai_chat_model", provider, "model", "chat", f"{chat_key}{_LEFT}"),)),
+            ("ai_embedding_model", embed_owner, "embedding", "embedding", f"{embed_key}{_LEFT}"),
+        )
+        # and only a model whose note stands under its list in this run: a start replaces no saved model without
+        # the page having said so first. A selection can differ from the saved model with no note: two controls
+        # hold one preference (the Ollama embedding model, chosen for Claude and as Ollama's own), and a note is
+        # forgotten when CohortStudio's own list holds its model again
+        cfg["models_kept"] = tuple(entry for entry in kept if st.session_state.get(entry[-1]))
         # a selection the list moved in this very run (a list asked again, that no longer holds the model, or that
         # holds again the one noted): the engine card starts nothing on a click made before the new one was shown
         cfg["models_moved"] = {
@@ -835,9 +854,10 @@ def _model_choice(
     - When the session has none: the running engine's, then the one kept from the last session.
     - A model the list does not hold (the saved one, at the start; the one selected, when a provider's own list takes
       the place of CohortStudio's, or of another key's) is noted and named under the control until a model is chosen
-      there or an engine starts: the control would select the first model without a word, and a notice shown for one
-      run is not seen by who ticks a box further down the page. The saved model is selected in its place when the
-      list holds it, else the first; a toast says so on the run where the selection moves.
+      there or an engine starts (the saved chat model's note stays through a start while its list is awaited): the
+      control would select the first model without a word, and a notice shown for one run is not seen by who ticks
+      a box further down the page. The saved model is selected in its place when the list holds it, else the first;
+      a toast says so on the run where the selection moves.
     - Once the list holds the noted model again, it is selected again, with a toast, when it is the user's (the one
       saved: every choice is saved, the page's own first model is not) and the list is the provider's own: a model
       only the provider lists, chosen earlier, comes back with the provider's list. CohortStudio's own list, offered
@@ -846,7 +866,10 @@ def _model_choice(
       not selected by itself either: the note says that it is in the list again, and the user chooses it. Any other
       noted model is forgotten, and the selection stays.
 
-    ``awaited`` names a provider whose own list has not come: a saved model may be one only that list holds.
+    ``awaited`` names who gives the list (a cloud provider, the Ollama server) while none has come: a saved model
+    may be one only that list holds, and its note then says whose list is waited for. Where a start of the engine
+    would replace the saved model by the one selected (``_engine_card``), the note says so; never while ``awaited``
+    holds (a start then keeps the saved chat model), nor where no model is saved (a start saves none).
     ``runs_on`` gives the host that runs a model when the provider's own server does not ("" otherwise).
     """
     if not options:
@@ -877,9 +900,10 @@ def _model_choice(
                     if note[1]
                     else f"The {kind} model selected before, {named(note[0])}, is in the list again"
                 )
-                return [
-                    f":orange[:material/swap_horiz:] {back}: {named(selected)} stays selected. Choose "
-                    f"{preferences.shown(note[0])} in the list to use it."
+                return [  # a start keeps the model selected, in the place of this saved one (_engine_card)
+                    f":orange[:material/swap_horiz:] {back}: {named(selected)} stays selected, and becomes your "
+                    f"saved model once you start the engine. Choose {preferences.shown(note[0])} in the list to "
+                    "use it."
                 ]
             if mine:
                 st.session_state[key] = selected = note[0]
@@ -906,17 +930,25 @@ def _model_choice(
     if not note:
         return []
     model, kept = preferences.shown(note[0]), note[1]
-    selected = named(st.session_state.get(key, options[0]))
-    if kept and awaited:
-        return [
-            f"Your saved {kind} model {model} is not in CohortStudio's own list: {selected} is selected until "
-            f"{awaited} gives its list."
-        ]
+    now = st.session_state.get(key, options[0])
+    selected = named(now)
+    if awaited and (kept or note[0] == saved):  # the saved model, which the awaited list may bring back
+        lead = (
+            f"Your saved {kind} model {model}"
+            if kept
+            else f":orange[:material/swap_horiz:] The {kind} model selected before, {model},"
+        )
+        return [f"{lead} is not in CohortStudio's own list: {selected} is selected until {awaited} gives its list."]
+    # what _engine_card does once a start succeeds: the model selected replaces the saved one. Not said while a list
+    # is awaited (the saved chat model stays), nor where no model is saved (a start saves none), nor of the saved
+    # model itself, selected in the place of one that left
+    replaces = bool(saved) and now != saved and not awaited
+    starts = ", and becomes your saved model once you start the engine" if replaces else ""
     if kept:
-        return [f"Your saved {kind} model {model} is not in this list: {selected} is selected in its place."]
+        return [f"Your saved {kind} model {model} is not in this list: {selected} is selected in its place{starts}."]
     return [
         f":orange[:material/swap_horiz:] The {kind} model selected before, {model}, is not in this list: {selected} "
-        "is selected in its place."
+        f"is selected in its place{starts}."
     ]
 
 
@@ -1541,6 +1573,7 @@ def _engine_card(
                 icon=":material/swap_horiz:",
             )
         elif clicked:
+            replaced: list[str] = []  # the saved models a start replaced, said under the status (which folds)
             with st.status("Initialising the AI engine", expanded=True) as status:
                 progress_bar = st.progress(0)
                 status_text = st.empty()
@@ -1578,8 +1611,30 @@ def _engine_card(
                 if not success:
                     st.error(plain(msg, limit=500))
                 else:  # started with the models selected: a model the list did not hold is no longer waited for
-                    for note in cfg.get("model_notes", ()):
+                    # in their place (the saved chat model still is while its list has not come: _provider_card),
+                    # and a saved model gives way to the one the engine started with in its place, so that it is
+                    # not named again at each session. Where no model is saved, none is: the page's own first
+                    # model is not the user's choice, and a later default of CohortStudio's still reaches them
+                    for *_, note in cfg.get("models_kept", ()):
                         _forget(note)
+                    before = preferences.current()
+                    kept = [
+                        (name, owner, str(cfg[held]), kind, str(was))
+                        for name, owner, held, kind, _ in cfg.get("models_kept", ())
+                        if cfg.get(held) and (was := getattr(before, name).get(owner)) and was != cfg[held]
+                    ]
+                    if kept:
+                        preferences.save(**{name: {owner: model} for name, owner, model, *_ in kept})
+                    after = preferences.current()  # the one of before when the file could not be written
+                    for name, owner, model, kind, was in kept:
+                        # said once: the file changed by an act made for another end
+                        if getattr(after, name).get(owner) == model:
+                            replaced.append(
+                                f"{preferences.shown(model)} replaces {preferences.shown(was)} as your saved {kind} "
+                                "model."
+                            )
+            for line in replaced:
+                st.caption(line)
         context = getattr(manager, "global_context", None) if manager.initialized else None
         if isinstance(context, dict):
             st.caption("Inferred clinical context")

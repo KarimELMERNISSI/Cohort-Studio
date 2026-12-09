@@ -36,9 +36,14 @@ the provider gave no list, the line adds that a model in it may be refused. The 
 action, a minute later at the earliest. When the model selected is not in the list offered, Settings names it under
 the list until you choose a model or start the engine, and selects another in its place; a model you chose is
 selected again once the provider's list holds it. The model a start would use is named above **Initialise /
-reindex**: read it before you start the engine. With Ollama the list is your server's, and a model it no longer lists
-is named in the same way; one that runs on ollama.com is not selected again by itself: Settings says that it is in
-the list again, and you choose it.
+reindex**: read it before you start the engine. A model you choose in a list is saved for your next session. When
+your saved model is not in the list and the engine starts with the one selected in its place, that one becomes your
+saved model: the note under the list says so before the start, and a line under **Initialise / reindex** names the
+model it replaced. A start saves no model where you saved none. While Gemini, Claude or your Ollama server has
+given no list, a start keeps your saved chat model, and its note stays until the list comes. With Ollama the list
+is your server's, or CohortStudio's own while the server gives none, and a model it no longer lists is named in the
+same way; one that runs on ollama.com is not selected again by itself: Settings says that it is in the list again,
+and you choose it.
 
 Nothing leaves the server with an Ollama on this machine running its own model; an Ollama cloud model (tagged
 cloud, or a copy of one) runs on ollama.com, which receives what it is sent, after the same confirmation as a cloud

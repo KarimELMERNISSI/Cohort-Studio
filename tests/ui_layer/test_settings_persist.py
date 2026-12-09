@@ -8,6 +8,7 @@ one of the engine that runs stops it.
 """
 
 import contextlib
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -333,12 +334,14 @@ def test_a_saved_model_of_a_provider_without_a_list_of_its_own_is_named(
     first = later.selectbox(key="rag_mistral_model_select").options[0]
     assert _said(
         later,
-        f"Your saved chat model `mistral-0-retired` is not in this list: `{first}` is selected in its place.",
+        f"Your saved chat model `mistral-0-retired` is not in this list: `{first}` is selected in its place{STARTS}",
     )
     assert not later.toast  # nothing moved in this session
 
 
 OTHER = "gemini-9.9-example"  # a chat model the application does not declare
+# the end of a note where a start of the engine would replace the saved model by the one selected
+STARTS = ", and becomes your saved model once you start the engine."
 
 
 def _gemini_models() -> list[str]:
@@ -385,8 +388,10 @@ def test_a_typed_key_is_answered_by_the_providers_own_list(
     assert listing.asked == [("gemini", "AIza-TYPED-KEY-ONE")]
     assert _said(app, "The chat models Google Gemini lists for the key typed here.")
     assert not _said(app, "None of CohortStudio's own models")
+    # the page's own first model was selected already: no choice was saved, and the note promises nothing of a start
     moved = f"`{models[0]}`, is not in this list: `{models[1]}` is selected in its place."
     assert _said(app, f"The chat model selected before, {moved}")
+    assert not _said(app, "becomes your saved model")
     # said where the page is scrolled to as well, on the run where the selection moves
     assert [t.value for t in app.toast] == [
         f"Chat model now `{models[1]}`: `{models[0]}` is not in the list now offered."
@@ -454,6 +459,8 @@ def test_the_servers_key_asks_the_provider_once_the_session_has_confirmed(
     # the box is far below the list: the move is said in a toast, and under the list until a model is chosen
     moved = f"`{models[0]}`, is not in this list: `{models[1]}` is selected in its place."
     assert _said(at, f"The chat model selected before, {moved}") and len(at.toast) == 1
+    # no model is saved: a start saves none, and the note promises nothing of it
+    assert not _said(at, "becomes your saved model")
     at.run()
     assert _said(at, f"The chat model selected before, {moved}") and not at.toast
     at.checkbox(key="rag_consent::gemini").uncheck().run()  # withdrawn: the declared models again
@@ -470,14 +477,16 @@ def test_the_servers_key_asks_the_provider_once_the_session_has_confirmed(
 
 
 def _server_key_session(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved: str = ""
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved: str = "", embedding: str = ""
 ) -> AppTest:
-    """A session of a user whose saved provider is Gemini, on a server that holds a key for it."""
+    """A session of a user whose saved provider is Gemini, on a server that holds a key for it (``saved``: the
+    saved chat model; ``embedding``: the saved embedding model)."""
     monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
     monkeypatch.setitem(os.environ, "CMP_IAM_PROVIDER", "local")
     monkeypatch.setenv("GOOGLE_API_KEY", "PLANTED-SERVER-KEY-0123456789")
     chat = f', "ai_chat_model": {{"gemini": "{saved}"}}' if saved else ""
-    _prefs(tmp_path, f'{{"ai_provider": "gemini"{chat}}}', "server_key_user")
+    embeds = f', "ai_embedding_model": {{"gemini": "{embedding}"}}' if embedding else ""
+    _prefs(tmp_path, f'{{"ai_provider": "gemini"{chat}{embeds}}}', "server_key_user")
     return _new_session("server_key_user")
 
 
@@ -518,11 +527,17 @@ def test_a_chosen_model_comes_back_when_the_list_holds_it_again(
     at = _server_key_session(tmp_path, monkeypatch)
     at.checkbox(key="rag_consent::gemini").check().run()
     at.selectbox(key="rag_gemini_model_select").select(OTHER).run()
-    left = f"The chat model selected before, `{OTHER}`, is not in this list: `{models[0]}` is selected in its place."
+    # the note says that the model is waited for, as the note of a saved model does at a session's start
+    left = (
+        f"The chat model selected before, `{OTHER}`, is not in CohortStudio's own list: `{models[0]}` is selected "
+        "until Google Gemini gives its list."
+    )
 
     at.checkbox(key="rag_consent::gemini").uncheck().run()  # the confirmation withdrawn
     assert at.selectbox(key="rag_gemini_model_select").value == models[0]
     assert _said(at, left) and len(at.toast) == 1
+    # the list is not Google's: a start would keep the chosen model as the saved one, and the note promises nothing
+    assert not _said(at, "becomes your saved model")
     back = [f"Chat model: `{OTHER}` is in the list again and is selected again."]
     at.checkbox(key="rag_consent::gemini").check().run()
     assert at.selectbox(key="rag_gemini_model_select").value == OTHER
@@ -533,6 +548,7 @@ def test_a_chosen_model_comes_back_when_the_list_holds_it_again(
     at.run()
     assert at.selectbox(key="rag_gemini_model_select").value == models[0]
     assert _said(at, left) and _said(at, "Google Gemini gave no list for the server's key")
+    assert not _said(at, "becomes your saved model")
     listing.models["gemini"] = [models[1], OTHER]  # a minute later, it does
     listing.a_minute_later()
     at.run()
@@ -571,6 +587,390 @@ def test_a_start_with_the_model_selected_ends_the_wait_for_the_one_that_left(
         key="rag_consent::gemini"
     ).uncheck().run()  # CohortStudio's own list again, which holds models[0]
     assert at.selectbox(key="rag_gemini_model_select").value == models[1]
+
+
+def _starts(monkeypatch: pytest.MonkeyPatch, succeeds: bool = True) -> None:
+    """An engine that starts (or does not) without reaching a provider."""
+    from manage.rag_manager import RAGManager
+
+    answer = (True, "started") if succeeds else (False, "refused")
+    monkeypatch.setattr(RAGManager, "initialize_system", lambda self, **asked: answer)
+
+
+def test_a_start_saves_the_model_selected_in_the_place_of_a_saved_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """A saved model that no list holds was named again at every session: the model selected in its place could not
+    be chosen (it is selected already), and a start hid the note for that session only. Once an engine has started,
+    the model it started with takes the saved one's place: the note says so before the start, and the start names
+    the saved model it replaced. The embedding model, of which none was saved, is not saved."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    _starts(monkeypatch)
+    models = _gemini_models()
+    listing.models["gemini"] = [models[1], OTHER]
+    at = _server_key_session(tmp_path, monkeypatch, saved="gemini-0.1-retired")
+    at.checkbox(key="rag_consent::gemini").check().run()
+    assert _said(
+        at,
+        f"Your saved chat model `gemini-0.1-retired` is not in this list: `{models[1]}` is selected in its "
+        f"place{STARTS}",
+    )
+    assert "gemini-0.1-retired" in _saved(
+        tmp_path, "server_key_user"
+    )  # nothing is kept before a start
+    at.button(key="rag_init_button").click().run()
+    assert not at.exception
+    kept = json.loads(_saved(tmp_path, "server_key_user"))
+    assert kept["ai_chat_model"] == {"gemini": models[1]} and "ai_embedding_model" not in kept
+    assert _said(at, f"`{models[1]}` replaces `gemini-0.1-retired` as your saved chat model.")
+    assert not _said(at, "as your saved embedding model")
+    later = _new_session(
+        "server_key_user"
+    )  # the next session: the model it started with, and nothing named
+    assert later.selectbox(key="rag_gemini_model_select").value == models[1]
+    assert not _said(later, "gemini-0.1-retired") and not _said(later, "Your saved chat model")
+
+
+def test_a_start_saves_no_model_where_none_was_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """The engine starts with models nobody chose (the first of each list): none becomes a saved model, the start
+    says nothing of one, and the next session starts from CohortStudio's own first model again, so that a later
+    default still reaches this user. A model chosen in the list is saved by the choice, as before."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    _starts(monkeypatch)
+    models = _gemini_models()
+    listing.models["gemini"] = [models[1], OTHER]
+    at = _server_key_session(tmp_path, monkeypatch)
+    at.checkbox(key="rag_consent::gemini").check().run()
+    # in the place of the page's own first model, which Google's list does not hold
+    assert at.selectbox(key="rag_gemini_model_select").value == models[1]
+    at.button(key="rag_init_button").click().run()
+    assert not at.exception
+    assert json.loads(_saved(tmp_path, "server_key_user")) == {"ai_provider": "gemini"}
+    assert not _said(at, "as your saved")
+    later = _new_session("server_key_user")
+    assert later.selectbox(key="rag_gemini_model_select").value == models[0]
+    assert not _said(later, "Your saved chat model")
+
+
+def test_a_start_that_fails_keeps_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    _starts(monkeypatch, succeeds=False)
+    models = _gemini_models()
+    listing.models["gemini"] = [models[1], OTHER]
+    at = _server_key_session(tmp_path, monkeypatch, saved="gemini-0.1-retired")
+    at.checkbox(key="rag_consent::gemini").check().run()
+    at.button(key="rag_init_button").click().run()
+    assert not at.exception
+    assert json.loads(_saved(tmp_path, "server_key_user")) == {
+        "ai_provider": "gemini",
+        "ai_chat_model": {"gemini": "gemini-0.1-retired"},
+    }
+    assert _said(at, "Your saved chat model `gemini-0.1-retired` is not in this list")
+
+
+def test_a_start_says_nothing_of_a_model_the_file_could_not_keep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """The engine starts and the preferences cannot be written: the saved model stays, and the start does not say
+    that it was replaced."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    import ui.preferences as kept
+
+    _starts(monkeypatch)
+    models = _gemini_models()
+    listing.models["gemini"] = [models[1], OTHER]
+    at = _server_key_session(tmp_path, monkeypatch, saved="gemini-0.1-retired")
+    at.checkbox(key="rag_consent::gemini").check().run()
+    # as for a file that could not be written
+    monkeypatch.setattr(kept, "update_preferences", lambda scope, **changes: None)
+    at.button(key="rag_init_button").click().run()
+    assert not at.exception
+    assert json.loads(_saved(tmp_path, "server_key_user"))["ai_chat_model"] == {
+        "gemini": "gemini-0.1-retired"
+    }
+    assert not _said(at, "as your saved")
+
+
+def test_a_start_keeps_no_chat_model_while_the_providers_list_has_not_come(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """The provider gave no list, and the engine starts all the same with a model of CohortStudio's own list: the
+    saved model may be one only the provider's list holds, so it stays the saved one, as its note says ("is selected
+    until Google Gemini gives its list"). The start does not end the wait either: when the list comes and holds the
+    saved model, it is selected again, and the next start keeps it (a start that ended the wait left the first
+    model selected, and the next start saved it)."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    _starts(monkeypatch)
+    models = _gemini_models()
+    at = _server_key_session(
+        tmp_path, monkeypatch, saved=OTHER
+    )  # listing.models holds nothing: no list
+    at.checkbox(key="rag_consent::gemini").check().run()
+    assert _said(at, "Google Gemini gave no list for the server's key")
+    waited = (
+        f"Your saved chat model `{OTHER}` is not in CohortStudio's own list: `{models[0]}` is selected until Google "
+        "Gemini gives its list."
+    )
+    assert _said(at, waited) and not _said(at, "becomes your saved model")
+    at.button(key="rag_init_button").click().run()
+    assert not at.exception
+    kept = json.loads(_saved(tmp_path, "server_key_user"))
+    assert kept == {"ai_provider": "gemini", "ai_chat_model": {"gemini": OTHER}}
+    assert not _said(at, "as your saved")
+    at.run()
+    assert _said(at, waited)  # still waited for after the start
+    listing.models["gemini"] = [models[1], OTHER]  # a minute later, Google gives its list
+    listing.a_minute_later()
+    at.run()
+    assert at.selectbox(key="rag_gemini_model_select").value == OTHER
+    assert [t.value for t in at.toast] == [
+        f"Chat model: your saved model `{OTHER}` is in the list now offered and is selected."
+    ]
+    at.button(key="rag_init_button").click().run()
+    assert not at.exception
+    assert json.loads(_saved(tmp_path, "server_key_user"))["ai_chat_model"] == {"gemini": OTHER}
+    assert not _said(at, "as your saved")  # the saved model itself: nothing is replaced
+
+
+def test_a_start_replaces_the_saved_embedding_model_while_the_chat_models_list_has_not_come(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """The provider gave no list of chat models: the saved chat model stays. The saved embedding model, whose list
+    is CohortStudio's own and no longer holds it, gives way to the one the engine started with, as its note says."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    _starts(monkeypatch)
+    at = _server_key_session(
+        tmp_path, monkeypatch, saved=OTHER, embedding="embedding-0-retired"
+    )  # listing.models holds nothing: no list
+    at.checkbox(key="rag_consent::gemini").check().run()
+    embedding = at.selectbox(key="rag_gemini_embed_select").value
+    assert _said(
+        at,
+        f"Your saved embedding model `embedding-0-retired` is not in this list: `{embedding}` is selected in its "
+        f"place{STARTS}",
+    )
+    at.button(key="rag_init_button").click().run()
+    assert not at.exception
+    kept = json.loads(_saved(tmp_path, "server_key_user"))
+    assert kept["ai_chat_model"] == {"gemini": OTHER}
+    assert kept["ai_embedding_model"] == {"gemini": embedding}
+    assert _said(at, f"`{embedding}` replaces `embedding-0-retired` as your saved embedding model.")
+    assert not _said(at, "as your saved chat model")
+
+
+def test_a_start_keeps_the_chosen_chat_model_while_the_provider_is_silent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """A model chosen from Google's list, and Google silent an hour later: CohortStudio's own list is offered, the
+    note of the model that left promises nothing of a start, and a start keeps the chosen model as the saved one."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    _starts(monkeypatch)
+    models = _gemini_models()
+    listing.models["gemini"] = [models[1], OTHER]
+    at = _server_key_session(tmp_path, monkeypatch)
+    at.checkbox(key="rag_consent::gemini").check().run()
+    at.selectbox(key="rag_gemini_model_select").select(OTHER).run()
+    listing.models["gemini"] = None  # an hour later, Google does not answer
+    listing.an_hour_later()
+    at.run()
+    left = (
+        f"The chat model selected before, `{OTHER}`, is not in CohortStudio's own list: `{models[0]}` is selected "
+        "until Google Gemini gives its list."
+    )
+    assert _said(at, left) and not _said(at, "becomes your saved model")
+    at.button(key="rag_init_button").click().run()
+    assert not at.exception
+    assert json.loads(_saved(tmp_path, "server_key_user"))["ai_chat_model"] == {"gemini": OTHER}
+    assert not _said(at, "as your saved")
+
+
+def test_no_note_says_that_a_start_saves_while_the_list_is_awaited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """A model chosen from Google's list that the file could not keep, and Google silent an hour later: the note
+    names the model chosen, which is not the saved one, and neither is the model selected in its place. While a
+    list is awaited a start keeps the saved chat model, so the note promises nothing of a start here either."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    import ui.preferences as kept
+
+    models = _gemini_models()
+    listing.models["gemini"] = [models[1], OTHER]
+    at = _server_key_session(tmp_path, monkeypatch, saved="gemini-0.1-retired")
+    at.checkbox(key="rag_consent::gemini").check().run()
+    # as for a file that could not be written
+    monkeypatch.setattr(kept, "update_preferences", lambda scope, **changes: None)
+    at.selectbox(key="rag_gemini_model_select").select(OTHER).run()
+    assert json.loads(_saved(tmp_path, "server_key_user"))["ai_chat_model"] == {
+        "gemini": "gemini-0.1-retired"
+    }
+    listing.models["gemini"] = None  # an hour later, Google does not answer
+    listing.an_hour_later()
+    at.run()
+    assert at.selectbox(key="rag_gemini_model_select").value == models[0]
+    assert _said(
+        at,
+        f"The chat model selected before, `{OTHER}`, is not in this list: `{models[0]}` is selected in its place.",
+    )
+    assert not _said(at, "becomes your saved model")
+
+
+def test_a_start_keeps_the_saved_ollama_model_while_the_server_gives_no_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An Ollama server that gives no list (it does not answer): CohortStudio's own Ollama models are offered, and
+    the saved model may be one only the server lists. Its note says what is waited for, a start keeps it, and it is
+    selected in the session where the server lists it."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    import app_pages.rag_sidebar as sidebar
+    import manage.rag.providers.ollama_server as server
+
+    _starts(monkeypatch)
+    mine = "phi-example:14b"
+    pulled: list[str] = []
+    monkeypatch.setattr(sidebar, "_discover_ollama_models", lambda base_url: list(pulled))
+    monkeypatch.setattr(server, "runs_at", lambda base_url, model: None)
+    monkeypatch.setattr(server, "remote_models", lambda base_url: {})
+    sidebar._runs_at.clear()
+    sidebar._remote_models.clear()
+    monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
+    monkeypatch.setitem(os.environ, "CMP_IAM_PROVIDER", "local")
+    _prefs(
+        tmp_path,
+        f'{{"ai_provider": "ollama", "ai_chat_model": {{"ollama": "{mine}"}}}}',
+        "ollama_user",
+    )
+    at = _new_session("ollama_user")
+    first = at.selectbox(key="rag_ollama_model_select").value
+    assert _said(
+        at,
+        f"Your saved chat model `{mine}` is not in CohortStudio's own list: `{first}` is selected until your Ollama "
+        "server gives its list.",
+    )
+    at.button(key="rag_init_button").click().run()
+    assert not at.exception
+    assert json.loads(_saved(tmp_path, "ollama_user"))["ai_chat_model"] == {"ollama": mine}
+    assert not _said(at, "as your saved chat model")
+    pulled.extend([first, mine])  # the next day, the server answers
+    later = _new_session("ollama_user")
+    assert later.selectbox(key="rag_ollama_model_select").value == mine
+    assert not _said(later, "Your saved chat model")
+    sidebar._runs_at.clear()
+    sidebar._remote_models.clear()
+
+
+def test_a_start_keeps_claudes_embedding_model_under_the_provider_that_embeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """Claude answers and Gemini embeds: the embedding model a start takes is saved as Gemini's, in the place of a
+    saved one that the list no longer holds. No chat model was saved, and none is."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    _starts(monkeypatch)
+    monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
+    monkeypatch.setitem(os.environ, "CMP_IAM_PROVIDER", "local")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "PLANTED-SERVER-KEY-0123456789")
+    monkeypatch.setenv("GOOGLE_API_KEY", "PLANTED-SERVER-KEY-9876543210")
+    _prefs(
+        tmp_path,
+        '{"ai_provider": "anthropic", "ai_claude_embedding_provider": "gemini", '
+        '"ai_embedding_model": {"gemini": "embedding-0-retired"}}',
+        "claude_gemini_user",
+    )
+    listing.models["anthropic"] = ["claude-9-example"]
+    at = _new_session("claude_gemini_user")
+    embedding = at.selectbox(key="rag_anthropic_gemini_embed_select").value
+    assert _said(
+        at,
+        f"Your saved embedding model `embedding-0-retired` is not in this list: `{embedding}` is selected in its "
+        f"place{STARTS}",
+    )
+    at.checkbox(key="rag_consent::anthropic+gemini").check().run()
+    assert at.selectbox(key="rag_anthropic_model_select").value == "claude-9-example"
+    at.button(key="rag_init_button").click().run()
+    assert not at.exception
+    kept = json.loads(_saved(tmp_path, "claude_gemini_user"))
+    assert kept["ai_embedding_model"] == {"gemini": embedding}
+    assert "ai_chat_model" not in kept
+    assert _said(at, f"`{embedding}` replaces `embedding-0-retired` as your saved embedding model.")
+    assert not _said(at, "as your saved chat model")
+
+
+def test_a_start_replaces_no_saved_model_that_no_note_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """Two controls hold one preference, the Ollama embedding model: the one of Claude with Ollama's embeddings,
+    and the Ollama provider's own. A model chosen in the second leaves the first on its earlier choice with no
+    note, since the list holds both: a start from the first does not take the place of the later choice."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    import app_pages.rag_sidebar as sidebar
+    import manage.rag.providers.ollama_server as server
+
+    _starts(monkeypatch)
+    monkeypatch.setattr(sidebar, "_discover_ollama_models", lambda base_url: ["llama-example:3b"])
+    monkeypatch.setattr(server, "runs_at", lambda base_url, model: None)
+    monkeypatch.setattr(server, "remote_models", lambda base_url: {})
+    sidebar._runs_at.clear()
+    sidebar._remote_models.clear()
+    monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
+    monkeypatch.setitem(os.environ, "CMP_IAM_PROVIDER", "local")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "PLANTED-SERVER-KEY-0123456789")
+    _prefs(tmp_path, '{"ai_provider": "anthropic"}', "shared_user")
+    listing.models["anthropic"] = ["claude-9-example"]
+    at = _new_session("shared_user")
+    for_claude, as_ollama = "rag_anthropic_ollama_embed_select", "rag_ollama_embed_select"
+    first, second = list(at.selectbox(key=for_claude).options)[:2]
+    earlier, later = second, first  # the first is selected already: choosing it would save nothing
+    at.selectbox(key=for_claude).select(earlier).run()
+    at.selectbox(key="rag_provider_select").select("ollama").run()
+    assert at.selectbox(key=as_ollama).value == earlier  # the one preference
+    at.selectbox(key=as_ollama).select(later).run()
+    at.selectbox(key="rag_provider_select").select("anthropic").run()
+    assert at.selectbox(key=for_claude).value == earlier and not _said(at, "is not in this list")
+    assert json.loads(_saved(tmp_path, "shared_user"))["ai_embedding_model"] == {"ollama": later}
+    at.checkbox(key="rag_consent::anthropic").check().run()
+    at.button(key="rag_init_button").click().run()
+    assert not at.exception
+    assert json.loads(_saved(tmp_path, "shared_user"))["ai_embedding_model"] == {"ollama": later}
+    assert not _said(at, "as your saved")
+    sidebar._runs_at.clear()
+    sidebar._remote_models.clear()
+
+
+def test_a_start_replaces_no_saved_model_once_its_note_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """The saved model is one of CohortStudio's own that Google's list does not hold: its note says that a start
+    will replace it. Google is silent an hour later: CohortStudio's own list holds the model, and the note goes.
+    When Google's list is back no note stands, and a start replaces nothing: the next session starts from the
+    saved model again."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    _starts(monkeypatch)
+    models = _gemini_models()
+    saved = models[2]
+    listing.models["gemini"] = [models[1], OTHER]
+    at = _server_key_session(tmp_path, monkeypatch, saved=saved)
+    at.checkbox(key="rag_consent::gemini").check().run()
+    assert _said(
+        at,
+        f"The chat model selected before, `{saved}`, is not in this list: `{models[1]}` is selected in its "
+        f"place{STARTS}",
+    )
+    listing.models["gemini"] = None  # an hour later, Google does not answer
+    listing.an_hour_later()
+    at.run()
+    listing.models["gemini"] = [models[1], OTHER]  # a minute later, it does
+    listing.a_minute_later()
+    at.run()
+    assert at.selectbox(key="rag_gemini_model_select").value == models[1]
+    assert not _said(at, "is not in this list") and not _said(at, "becomes your saved model")
+    at.button(key="rag_init_button").click().run()
+    assert not at.exception
+    assert json.loads(_saved(tmp_path, "server_key_user"))["ai_chat_model"] == {"gemini": saved}
+    assert not _said(at, "as your saved")
+    assert _new_session("server_key_user").selectbox(key="rag_gemini_model_select").value == saved
 
 
 def test_no_engine_starts_in_the_run_where_the_list_moves_the_model(
@@ -662,7 +1062,8 @@ def test_the_first_model_that_left_stays_the_one_named_through_other_lists(
     assert typed("THREE") == models[2]
     assert _said(
         app,
-        f"The chat model selected before, `{OTHER}`, is not in this list: `{models[2]}` is selected in its place.",
+        f"The chat model selected before, `{OTHER}`, is not in this list: `{models[2]}` is selected in its "
+        f"place{STARTS}",
     )
     assert typed("ONE") == OTHER
     assert not _said(app, "is not in this list")
@@ -710,6 +1111,17 @@ def test_the_saved_model_takes_the_place_of_one_that_left_the_list(
     assert [t.value for t in at.toast] == [
         f"Chat model now `{saved}`: `{models[1]}` is not in the list now offered."
     ]
+    # the model selected is the saved one already: a start changes nothing saved, and the note ends at the place
+    assert _said(
+        at,
+        f"The chat model selected before, `{models[1]}`, is not in this list: `{saved}` is selected in its place.",
+    )
+    # and the start, with that note under the list, says of no model that it replaced the saved one
+    _starts(monkeypatch)
+    at.button(key="rag_init_button").click().run()
+    assert not at.exception
+    assert json.loads(_saved(tmp_path, "engine_user"))["ai_chat_model"] == {"gemini": saved}
+    assert not _said(at, "as your saved")
 
 
 def test_the_ollama_list_is_asked_as_a_list_not_as_an_engine(
@@ -1112,7 +1524,7 @@ def test_a_model_the_ollama_server_no_longer_lists_is_named(
     assert signed_in.selectbox(key="rag_ollama_model_select").value == "first-example"
     left = (
         "The chat model selected before, `second-example`, is not in this list: `first-example` is selected in its "
-        "place."
+        f"place{STARTS}"
     )
     assert _said(signed_in, left) and len(signed_in.toast) == 1
     pulled.append("second-example")
@@ -1160,8 +1572,8 @@ def test_an_ollama_model_run_elsewhere_is_not_selected_again_by_itself(
     signed_in.run()
     assert signed_in.selectbox(key="rag_ollama_model_select").value == here and not signed_in.toast
     again = (
-        f"The chat model selected before, `{away}` (ollama.com), is in the list again: `{here}` stays selected. "
-        f"Choose `{away}` in the list to use it."
+        f"The chat model selected before, `{away}` (ollama.com), is in the list again: `{here}` stays selected"
+        f"{STARTS} Choose `{away}` in the list to use it."
     )
     assert _said(signed_in, again) and _said(signed_in, f"{starts} `{here}` (Ollama).")
     signed_in.run()
@@ -1199,15 +1611,15 @@ def test_a_saved_ollama_model_run_elsewhere_waits_for_the_users_choice(
     assert at.selectbox(key="rag_ollama_model_select").value == here
     assert _said(
         at,
-        f"Your saved chat model `{away}` is not in this list: `{here}` is selected in its place.",
+        f"Your saved chat model `{away}` is not in this list: `{here}` is selected in its place{STARTS}",
     )
     pulled.append(away)
     at.run()
     assert at.selectbox(key="rag_ollama_model_select").value == here and not at.toast
     assert _said(
         at,
-        f"Your saved chat model `{away}` (ollama.com) is in the list now offered: `{here}` stays selected. Choose "
-        f"`{away}` in the list to use it.",
+        f"Your saved chat model `{away}` (ollama.com) is in the list now offered: `{here}` stays selected{STARTS} "
+        f"Choose `{away}` in the list to use it.",
     )
     sidebar._runs_at.clear()
     sidebar._remote_models.clear()

@@ -126,15 +126,31 @@ class TestOllamaConnectorResilience:
         output_text = result.generations[0].message.content
         assert "Error" in output_text or "Connection" in output_text
 
-    def test_ollama_fallback_models_on_unreachable(self):
+    def test_ollama_lists_no_model_when_unreachable(self):
+        """No list is answered in the server's place: Settings offers the declared models then, and knows that the
+        list is not the server's. Before, a built-in list was answered, which the page took for the server's own."""
         cfg = ProviderConfig(
             provider=ProviderType.OLLAMA,
             base_url="http://127.0.0.1:9999",
         )
         llm = OllamaChatConnector(config=cfg)
-        models = llm.get_available_models()
-        assert len(models) > 0
-        assert "llama3.2:latest" in models
+        assert llm.get_available_models() == []
+
+    def test_ollama_lists_the_models_its_server_holds(self, monkeypatch):
+        import httpx
+
+        held = {"models": [{"name": "phi-example:14b"}, {"name": ""}, {"name": "llama3.2:latest"}]}
+        answers = [httpx.Response(200, json=held), httpx.Response(200, json={"models": []}), httpx.Response(500)]
+        client = httpx.Client
+        monkeypatch.setattr(
+            httpx, "Client", lambda **how: client(transport=httpx.MockTransport(lambda request: answers.pop(0)))
+        )
+        cfg = ProviderConfig(provider=ProviderType.OLLAMA, base_url="http://ollama.example:11434")
+        llm = OllamaChatConnector(config=cfg)
+        assert llm.get_available_models() == ["phi-example:14b", "llama3.2:latest"]
+        assert llm.get_available_models() == []  # a server that holds no model
+        assert llm.get_available_models() == []  # an answer that is not a list
+        assert answers == []
 
 
 class TestPDFDocumentLoader:

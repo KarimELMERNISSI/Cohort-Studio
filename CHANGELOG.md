@@ -77,6 +77,20 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   would be one the provider's list had left out), and the model the page selected by default is not brought back
   either. The same holds for the models of an Ollama server and for the embedding models; an Ollama model that runs
   on ollama.com is not selected again by itself: the page says that it is in the list again, and you choose it.
+- **A model selected in the place of your saved one becomes your saved model once an engine starts with it.** A
+  saved model that no list holds any more was named again at every session: the model selected in its place could
+  not be chosen, since it was selected already, and a start hid the note for that session only. Once Initialise /
+  reindex has succeeded, the model the engine started with replaces the saved one it was selected in the place of,
+  for the chat model and for the embedding model: the note under the list says so before the start, and a line
+  under Initialise / reindex names the saved model it replaced. A start replaces no saved model whose note does
+  not stand under its list, and saves no model where you saved none: a model you did not choose is not kept as
+  yours. While the provider, or your Ollama server, has given no list, a start keeps your saved chat model, which
+  may be one only that list holds: its note stays after the start and says whose list is waited for, and the
+  model is selected again when the list comes.
+- **An Ollama server that gives no list: CohortStudio's own models, and your saved chat model kept.** When the
+  server did not answer, or held no model, its connector gave a list of its own, which Settings took for the
+  server's. Settings now offers CohortStudio's own Ollama models then. A saved chat model that is not among them
+  is named under the list until the server lists it, and a start keeps it.
 - **The model an engine would start with is named above Initialise / reindex** (with the host that runs it, for an
   Ollama model run on ollama.com), and the model that answers under the engine's *Active* badge. A click on
   Initialise / reindex in the run where the list moves the selected model starts nothing, and says which model is
