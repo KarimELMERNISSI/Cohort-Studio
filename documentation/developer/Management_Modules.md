@@ -1106,9 +1106,10 @@ another software). *Reset Cache* (on the page) and *Settings > Clear my cached s
 cache, with the temporary files of a write that stopped.
 
 The software is named once per process, the first time a table is cached or read. A session open across a change of
-the code keeps the store the former code built, and can show the tables the former code computed until a new
-session: reload the page, or restart the application, after a change. Two versions of the application on one
-workspace (a server of each) compute the tables again at every visit, as each save removes the other's files._
+the code keeps the store the former code built, and can show the tables the former code computed until the
+application is restarted: restart it after a change (with Streamlit's reloading on, a new session also takes it).
+Two versions of the application on one workspace (a server of each) compute the tables again at every visit, as each
+save removes the other's files._
 
 **Imports**:
 `contextlib`, `glob`, `hashlib`, `io`, `json`, `logging`, `os`, `re`, `functools.cache`, `pathlib.Path`, `typing.Any`, `duckdb`, `pandas`, `core.workspace.UserScope`, `core.workspace.write_atomic`, `utils.data_paths.get_datasets_dir`, `utils.data_paths.get_stats_dir`, `utils.environment.environment`, `utils.logging_config.exception_said`
