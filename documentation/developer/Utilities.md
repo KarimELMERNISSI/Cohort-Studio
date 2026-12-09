@@ -1087,6 +1087,37 @@ recipient, who withdrew it, the confirmations a sign-out ended, and the engines 
 whatever ``CMP_LOG_LEVEL`` says: that setting quiets the rest of the log, and must not silence this record.
 The record is the server's log, kept as long as the log is (``.env.example`` says how).
 
+### def `_line_end` (logging_config.py)
+
+- **Arguments**: `text: str, at: int`
+
+- **Returns**: `int`
+
+Where the line that holds ``at`` ends: its line end, or the text's end.
+
+### def `_quoted_hidden` (logging_config.py)
+
+- **Arguments**: `text: str`
+
+- **Returns**: `str`
+
+Every quoted string as "…", by both readings of the text itself: what either takes is hidden, and two takes that
+overlap are hidden as one. One reading is never applied to what the other left: the closing quote of a string the
+first hid would open a string for the second, and the text between two strings would be the one shown.
+
+A string cut before its closing quote hides the rest of its line: Python cuts a long value there (``int()``
+writes the first 200 characters of what it could not read, a cell of free text for a recorded change of type),
+and what follows the opening quote is the value. Two forms are read as cut:
+
+- a quote that opens a string and that neither reading closes;
+
+- a string of the first reading whose closing quote follows a backslash, when the reading with the backslash
+  takes no string over its opening quote: read as Python writes it, that quote is inside the string, and nothing
+  closes it (``'the participants\' diary says "pain" ...``, cut). A folder's path written with its last
+  backslash by a writer that adds none has the same form, and the words after it on its line go with it.
+
+A line whose strings are all closed keeps the words around them.
+
 ### def `without_values` (logging_config.py)
 
 - **Arguments**: `text: object`
@@ -1094,8 +1125,8 @@ The record is the server's log, kept as long as the log is (``.env.example`` say
 - **Returns**: `str`
 
 An error's text for a record that travels (a replay's error, the log): every quoted string, which may be a cell of
-the data ("could not convert string to float: 'Jean Dupont'"), becomes "…", and a path its file name (an absolute
-path names the account); on one line.
+the data ("could not convert string to float: 'Jean Dupont'"), becomes "…", one cut before its closing quote with
+the rest of its line, and a path its file name (an absolute path names the account); on one line.
 
 ### def `exception_kind` (logging_config.py)
 

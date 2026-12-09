@@ -3010,8 +3010,9 @@ on ollama.com: a recipient that needs the data-sharing confirmation (manage.ai_p
   > No description available.
 
 - **get_available_models**(`self`) -> `list[str]`
-  > Query the local Ollama server for currently downloaded models.
-  > Falls back to recommended open-source models if Ollama is unreachable.
+  > The models the Ollama server holds, as it lists them; none when it does not answer, or holds none. No list
+  > is answered in the server's place: Settings then offers the declared Ollama models, and knows that the list
+  > is not the server's (a saved model may be one only the server lists).
 
 - **_generate**(`self, messages: list[BaseMessage], stop: ComplexType, run_manager: ComplexType`) -> `ChatResult`
   > No description available.
@@ -6243,8 +6244,9 @@ _What a worker that computes an expression is sent, and what it gives back.
 - **A message** is a pickle (protocol 5) after its length in 8 bytes.
 
 - **A job:** the tree, the table cut to the columns the expression reads (whole when it reads the table in another
-  way), the policy, the values among the expression's names, and the helpers by their names: a callable that is not a
-  registered helper (:data:`core.expressions.runner.HELPERS`) cannot be sent.
+  way), the policy as its fields (never its class: see :func:`policy_values`), the values among the expression's
+  names, and the helpers by their names: a callable that is not a registered helper
+  (:data:`core.expressions.runner.HELPERS`) cannot be sent.
 
 - **An answer:** the value, or the expression's error, with the warnings it raised. It is read by a reader that knows
   the names values and errors need and nothing else (an answer that names ``os.system`` is refused), its size capped
@@ -6254,7 +6256,7 @@ _What a worker that computes an expression is sent, and what it gives back.
 every expression through it, so that what a worker computes is shown to be what this process computes._
 
 **Imports**:
-`__future__.annotations`, `ast`, `logging`, `pickle`, `re`, `struct`, `sys`, `warnings`, `collections.abc.Mapping`, `typing.IO`, `typing.Any`, `numpy`, `pandas`, `core.expressions.errors.ExpressionError`, `core.expressions.errors.ExpressionStopped`, `core.expressions.errors.WorkerUnavailable`, `core.expressions.runner.HELPERS`, `core.expressions.runner.columns_read`, `core.expressions.safe_eval.compute_here`
+`__future__.annotations`, `ast`, `dataclasses`, `logging`, `pickle`, `re`, `struct`, `sys`, `warnings`, `collections.abc.Mapping`, `typing.IO`, `typing.Any`, `numpy`, `pandas`, `core.expressions.errors.ExpressionError`, `core.expressions.errors.ExpressionStopped`, `core.expressions.errors.WorkerUnavailable`, `core.expressions.runner.HELPERS`, `core.expressions.runner.columns_read`, `core.expressions.safe_eval.ExpressionPolicy`, `core.expressions.safe_eval.compute_here`
 
 ### class `_Refused` (wire.py)
 
@@ -6300,6 +6302,29 @@ No description available.
 - **Returns**: `bytes`
 
 No description available.
+
+### def `policy_values` (wire.py)
+
+- **Arguments**: `policy: Any`
+
+- **Returns**: `dict[ComplexType]`
+
+A policy as its fields by name, which is how a job holds it. A policy object is pickled by the name of its
+class, and refused when the module no longer names that very class: the case of a session that holds a policy
+made before the application's code was loaded again under it (a source file changed while the server ran).
+Its fields are sets, numbers and Python's own functions, which are sent whatever code made them.
+
+### def `policy_of` (wire.py)
+
+- **Arguments**: `values: Mapping[ComplexType]`
+
+- **Returns**: `ExpressionPolicy`
+
+The policy of this process from the fields a job holds (:func:`policy_values`). The names must be this
+process's own, no more and no fewer: a worker started after the code changed on disk can know a field the server
+does not, would fill it with its own default, and would compute under other rules than the server's. Such a job
+is refused, with what ends the difference; so is one that holds a policy object in the place of its fields,
+as a server sends that runs the code from before the fields were sent.
 
 ### def `job_for` (wire.py)
 

@@ -4792,7 +4792,8 @@ The signed-in user's document library (audit E4); the legacy shared folder outsi
 
 - **Returns**: `list[str]`
 
-Ollama model list, probed at most once a minute per endpoint (audit E11).
+Ollama model list, probed at most once a minute per endpoint (audit E11); none when the server does not
+answer, or holds no model.
 
 ### def `_runs_at` (rag_sidebar.py)
 
@@ -5096,9 +5097,10 @@ The model a control shows in this run, set before the control is drawn, and what
 
 - A model the list does not hold (the saved one, at the start; the one selected, when a provider's own list takes
   the place of CohortStudio's, or of another key's) is noted and named under the control until a model is chosen
-  there or an engine starts: the control would select the first model without a word, and a notice shown for one
-  run is not seen by who ticks a box further down the page. The saved model is selected in its place when the
-  list holds it, else the first; a toast says so on the run where the selection moves.
+  there or an engine starts (the saved chat model's note stays through a start while its list is awaited): the
+  control would select the first model without a word, and a notice shown for one run is not seen by who ticks
+  a box further down the page. The saved model is selected in its place when the list holds it, else the first;
+  a toast says so on the run where the selection moves.
 
 - Once the list holds the noted model again, it is selected again, with a toast, when it is the user's (the one
   saved: every choice is saved, the page's own first model is not) and the list is the provider's own: a model
@@ -5108,7 +5110,10 @@ The model a control shows in this run, set before the control is drawn, and what
   not selected by itself either: the note says that it is in the list again, and the user chooses it. Any other
   noted model is forgotten, and the selection stays.
 
-``awaited`` names a provider whose own list has not come: a saved model may be one only that list holds.
+``awaited`` names who gives the list (a cloud provider, the Ollama server) while none has come: a saved model
+may be one only that list holds, and its note then says whose list is waited for. Where a start of the engine
+would replace the saved model by the one selected (``_engine_card``), the note says so; never while ``awaited``
+holds (a start then keeps the saved chat model), nor where no model is saved (a start saves none).
 ``runs_on`` gives the host that runs a model when the provider's own server does not ("" otherwise).
 
 ### def `_model_chosen` (rag_sidebar.py)
