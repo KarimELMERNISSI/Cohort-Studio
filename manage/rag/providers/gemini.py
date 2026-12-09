@@ -34,8 +34,12 @@ except ImportError:
     genai = None
     types = None
 
-# The chat models offered in Settings, the default first: declared with the provider (declarations.Gemini)
+# The chat models offered in Settings while Google has not given its own list, the default first: declared with the
+# provider (declarations.Gemini)
 GEMINI_CHAT_MODELS = Gemini.chat_models
+# How long Google may take to give one page of its model list, and the models asked for in a page (the SDK's pager
+# asks for the pages that follow, each under the same limit)
+_LIST_SECONDS, _LIST_PAGE = 10.0, 200
 # Models the API lists for generateContent that are not chat models: images, speech, robotics, agents...
 NOT_CHAT_MODELS = (
     "image",
@@ -85,21 +89,31 @@ class GeminiChatConnector(BaseLLMConnector):
     def model_name(self) -> str:
         return self.config.model_name
 
-    def get_available_models(self) -> list[str]:
-        """The chat models the key may use (GEMINI_CHAT_MODELS when the API cannot be asked)."""
-        fallback = list(GEMINI_CHAT_MODELS)
+    def listed_models(self) -> list[str] | None:
+        """The chat models Google lists for the key, in its order (is_chat_model: no image, speech or embedding
+        model); None when it cannot be asked (no key, no SDK), when a page of the list does not come within
+        _LIST_SECONDS at its one attempt, or when the list names no chat model. The client's own API version is
+        asked: a model listed here is one the same client can call."""
         if not self.client or not GEMINI_AVAILABLE:
-            return fallback
+            return None
         try:
+            # the SDK sets no time limit of its own: a network that does not answer would hold the page that asks.
+            # One attempt, said here and not left to the SDK's default: a page asked again would double the wait
+            asked = {"timeout": int(_LIST_SECONDS * 1000), "retry_options": {"attempts": 1}}
+            listed = self.client.models.list(config={"page_size": _LIST_PAGE, "http_options": asked})
             models = []
-            for m in self.client.models.list():
-                clean_name = m.name.removeprefix("models/")
+            for m in listed:
+                clean_name = (m.name or "").removeprefix("models/")
                 if is_chat_model(clean_name, getattr(m, "supported_actions", None)):
                     models.append(clean_name)
-            return models or fallback
         except Exception as e:
             logger.warning("Could not fetch Gemini models list: %s", exception_said(e))
-            return fallback
+            return None
+        return list(dict.fromkeys(models)) or None
+
+    def get_available_models(self) -> list[str]:
+        """The chat models the key may use (GEMINI_CHAT_MODELS when the API cannot be asked)."""
+        return self.listed_models() or list(GEMINI_CHAT_MODELS)
 
     def _generate(
         self,

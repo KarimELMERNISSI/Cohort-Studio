@@ -4,7 +4,8 @@ need to know about each provider, read without importing langchain or a provider
 (manage/rag/providers/<provider>.py) are imported when an engine starts, from ``chat_connector`` and
 ``embedding_connector``.
 
-The names are stored in the users' preferences: they never change. The first model of each list is the default.
+The names are stored in the users' preferences: they never change. The first model of each list is the default; in
+Settings, once a provider has given its own list of chat models (``lists_models``), the first declared model it lists.
 """
 
 from __future__ import annotations
@@ -31,7 +32,10 @@ class BaseAIProvider:
     embedding_models: ClassVar[
         tuple[str, ...]
     ] = ()  # none: it answers, and another provider embeds
-    lists_models: ClassVar[bool] = False  # its server or a key can list more chat models
+    # its server or a key lists the chat models it serves: Settings then offers that list in place of chat_models.
+    # A cloud provider's chat connector answers it for a key (listed_models); Ollama's reads its server's
+    # (get_available_models)
+    lists_models: ClassVar[bool] = False
     # Document insight sends it the PDF file itself (its chat connector's read_document), which the data-sharing
     # notice says; the others are sent the PDF's text, as with every other use
     sends_files: ClassVar[bool] = False
@@ -86,7 +90,9 @@ class Gemini(BaseAIProvider):
     key_label = "Google GenAI API key"
     # the models that fit the application's uses (question answering, taxonomies, variable suggestions), with the
     # Flash-Lite versions for cheap and fast answers; checked against the Gemini API's model list on 2026-10-19 (2.0 and
-    # 1.5 are no longer served). A key typed in Settings can add the other chat models it may use, after these.
+    # 1.5 are no longer served). Once Google gives its own list for the key in use, Settings offers that list, these
+    # first and only those Google lists (offered_models): this list is what is offered until then, and the order of
+    # preference after.
     chat_models = (
         "gemini-3.8-flash",
         "gemini-3.5-flash",

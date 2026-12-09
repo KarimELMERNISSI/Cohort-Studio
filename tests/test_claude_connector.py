@@ -101,7 +101,110 @@ def test_errors_and_missing_key() -> None:
     assert no_key.client is None
     assert no_key.invoke("hi").content == "Error: Anthropic API key is missing."
     assert no_key.get_available_models() == list(CLAUDE_MODELS)
+    assert (
+        no_key.listed_models() is None
+    )  # not asked: Settings offers the declared models, and says so
     assert no_key._llm_type == "anthropic-claude"
+
+
+def _lists(connector: ClaudeChatConnector, listing, asked: list[dict] | None = None) -> None:
+    """Anthropic's model list answered by ``listing(limit)``, as the models its pages hold; the options the list is
+    asked under go to ``asked``."""
+
+    def with_options(**options):
+        if asked is not None:
+            asked.append(options)
+        return SimpleNamespace(models=SimpleNamespace(list=listing))
+
+    connector.client = SimpleNamespace(with_options=with_options)
+
+
+def test_no_list_is_told_from_anthropics_list() -> None:
+    """Settings offers Anthropic's list in place of the declared models: it has to know when Anthropic gave none."""
+    connector, _ = _connector()
+    listed = [SimpleNamespace(id="claude-9-example"), SimpleNamespace(id="claude-haiku-5-5")]
+    asked: list[dict] = []
+    _lists(connector, lambda limit: iter(listed), asked)
+    assert connector.listed_models() == [
+        "claude-9-example",
+        "claude-haiku-5-5",
+    ]  # Anthropic's order
+    # ten seconds and one attempt, as Google's list: the chat client's own limits would hold Settings for minutes
+    assert asked == [{"timeout": 10.0, "max_retries": 0}]
+    assert connector.get_available_models() == ["claude-9-example", "claude-haiku-5-5"]
+
+    def refuses(limit):
+        raise RuntimeError("401 invalid x-api-key")
+
+    for listing in (refuses, lambda limit: iter(())):
+        _lists(connector, listing)
+        assert connector.listed_models() is None
+        assert connector.get_available_models() == list(CLAUDE_MODELS)
+
+
+def test_the_list_is_asked_once_under_its_own_time_limit_through_the_installed_sdk() -> None:
+    """Through the anthropic SDK itself, on a transport that answers in Anthropic's place: the requests the connector
+    makes (the host, the page asked and the one that follows, the key in a header and not in the address, ten seconds
+    each), and its one attempt when the host does not answer. The chat client is built for a minute and three more
+    attempts: asked so, a network that drops the request held the Settings page for four minutes. A list whose
+    second page does not come is no list: half a list would be offered as the whole."""
+    anthropic = pytest.importorskip(
+        "anthropic", reason="the Claude SDK is in the optional 'ai' extra"
+    )
+    # the HTTP library the SDK is built on: its own client class wraps that library's
+    wrapped = type(anthropic.Anthropic(api_key="made-up")._client).__mro__
+    http = pytest.importorskip(
+        next(c.__module__.split(".")[0] for c in wrapped if "anthropic" not in c.__module__)
+    )
+    key, seen = "sk-ant-CANARY-0123456789", []
+
+    def page(names: list[str], more: bool) -> dict:
+        models = [
+            {
+                "type": "model",
+                "id": name,
+                "display_name": name,
+                "created_at": "2026-01-01T00:00:00Z",
+            }
+            for name in names
+        ]
+        return {"data": models, "has_more": more, "first_id": names[0], "last_id": names[-1]}
+
+    def answers(request):
+        seen.append(request)
+        if request.url.params.get("after_id") == "claude-haiku-5-5":
+            return http.Response(200, json=page(["claude-8-example"], False))
+        return http.Response(200, json=page(["claude-9-example", "claude-haiku-5-5"], True))
+
+    def silent(request):
+        seen.append(request)
+        raise http.ConnectTimeout("no answer", request=request)
+
+    def breaks_off(request):
+        return silent(request) if "after_id" in request.url.params else answers(request)
+
+    connector = ClaudeChatConnector(config=ProviderConfig(provider=ProviderType.ANTHROPIC))
+    whole = ["claude-9-example", "claude-haiku-5-5", "claude-8-example"]
+    for handler, listed, requests in (
+        (answers, whole, 2),
+        (silent, None, 1),
+        (breaks_off, None, 2),
+    ):
+        seen.clear()
+        offline = http.Client(transport=http.MockTransport(handler))
+        connector.client = anthropic.Anthropic(
+            api_key=key, timeout=60.0, max_retries=3, http_client=offline
+        )
+        assert connector.listed_models() == listed
+        assert len(seen) == requests  # one attempt for each page
+        for request in seen:
+            assert request.url.host == "api.anthropic.com" and request.url.path == "/v1/models"
+            assert request.url.params["limit"] == "100"
+            assert key not in str(request.url) and any(
+                key in value for value in request.headers.values()
+            )
+            assert request.extensions["timeout"]["read"] == 10.0
+        assert [r.url.params.get("after_id") for r in seen] == [None, "claude-haiku-5-5"][:requests]
 
 
 def test_factory_pairs_claude_with_another_embedding_provider() -> None:

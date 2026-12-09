@@ -57,6 +57,17 @@ class BaseLLMConnector(BaseChatModel):
         """
         return [self.config.model_name]
 
+    def listed_models(self) -> list[str] | None:
+        """
+        The chat models the provider itself lists for this connector's key, in its order, or None when it was not
+        asked or gave no list (no key, no SDK, no answer in time, an answer that names no chat model). A cloud
+        provider implements it exactly when it declares ``lists_models`` (manage.rag.providers.declarations): Settings
+        then offers what the provider lists in place of the declared models, and the declared models when this is
+        None. Ollama declares it too and does not implement this: the models pulled on its server are read by
+        ``get_available_models``, from the address chosen, with no key.
+        """
+        return None
+
     def read_document(
         self,
         path: str,

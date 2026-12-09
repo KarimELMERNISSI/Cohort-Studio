@@ -86,3 +86,19 @@ def test_no_page_or_service_clears_every_cache_of_every_user() -> None:
     assert not offenders, (
         f"clear the cached function itself (its .clear()), not every cache: {offenders}"
     )
+
+
+def test_a_providers_list_is_kept_an_hour_and_a_silence_a_minute_for_a_bounded_number_of_keys() -> (
+    None
+):
+    """Settings asks a cloud provider which chat models a key may use: a list is kept an hour for that key, a
+    silence a minute (the provider is asked again soon, and never at each run of the page), and neither for more
+    keys than a server sees typed: every key typed in a process would otherwise keep its entry until it expires."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    import app_pages.rag_sidebar as page
+
+    assert (page._listed_models._info.ttl, page._listed_models._info.max_entries) == (3600, 64)
+    assert (
+        page._discover_cloud_models._info.ttl,
+        page._discover_cloud_models._info.max_entries,
+    ) == (60, 64)

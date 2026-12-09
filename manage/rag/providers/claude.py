@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 # Most capable first (used when the model list cannot be fetched): declared with the provider (declarations.Claude)
 CLAUDE_MODELS: tuple[str, ...] = Claude.chat_models
 DEFAULT_MAX_TOKENS = 4096
+# the model list: seconds for its one attempt (as Google's list, manage.rag.providers.gemini), and the models asked
+_LIST_SECONDS, _LIST_PAGE = 10.0, 100
 
 try:
     import anthropic
@@ -102,15 +104,23 @@ class ClaudeChatConnector(BaseLLMConnector):
     def _llm_type(self) -> str:
         return "anthropic-claude"
 
-    def get_available_models(self) -> list[str]:
+    def listed_models(self) -> list[str] | None:
+        """The models Anthropic lists for the key, in its order (the most recently released first); None when it
+        cannot be asked (no key, no SDK), when a page of the list does not come within _LIST_SECONDS at its one
+        attempt, or when it lists none. Every page is read: half a list would be offered as the whole."""
         if not self.client:
-            return list(CLAUDE_MODELS)
+            return None
         try:
-            ids = [m.id for m in self.client.models.list(limit=100).data]
-            return ids or list(CLAUDE_MODELS)
+            # the chat client's own limits (a minute, three more attempts) would hold the page that asks for minutes
+            asked = self.client.with_options(timeout=_LIST_SECONDS, max_retries=0)
+            ids = [m.id for m in asked.models.list(limit=_LIST_PAGE)]  # iterating asks for the pages that follow
         except Exception as exc:
             logger.warning("Claude model list unavailable: %s", exception_said(exc))
-            return list(CLAUDE_MODELS)
+            return None
+        return list(dict.fromkeys(ids)) or None
+
+    def get_available_models(self) -> list[str]:
+        return self.listed_models() or list(CLAUDE_MODELS)
 
     def _generate(
         self,

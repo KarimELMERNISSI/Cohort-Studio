@@ -27,7 +27,7 @@ from typing import Any
 from utils.settings import get_settings, secret_values
 
 _configured = threading.Event()  # set once the root logger is configured
-_NOISY_LIBRARIES = ("httpx", "httpcore", "urllib3", "lancedb", "qdrant_client", "portalocker", "watchdog", "PIL", "matplotlib", "numba")
+_NOISY_LIBRARIES = ("httpx", "httpcore", "httpx2", "httpcore2", "urllib3", "lancedb", "qdrant_client", "portalocker", "watchdog", "PIL", "matplotlib", "numba")
 
 REDACTED = "[redacted]"
 _KEYS = (

@@ -25,8 +25,20 @@ need an API key and your explicit confirmation that data may be sent to them: Go
 Ollama service; for a question, only the passages retrieved are then sent to Claude. **Document insight** sends
 Claude the text of the document whose graph it extracts, never the file. The temperature slider does not apply to
 Claude. A server can preselect another provider for the users who chose none (`CMP_AI_PROVIDER`); a cloud provider
-preselected this way receives none of your data until you confirm it, as when you choose it. Typing a key for Gemini
-or Claude asks the provider which models the key may use: the key is sent, none of your data.
+preselected this way receives none of your data until you confirm it, as when you choose it.
+
+For Gemini and Claude, the **Chat model** list is the provider's own once it has been asked: the chat models it lists
+for the key in use, CohortStudio's own models first, then the others in the provider's order. The provider is asked
+when you type a key and, with the server's key, once you have confirmed that data may be sent to it: the key is sent,
+none of your data. Until then, or when the provider gives no list (it may have refused the key, not answered within
+ten seconds, or given no list that could be used), the list is CohortStudio's own and a line under it says so; when
+the provider gave no list, the line adds that a model in it may be refused. The provider is asked again at your next
+action, a minute later at the earliest. When the model selected is not in the list offered, Settings names it under
+the list until you choose a model or start the engine, and selects another in its place; a model you chose is
+selected again once the provider's list holds it. The model a start would use is named above **Initialise /
+reindex**: read it before you start the engine. With Ollama the list is your server's, and a model it no longer lists
+is named in the same way; one that runs on ollama.com is not selected again by itself: Settings says that it is in
+the list again, and you choose it.
 
 Nothing leaves the server with an Ollama on this machine running its own model; an Ollama cloud model (tagged
 cloud, or a copy of one) runs on ollama.com, which receives what it is sent, after the same confirmation as a cloud

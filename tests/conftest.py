@@ -70,6 +70,25 @@ def _ollama_server_runs_it_here(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_provider_key_of_this_machine(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+):
+    """No test sends a key of this machine to another service. ``.env`` is not read (above), but a key can be set in
+    the system's environment: with the server's key, Settings asks a provider which models it may use once a session
+    confirms it. Each variable of the settings that holds a service's key (the AI providers', the Qdrant server's,
+    the identity provider's) is taken out for the test, and GEMINI_API_KEY with them, which Google's SDK reads by
+    itself; a test plants a made-up key when it needs one. The guard is on the keys, not on the network: a test that
+    types a key answers in the provider's place itself (tests/ui_layer/conftest.py does it for the page tests). Not
+    for a test marked ``integration``: run by hand, it is meant to reach a provider."""
+    if request.node.get_closest_marker("integration") is not None:
+        return
+    from utils.settings import NAMES
+
+    for variable in (*(name for name in NAMES if name.endswith("API_KEY")), "GEMINI_API_KEY"):
+        monkeypatch.delenv(variable, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_graph_manager():
     """Each test starts without the process-wide graph engine manager: one configured by an earlier test (an engine,
     offline mode) would decide for the next."""

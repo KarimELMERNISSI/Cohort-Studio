@@ -11,6 +11,7 @@ because other pages read them from the session.
 """
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +39,7 @@ from manage.rag.providers import (
     default_provider,
     embedding_providers,
     file_readers,
+    offered_models,
     provider_setting,
     server_key,
 )
@@ -102,7 +104,7 @@ def _discover_ollama_models(base_url: str) -> list[str]:
     """Ollama model list, probed at most once a minute per endpoint (audit E11)."""
     try:
         cfg = ProviderConfig(provider=ProviderType.OLLAMA, base_url=base_url)
-        return list(ConnectorFactory.get_llm_connector(cfg).get_available_models() or [])
+        return list(ConnectorFactory.get_llm_connector(cfg, for_models=True).get_available_models() or [])
     except Exception:
         return []
 
@@ -125,13 +127,84 @@ def _remote_models(base_url: str) -> dict[str, str]:
     return remote_models(base_url)
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
-def _discover_cloud_models(_manager, provider: str, api_key: str) -> list[str]:
-    """Cloud model list, fetched at most once an hour per key (audit E11)."""
+OWN_LIST = "CohortStudio's own list of chat models."  # what is offered until a provider gives its own
+
+
+class _NoList(Exception):
+    """A cloud provider asked for its chat models gave no list: raised, so that the silence is not kept an hour."""
+
+
+_KEYS_KEPT = 64  # the keys whose answer is kept at one time: a list is a few hundred bytes, the keys typed are few
+
+
+@st.cache_data(ttl=3600, max_entries=_KEYS_KEPT, show_spinner=False)
+def _listed_models(_manager, provider: str, api_key: str) -> list[str]:
+    """The chat models a cloud provider lists for a key, asked at most once an hour per key (audit E11); with no key
+    typed (""), the server's key, whose list every session shares. The key the answer is kept under is the key the
+    provider is asked with: the manager is given it, and never reads its engine's. No list raises _NoList, which is
+    not kept. A provider that does not answer holds the page for the connector's time limit: _cloud_models says
+    that it waits (Streamlit draws the words of the outermost cached function only, and this one runs inside
+    _discover_cloud_models)."""
+    listed = _manager.listed_models(provider, api_key or None)
+    if not listed:
+        raise _NoList(provider)
+    return list(listed)
+
+
+@st.cache_data(ttl=60, max_entries=_KEYS_KEPT, show_spinner=False)
+def _discover_cloud_models(_manager, provider: str, api_key: str) -> list[str] | None:
+    """The chat models a cloud provider lists for a key (_listed_models), or None when it gave no list: it is then
+    asked again after a minute at the earliest, never at each run of the page (a network that does not answer would
+    hold every click for the connector's time limit)."""
     try:
-        return list(_manager.get_available_models(provider) or [])
-    except Exception:
-        return []
+        return _listed_models(_manager, provider, api_key)
+    except _NoList:
+        return None
+
+
+WAITS, ASKED = "waits", "asked"  # the server's key and a provider's list: asked once confirmed, or asked already
+
+
+def _cloud_models(provider: str, typed_key: str | None) -> tuple[list[str] | None, str, str]:
+    """
+    The chat models a cloud provider lists for the key in use (None when it was not asked or gave no list), what the
+    page says under the list it offers, and where the server's key stands (WAITS for a confirmation, ASKED under
+    one, "" when it is not the key in use). The provider is asked with a key typed here at once, as the key's field
+    says; with the server's key only once the session has confirmed that data may be sent to it: a provider that is
+    only preselected is asked nothing. The key is sent, none of the data.
+    """
+    manager = st.session_state.rag_manager
+    if not hasattr(manager, "listed_models"):
+        return None, "", ""
+    name = provider_label(provider)
+    if typed_key:
+        whose, servers = "the key typed here", ""
+    elif not server_key(provider):
+        return None, (
+            f"{OWN_LIST} With a key typed above, {name} is asked which chat models the key may use: the key is sent, "
+            "none of your data."
+        ), ""
+    elif not manager.has_confirmed(provider):
+        return None, (
+            f"{OWN_LIST} Once you confirm under Data sharing below, {name}'s list for the server's key replaces it "
+            "(the key is sent, none of your data), and the model selected may change."
+        ), WAITS
+    else:
+        whose, servers = "the server's key", ASKED
+    # drawn after half a second only, here in the provider's card: a list already kept shows nothing
+    with st.spinner(f"Asking {name} which chat models {whose} may use"):
+        listed = _discover_cloud_models(manager, provider, typed_key or "")
+    if listed:
+        said = f"The chat models {name} lists for {whose}."
+        if not set(listed) & set(declared(provider).chat_models):  # the first of the provider's order is selected
+            said += " None of CohortStudio's own models is in it: choose one."
+        return listed, said, servers
+    # the likeliest cause first: a key the provider refuses; the page runs again only at an action
+    return None, (
+        f":orange[:material/warning:] {name} gave no list for {whose}: it may have refused the key, or not answered. "
+        "Until it does, this is CohortStudio's own list, and a model in it may be refused. It is asked again at your "
+        "next action after a minute."
+    ), servers
 
 
 def _api_key_input(provider: str, label: str, key: str, help_text: str) -> str | None:
@@ -602,6 +675,8 @@ def _provider_card() -> dict:
         cfg["provider"] = provider
         info = declared(provider)  # its key, its models (manage.rag.providers)
         where = None  # an Ollama's: where the data goes, drawn once the model is known
+        listing = ""  # a cloud provider's: whose list of chat models is offered, said under it
+        awaited = ""  # a cloud provider's name, while its own list of chat models has not come
         if provider == "ollama":
             cfg["base_url"] = _address_choice(
                 "rag_ollama_base_url", "Ollama address", "The Ollama services this server offers.", OLLAMA_PLACE
@@ -619,46 +694,75 @@ def _provider_card() -> dict:
         else:
             st.badge("Cloud: requires your confirmation", icon=":material/cloud:", color="orange")
             key_help = f"Required for {info.display_name} inference."
-            if info.lists_models:  # _discover_cloud_models: the typed key, before any confirmation
+            if info.lists_models:  # _cloud_models: a typed key before any confirmation, the server's key after it
                 key_help += (
-                    f" Typing a key asks {provider_label(provider)} which models it may use: the key is sent, none "
-                    "of your data."
+                    f" Typing a key asks {provider_label(provider)} which chat models the key may use: the key is "
+                    "sent, none of your data."
                 )
             cfg["api_key"] = _api_key_input(
                 provider, info.key_label or "API key", f"rag_{provider}_api_key", key_help
             )
-            chat_options = list(info.chat_models)
-            if info.lists_models and cfg["api_key"] and hasattr(
-                st.session_state.rag_manager, "get_available_models"
-            ):
-                for model in _discover_cloud_models(st.session_state.rag_manager, provider, cfg["api_key"]):
-                    if model not in chat_options:
-                        chat_options.append(model)
+            # what the provider lists for the key takes the place of the declared models, which a provider may have
+            # stopped serving: before, its list was only added after them
+            listed, listing, servers = _cloud_models(provider, cfg["api_key"]) if info.lists_models else (None, "", "")
+            # said in the help of the confirmation's box, in the Data sharing card: ticking it is what asks the
+            # provider with the server's key (WAITS), or a confirmation of this session already let it ask (ASKED)
+            cfg["servers_key_list"] = servers
+            chat_options = offered_models(provider, listed)
             embed_options = list(info.embedding_models)
             chat_key, embed_key = f"rag_{provider}_model_select", f"rag_{provider}_embed_select"
             chat_help = "Model used for question answering and taxonomy generation."
             embed_help = "Embedding model used to index your documents."
+            if listed and provider == "anthropic":  # where CohortStudio's own models end in the provider's list
+                chat_help += (
+                    " CohortStudio's own models come first, the most capable first; the others follow in "
+                    "Anthropic's order, the most recent first."
+                )
+            elif listed:
+                chat_help += f" CohortStudio's own models come first; the others follow in {provider_label(provider)}'s order."
+            elif provider == "anthropic":
+                chat_help += " The most capable model is listed first."
             if provider == "anthropic":
-                chat_help += " The most capable model is listed first; the app's temperature setting does not apply to Claude."
+                chat_help += " The app's temperature setting does not apply to Claude."
+            if info.lists_models and not listed:  # a saved model may be one only the provider's own list holds
+                awaited = provider_label(provider)
             if not info.embeds():  # it answers; another provider embeds the documents
                 embed_options, embed_help = _claude_embedding_block(cfg)
                 embed_key = f"rag_{provider}_{cfg['embedding_provider']}_embed_select"
         engine_model = running.get("model") if running.get("provider") == provider else None
         embed_owner = cfg.get("embedding_provider") or provider  # Claude's documents are embedded by another provider
-        stale = [
-            *_seed_model(chat_key, chat_options, engine_model, prefs.ai_chat_model.get(provider), "chat"),
-            *_seed_model(embed_key, list(embed_options), None, prefs.ai_embedding_model.get(embed_owner), "embedding"),
-        ]
-        col_chat, col_embed = st.columns(2)
         elsewhere = _remote_models(cfg["base_url"] or "") if provider == "ollama" else {}
 
+        def runs_on(model: str) -> str:  # the host that runs an Ollama model when the server does not ("" otherwise)
+            return "ollama.com" if provider == "ollama" and (cloud_model(model) or model in elsewhere) else ""
+
         def model_label(model: str) -> str:  # an Ollama model run elsewhere, said in the list
-            return f"{model} (ollama.com)" if provider == "ollama" and (cloud_model(model) or model in elsewhere) else model
+            return f"{model} ({host})" if (host := runs_on(model)) else model
+
+        before = {kind: st.session_state.get(key) for kind, key in (("chat", chat_key), ("embedding", embed_key))}
+        stale = [
+            *_model_choice(
+                chat_key, chat_options, engine_model, prefs.ai_chat_model.get(provider), "chat", awaited, runs_on
+            ),
+            *_model_choice(
+                embed_key, list(embed_options), None, prefs.ai_embedding_model.get(embed_owner), "embedding",
+                runs_on=runs_on,
+            ),
+        ]
+        cfg["model_notes"] = (f"{chat_key}{_LEFT}", f"{embed_key}{_LEFT}")  # forgotten once an engine starts with them
+        # a selection the list moved in this very run (a list asked again, that no longer holds the model, or that
+        # holds again the one noted): the engine card starts nothing on a click made before the new one was shown
+        cfg["models_moved"] = {
+            kind: (str(was), str(st.session_state[key]))
+            for (kind, was), key in zip(before.items(), (chat_key, embed_key), strict=True)
+            if was is not None and st.session_state.get(key, was) != was
+        }
+        col_chat, col_embed = st.columns(2)
 
         cfg["model"] = col_chat.selectbox(
             "Chat model", chat_options, index=0, key=chat_key, help=chat_help, persist_state=PERSIST,
             format_func=model_label,
-            on_change=preferences.save_from, args=(chat_key, "ai_chat_model"), kwargs={"provider": provider},
+            on_change=_model_chosen, args=(chat_key, "ai_chat_model", provider),
         )
         silent = False  # an Ollama server that did not say where it runs the model
         if provider == "ollama":  # as the engine asks when it starts: a copy of a cloud model reads local by name
@@ -673,10 +777,11 @@ def _provider_card() -> dict:
         cfg["where_unknown"] = silent  # read by the Data sharing card: never said to keep the data here
         cfg["embedding"] = col_embed.selectbox(
             "Embedding model", embed_options, index=0, key=embed_key, help=embed_help, persist_state=PERSIST,
-            on_change=preferences.save_from, args=(embed_key, "ai_embedding_model"), kwargs={"provider": embed_owner},
+            on_change=_model_chosen, args=(embed_key, "ai_embedding_model", embed_owner),
         )
-        for notice in stale:
-            st.caption(notice)
+        for notice in [listing, *stale]:
+            if notice:
+                st.caption(notice)
         if where is not None:
             with where:
                 if cloud_model(cfg["model"]) or cloud_model(cfg["embedding"]) or cfg.get("remote_host"):
@@ -712,26 +817,114 @@ def _silence(cfg: dict) -> str:
     return f"The Ollama server did not say where it runs {model}."
 
 
-def _seed_model(
-    key: str, options: list[str], running: str | None, saved: str | None, kind: str
+_LEFT = "_left"  # after a model control's key: the model the list did not hold, and whether it was a saved one
+
+
+def _model_choice(
+    key: str,
+    options: list[str],
+    running: str | None,
+    saved: str | None,
+    kind: str,
+    awaited: str = "",
+    runs_on: Callable[[str], str] | None = None,
 ) -> list[str]:
     """
-    The model a control starts from, when the session has none: the running engine's, then the one kept from the last
-    session. A saved model that is no longer offered is not used: the notice returned says so, and the file keeps it
-    until the user chooses again.
+    The model a control shows in this run, set before the control is drawn, and what the page says of it.
+
+    - When the session has none: the running engine's, then the one kept from the last session.
+    - A model the list does not hold (the saved one, at the start; the one selected, when a provider's own list takes
+      the place of CohortStudio's, or of another key's) is noted and named under the control until a model is chosen
+      there or an engine starts: the control would select the first model without a word, and a notice shown for one
+      run is not seen by who ticks a box further down the page. The saved model is selected in its place when the
+      list holds it, else the first; a toast says so on the run where the selection moves.
+    - Once the list holds the noted model again, it is selected again, with a toast, when it is the user's (the one
+      saved: every choice is saved, the page's own first model is not) and the list is the provider's own: a model
+      only the provider lists, chosen earlier, comes back with the provider's list. CohortStudio's own list, offered
+      after a withdrawal or while a provider is silent, brings no model back: it would be one the provider's last
+      list left out. A model that runs on another host than the one selected (an Ollama model run on ollama.com) is
+      not selected by itself either: the note says that it is in the list again, and the user chooses it. Any other
+      noted model is forgotten, and the selection stays.
+
+    ``awaited`` names a provider whose own list has not come: a saved model may be one only that list holds.
+    ``runs_on`` gives the host that runs a model when the provider's own server does not ("" otherwise).
     """
-    if key in st.session_state or not options:
+    if not options:
         return []
-    if running in options:
-        st.session_state[key] = running
-    elif saved in options:
-        st.session_state[key] = saved
-    elif saved:
+    note_key = f"{key}{_LEFT}"
+    note = st.session_state.get(note_key)
+    host = runs_on or (lambda model: "")
+
+    def named(model: object) -> str:
+        return preferences.shown(str(model)) + (f" ({at})" if (at := host(str(model))) else "")
+
+    if key not in st.session_state:
+        if running in options:
+            st.session_state[key] = running
+        elif saved in options:
+            st.session_state[key] = saved
+        elif saved:  # the file keeps it until the user chooses again
+            note = st.session_state[note_key] = (str(saved), True)
+    else:
+        selected = st.session_state[key]
+        if note and note[0] in options:  # the list holds the noted model again
+            mine = note[0] == saved and not awaited
+            away = host(note[0]) not in ("", host(str(selected)))
+            if mine and away and selected in options:
+                # the saved model of the session's start was not selected in this session
+                back = (
+                    f"Your saved {kind} model {named(note[0])} is in the list now offered"
+                    if note[1]
+                    else f"The {kind} model selected before, {named(note[0])}, is in the list again"
+                )
+                return [
+                    f":orange[:material/swap_horiz:] {back}: {named(selected)} stays selected. Choose "
+                    f"{preferences.shown(note[0])} in the list to use it."
+                ]
+            if mine:
+                st.session_state[key] = selected = note[0]
+                st.toast(  # the saved model of the session's start was not selected in this session yet
+                    f"{kind.capitalize()} model: your saved model {named(note[0])} is in the list now offered and "
+                    "is selected."
+                    if note[1]
+                    else f"{kind.capitalize()} model: {named(note[0])} is in the list again and is selected again.",
+                    icon=":material/swap_horiz:",
+                    duration="long",
+                )
+            _forget(note_key)
+            note = None
+        if selected not in options:
+            st.session_state[key] = saved if saved in options else options[0]
+            if not note:  # a model already noted stays the one named: the first that left, not one put in its place
+                note = st.session_state[note_key] = (str(selected), False)
+            st.toast(  # seen wherever the page is scrolled to; the new model first: a name is not cut at a line's end
+                f"{kind.capitalize()} model now {named(st.session_state[key])}: {preferences.shown(str(selected))} "
+                "is not in the list now offered.",
+                icon=":material/swap_horiz:",
+                duration="long",
+            )
+    if not note:
+        return []
+    model, kept = preferences.shown(note[0]), note[1]
+    selected = named(st.session_state.get(key, options[0]))
+    if kept and awaited:
         return [
-            f"Your saved {kind} model {preferences.shown(saved)} is not offered here: "
-            f"{preferences.shown(options[0])} is used."
+            f"Your saved {kind} model {model} is not in CohortStudio's own list: {selected} is selected until "
+            f"{awaited} gives its list."
         ]
-    return []
+    if kept:
+        return [f"Your saved {kind} model {model} is not in this list: {selected} is selected in its place."]
+    return [
+        f":orange[:material/swap_horiz:] The {kind} model selected before, {model}, is not in this list: {selected} "
+        "is selected in its place."
+    ]
+
+
+def _model_chosen(key: str, name: str, provider: str) -> None:
+    """A model control's on_change: the note of a model the list did not hold goes, and the choice is kept for the
+    next session."""
+    _forget(f"{key}{_LEFT}")
+    preferences.save_from(key, name, provider=provider)
 
 
 def _claude_embedding_block(cfg: dict) -> tuple[list[str], str]:
@@ -931,20 +1124,31 @@ def _engine_recipients(manager) -> tuple[list[str], str | None]:
     return [r for r in (chat, server, embedding, store) if r], embedding
 
 
+def _withdraw_and_stop() -> None:
+    """
+    The on_click of "Withdraw the confirmation and stop". A callback runs before the page: read in the page's body,
+    the click was acted on after the provider's card, which still saw the confirmation and could ask the provider for
+    its models once more, with the server's key, the stop waiting for the answer.
+    """
+    manager = st.session_state.rag_manager
+    withdrawn = manager.recipients()
+    manager.withdraw_consent(*withdrawn, account=_account())
+    for key in [k for k in st.session_state if isinstance(k, str) and k.startswith("rag_consent::")]:
+        if set(_consent_recipients(key)) & withdrawn:
+            st.session_state[key] = False  # the boxes of these recipients start unticked
+    st.session_state["rag_stop_notice"] = STOP_NOTICE
+
+
 def _running_engine(manager) -> None:
     """Where the running engine sends data, whatever provider is selected below, and how to stop it at once."""
     if not manager.initialized or not manager.recipients():
         return
     order, embedding = _engine_recipients(manager)
     st.info(f"The AI engine runs with {_names(order, embedding)}: your data goes there.", icon=":material/cloud_sync:")
-    if st.button("Withdraw the confirmation and stop", key="rag_withdraw_stop", icon=":material/block:"):
-        withdrawn = manager.recipients()
-        manager.withdraw_consent(*withdrawn, account=_account())
-        for key in [k for k in st.session_state if isinstance(k, str) and k.startswith("rag_consent::")]:
-            if set(_consent_recipients(key)) & withdrawn:
-                st.session_state[key] = False  # the boxes of these recipients start unticked
-        st.session_state["rag_stop_notice"] = STOP_NOTICE
-        st.rerun()
+    st.button(
+        "Withdraw the confirmation and stop", key="rag_withdraw_stop", icon=":material/block:",
+        on_click=_withdraw_and_stop,
+    )
 
 
 def _consent_card(cfg: dict, vector: dict | None = None) -> bool:
@@ -1002,14 +1206,28 @@ def _consent_card(cfg: dict, vector: dict | None = None) -> bool:
         key = _consent_key(recipients)
         if key not in st.session_state and manager.is_confirmed(frozenset(recipients)):
             st.session_state[key] = True  # confirmed in this session, for an engine started before this page
+        box_help = (
+            f"Required before any of your data is sent to {names}. Applies to this browser tab only; untick it to "
+            "stop an engine that uses them."
+        )
+        if cfg.get("servers_key_list") == WAITS:  # _cloud_models: the confirmation is what lets the server's key ask
+            box_help += (
+                f" Ticking it also asks {provider_label(cfg['provider'])} which chat models the server's key may "
+                "use (the key is sent, none of your data): the Chat model list above may change."
+            )
+        elif cfg.get("servers_key_list") == ASKED and not manager.is_confirmed(frozenset(recipients)):
+            # a confirmation given in another box names the provider: this box is not what sends the key
+            box_help += (
+                f" {provider_label(cfg['provider'])} has already been asked which chat models the server's key may "
+                "use, under a confirmation given earlier in this session that names it."
+            )
         consent = bool(
             st.checkbox(
                 f"I confirm this data may be sent to {names}",
                 key=key,
                 on_change=_consent_changed,
                 args=(key, tuple(recipients)),
-                help=f"Required before any of your data is sent to {names}. Applies to this browser tab only; "
-                "untick it to stop an engine that uses them.",
+                help=box_help,
                 persist_state=PERSIST,
             )
         )
@@ -1267,6 +1485,12 @@ def _engine_card(
         if manager.initialized:
             engine_name = VECTOR_STORES.display_name(manager.vector_engine) if getattr(manager, "vector_engine", None) else None
             st.badge(f"Active · {engine_name} index" if engine_name else "Active", icon=":material/check_circle:", color="green")
+            runs = _running()
+            if runs.get("provider") and runs.get("model"):  # the model that answers, whatever the list above shows
+                st.caption(
+                    f"The engine answers with the chat model {preferences.shown(str(runs['model']))} "
+                    f"({provider_label(str(runs['provider']))})."
+                )
         elif getattr(manager, "stop_reason", None):
             st.badge("Stopped", icon=":material/block:", color="red")
             st.caption(
@@ -1289,14 +1513,34 @@ def _engine_card(
         )
         if not consent:
             st.caption("Confirm the data-sharing notice to enable initialisation.")
-        if st.button(
+        if cfg.get("model"):  # named at the button: the list is in another card, and its selection can have moved
+            through = provider_label(cfg["provider"])
+            if cfg["provider"] == "ollama" and (cloud_model(cfg["model"]) or cfg.get("remote_host")):
+                through += f", runs on {host_of(cfg.get('remote_host')) or 'ollama.com'}"  # as the provider's card
+            st.caption(
+                f"Initialise / reindex starts the chat model {preferences.shown(str(cfg['model']))} ({through})."
+            )
+        clicked = st.button(
             "Initialise / reindex",
             key="rag_init_button",
             type="primary",
             width="stretch",
             icon=":material/rocket_launch:",
             disabled=not consent,
-        ):
+        )
+        moved = cfg.get("models_moved") or {}
+        if clicked and moved:  # the click was made on the model shown before: nothing starts with another one
+            changes = " and ".join(
+                f"the {kind} model {preferences.shown(now)} is now selected in place of {preferences.shown(was)}"
+                for kind, (was, now) in moved.items()
+            )
+            those = "the models" if len(moved) > 1 else "the model"
+            st.warning(
+                f"Nothing was started: the list of models changed as you clicked, and {changes}. Click Initialise / "
+                f"reindex again to start with {those} now selected, or choose another first.",
+                icon=":material/swap_horiz:",
+            )
+        elif clicked:
             with st.status("Initialising the AI engine", expanded=True) as status:
                 progress_bar = st.progress(0)
                 status_text = st.empty()
@@ -1333,6 +1577,9 @@ def _engine_card(
                 status.update(label=msg if success else "Initialisation failed", state="complete" if success else "error")
                 if not success:
                     st.error(plain(msg, limit=500))
+                else:  # started with the models selected: a model the list did not hold is no longer waited for
+                    for note in cfg.get("model_notes", ()):
+                        _forget(note)
         context = getattr(manager, "global_context", None) if manager.initialized else None
         if isinstance(context, dict):
             st.caption("Inferred clinical context")

@@ -6,6 +6,57 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### Settings offers the chat models Gemini and Claude list for the key
+
+- **Settings > AI engine > Chat model** offers, for Google Gemini and Anthropic Claude, the chat models the provider
+  itself lists for the key in use, and no other: CohortStudio's own models first, in its order, then the others in
+  the provider's order. Before, the application's own list came first whatever the provider served, and a typed key
+  only added the provider's other models after it: a model the provider had stopped serving stayed offered, and was
+  refused at the first question (as `gemini-flash-latest` is on the version of the API that the Gemini SDK calls
+  since google-genai 3.0.0).
+- **When the provider is asked.** With a key typed in Settings, at once, as before. With the server's key, once you
+  have confirmed that data may be sent to the provider, which the help of the confirmation's box says; before, it
+  was never asked, and the list stayed the application's own. A provider that is only preselected is still asked
+  nothing. A confirmation that names the provider with others counts (Claude answering, Gemini embedding the
+  documents): the help of the provider's own box then says that it has already been asked. The key is sent, none of
+  your data.
+- **A line under the list says whose list it is**: the provider's, for the key typed or for the server's; or
+  CohortStudio's own, with what makes the provider's list come (a key, your confirmation), or the fact that the
+  provider gave no list (it may have refused the key, or not answered), in which case a model offered may be
+  refused. A list is kept an hour at most for a key; a provider that gives none is asked again at your next action
+  after a minute, not at each click.
+- **A model the list no longer holds is named until you choose one or start the engine**, with the model selected
+  in its place: under the list, and in a message shown wherever the page is scrolled to on the run where the
+  selection moves. Before, the list selected its first model without a word. Your saved model takes the place when
+  the list holds it. A model you chose is selected again, with a message, once the provider's list holds it: a model
+  only the provider lists, chosen in an earlier session, comes back with the provider's list. The application's own
+  list, offered again after a withdrawn confirmation or while the provider gives no list, brings no model back (it
+  would be one the provider's list had left out), and the model the page selected by default is not brought back
+  either. The same holds for the models of an Ollama server and for the embedding models; an Ollama model that runs
+  on ollama.com is not selected again by itself: the page says that it is in the list again, and you choose it.
+- **The model an engine would start with is named above Initialise / reindex** (with the host that runs it, for an
+  Ollama model run on ollama.com), and the model that answers under the engine's *Active* badge. A click on
+  Initialise / reindex in the run where the list moves the selected model starts nothing, and says which model is
+  now selected.
+- **Each provider is given ten seconds for each page of its list, at one attempt.** The Gemini SDK sets no time
+  limit of its own, and Claude's list was asked under the chat client's limits (a minute, and three more attempts):
+  a network that did not answer held the Settings page, up to four minutes with Claude. Every page of Anthropic's
+  list is read, where only the first was; a list that breaks off is no list. When the answer takes more than half a
+  second, the provider's card says which provider is being asked, and with which key.
+- **The server's log keeps no line for each request to Anthropic.** The HTTP library of the Claude SDK (`httpx2`)
+  wrote one at INFO for each request, with the address asked and the answer's status; like Google's, it is now
+  written from WARNING up.
+- **For developers.** A chat connector says what its provider lists (`listed_models`, None when it gave no list),
+  apart from `get_available_models`, which answered with the declared models in that case too;
+  `manage.rag.providers.offered_models` orders what Settings offers. `RAGManager.listed_models(provider, api_key)`
+  asks with the key it is given, else the server's, never with its engine's key or at its engine's address;
+  `RAGManager.get_available_models`, which nothing called, is removed.
+  `ConnectorFactory.get_llm_connector(config, for_models=True)` builds a connector to be asked its list, and logs it
+  at DEBUG. No test of the default run reaches a provider: the page tests answer in the provider's place, and the
+  keys the developer's machine holds for another service (the AI providers', the Qdrant server's, the identity
+  provider's) are taken out of the environment of every test not marked `integration` (a page test typed a made-up
+  key and let the page ask Google which models it may use, where the AI group is installed).
+
 ### The missing-data scan warns of a long run before it starts, shows its progress and can be stopped
 
 - **The drawing of a sparse table stops once its p-value is settled above 0.05** (*Validate > Data Quality

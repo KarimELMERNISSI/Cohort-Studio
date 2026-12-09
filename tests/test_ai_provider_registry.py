@@ -167,6 +167,50 @@ def test_the_default_models_are_declared_in_one_place() -> None:
         default_models("cohere")
 
 
+def test_a_providers_own_list_takes_the_place_of_the_declared_models() -> None:
+    """Settings offers what the provider lists for the key and nothing else: a declared model it does not list
+    would be refused at the first question. The declared models it lists come first, in the declared order, so
+    that the default is one of them; without a list, the declared models."""
+    from manage.rag.providers import declared, offered_models
+
+    models = list(declared("gemini").chat_models)
+    assert offered_models("gemini") == models
+    assert offered_models("gemini", None) == models and offered_models("gemini", []) == models
+    kept, other = (
+        models[2],
+        "gemini-9.9-example",
+    )  # one declared model the provider lists, one it adds
+    assert offered_models("gemini", [other, models[-1], kept, other]) == [kept, models[-1], other]
+    assert offered_models("gemini", [other]) == [
+        other
+    ]  # no declared model is served: none is offered
+    assert offered_models("gemini", tuple(reversed(models))) == models  # the declared order
+    assert offered_models("custom", ["their-model"]) == [
+        "their-model"
+    ]  # OpenAI's declaration serves it
+    with pytest.raises(LookupError):
+        offered_models("cohere", ["command"])
+
+
+def test_a_cloud_connector_lists_its_models_exactly_when_its_provider_declares_it() -> None:
+    """``lists_models`` makes Settings ask a cloud provider which chat models the key may use: its chat connector
+    answers (listed_models), and no other cloud connector does (the base one gives None: the declared models).
+    Ollama's list is read from its server, by get_available_models."""
+    pytest.importorskip("langchain_core", reason="the connectors need the optional 'ai' group")
+    import importlib
+
+    from manage.rag.base import BaseLLMConnector
+
+    for name in NAMES:
+        declaration = AI_PROVIDERS.get(name)
+        if not declaration.cloud:
+            continue
+        module, cls = declaration.chat_connector.split(":")
+        connector = getattr(importlib.import_module(module), cls)
+        lists = connector.listed_models is not BaseLLMConnector.listed_models
+        assert lists == declaration.lists_models, name
+
+
 def test_a_connector_reads_files_exactly_when_its_provider_declares_it() -> None:
     """``sends_files`` routes Document insight and writes the consent notice: the chat connector of a provider that
     declares it reads files (read_document), and no other does (the base one raises, so nothing is sent)."""

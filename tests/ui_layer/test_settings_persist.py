@@ -7,8 +7,10 @@ consent card withdrew the running engine's consent. Each cloud provider has its 
 one of the engine that runs stops it.
 """
 
+import contextlib
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from streamlit.testing.v1 import AppTest
@@ -109,6 +111,13 @@ def test_settings_start_from_the_engine_that_runs(signed_in: AppTest, tmp_path: 
     assert signed_in.selectbox(key="rag_mistral_model_select").value == "mistral-large-latest"
     assert signed_in.checkbox(key="rag_consent::mistral").value is True
     assert signed_in.session_state["rag_manager"].cloud_consent is True
+    # the model that answers is named where the engine is shown, and the one a start would take at its button
+    assert _said(
+        signed_in, "The engine answers with the chat model `mistral-large-latest` (Mistral AI)."
+    )
+    assert _said(
+        signed_in, "Initialise / reindex starts the chat model `mistral-large-latest` (Mistral AI)."
+    )
 
 
 def test_unticking_the_consent_stops_the_engine_that_runs(
@@ -298,10 +307,591 @@ def test_a_saved_model_no_longer_offered_is_named_and_kept(
     assert later.selectbox(key="rag_provider_select").value == "gemini"
     model = later.selectbox(key="rag_gemini_model_select")
     assert model.value == model.options[0]
-    assert any(
-        "`gemini-0.1-retired` is not offered here" in c.value for c in later.caption
-    )  # as code
+    said = (  # as code; Google has not been asked: the model may be one only its own list holds
+        f"Your saved chat model `gemini-0.1-retired` is not in CohortStudio's own list: `{model.options[0]}` is "
+        "selected until Google Gemini gives its list."
+    )
+    assert _said(later, said)
     assert "gemini-0.1-retired" in _saved(tmp_path)  # kept until the user chooses again
+    later.run()
+    assert _said(
+        later, said
+    )  # named until a model is chosen: shown for one run, it was gone at the next click
+    later.selectbox(key="rag_gemini_model_select").select(model.options[1]).run()
+    assert not _said(later, "gemini-0.1-retired") and "gemini-0.1-retired" not in _saved(tmp_path)
+
+
+def test_a_saved_model_of_a_provider_without_a_list_of_its_own_is_named(
+    signed_in: AppTest, tmp_path: Path
+) -> None:
+    """Mistral gives no list of its own: nothing is waited for, and the notice says the list as it is."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    _prefs(
+        tmp_path, '{"ai_provider": "mistral", "ai_chat_model": {"mistral": "mistral-0-retired"}}'
+    )
+    later = _new_session()
+    first = later.selectbox(key="rag_mistral_model_select").options[0]
+    assert _said(
+        later,
+        f"Your saved chat model `mistral-0-retired` is not in this list: `{first}` is selected in its place.",
+    )
+    assert not later.toast  # nothing moved in this session
+
+
+OTHER = "gemini-9.9-example"  # a chat model the application does not declare
+
+
+def _gemini_models() -> list[str]:
+    from manage.rag.providers import declared
+
+    return list(declared("gemini").chat_models)
+
+
+def _said(at: AppTest, text: str) -> bool:
+    return any(text in c.value for c in at.caption)
+
+
+def test_a_typed_key_is_answered_by_the_providers_own_list(
+    app: AppTest, listing: SimpleNamespace
+) -> None:
+    """With a key typed, Settings offers the chat models the provider lists for it, and no declared model it does
+    not list: before, its list was only added after the declared models, which the provider may have stopped
+    serving. A model chosen before, which the list does not hold, is named."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    models = _gemini_models()
+    listing.models["gemini"] = [OTHER, models[3], models[1]]
+    app.selectbox(key="rag_provider_select").select("gemini").run()
+    assert list(app.selectbox(key="rag_gemini_model_select").options) == models
+    assert _said(
+        app,
+        "CohortStudio's own list of chat models. With a key typed above, Google Gemini is asked which chat models "
+        "the key may use: the key is sent, none of your data.",
+    )
+    assert (
+        "CohortStudio's own models come first"
+        not in app.selectbox(key="rag_gemini_model_select").help
+    )
+    assert listing.asked == []  # no key: nothing to ask with
+    app.selectbox(key="rag_gemini_model_select").select(models[0]).run()  # one Google does not list
+    app.text_input(key="rag_gemini_api_key").input("AIza-TYPED-KEY-ONE").run()
+    chat = app.selectbox(key="rag_gemini_model_select")
+    # the declared models it lists first, in the declared order, then the one it adds; no other
+    assert list(chat.options) == [models[1], models[3], OTHER]
+    assert chat.value == models[1]
+    assert (
+        "CohortStudio's own models come first; the others follow in Google Gemini's order."
+        in chat.help
+    )
+    assert listing.asked == [("gemini", "AIza-TYPED-KEY-ONE")]
+    assert _said(app, "The chat models Google Gemini lists for the key typed here.")
+    assert not _said(app, "None of CohortStudio's own models")
+    moved = f"`{models[0]}`, is not in this list: `{models[1]}` is selected in its place."
+    assert _said(app, f"The chat model selected before, {moved}")
+    # said where the page is scrolled to as well, on the run where the selection moves
+    assert [t.value for t in app.toast] == [
+        f"Chat model now `{models[1]}`: `{models[0]}` is not in the list now offered."
+    ]
+    assert _said(app, f"Initialise / reindex starts the chat model `{models[1]}` (Google Gemini).")
+    app.run()  # named until a model is chosen: shown for one run, the notice was gone at the next click
+    assert _said(app, f"The chat model selected before, {moved}") and not app.toast
+    app.selectbox(key="rag_gemini_model_select").select(OTHER).run()
+    assert app.selectbox(key="rag_gemini_model_select").value == OTHER
+    assert not _said(app, "is not in this list")
+    # a list is kept an hour for a key: the provider is not asked at each run of the page
+    assert listing.asked == [("gemini", "AIza-TYPED-KEY-ONE")]
+    # the confirmation's box speaks of the server's key only where it is the key in use
+    assert "server's key" not in app.checkbox(key="rag_consent::gemini").help
+
+
+def test_a_list_that_holds_none_of_the_declared_models_says_so(
+    app: AppTest, listing: SimpleNamespace
+) -> None:
+    """The first model of the provider's order is then selected, whatever it is: the line asks for a choice."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    listing.models["gemini"] = [OTHER, "gemini-9.8-example"]
+    app.selectbox(key="rag_provider_select").select("gemini").run()
+    app.text_input(key="rag_gemini_api_key").input("AIza-TYPED-KEY-THREE").run()
+    chat = app.selectbox(key="rag_gemini_model_select")
+    assert list(chat.options) == [OTHER, "gemini-9.8-example"] and chat.value == OTHER
+    assert _said(
+        app,
+        "The chat models Google Gemini lists for the key typed here. None of CohortStudio's own models is in it: "
+        "choose one.",
+    )
+
+
+def test_the_servers_key_asks_the_provider_once_the_session_has_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """A provider that is only preselected is asked nothing. With the server's key, it is asked which models the
+    key may use once the session has confirmed that data may be sent to it; the page says whose list it offers,
+    before and after."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
+    monkeypatch.setitem(os.environ, "CMP_IAM_PROVIDER", "local")
+    monkeypatch.setenv("GOOGLE_API_KEY", "PLANTED-SERVER-KEY-0123456789")
+    _prefs(tmp_path, '{"ai_provider": "gemini"}', "server_key_user")
+    models = _gemini_models()
+    listing.models["gemini"] = [models[1], OTHER]
+    at = _new_session("server_key_user")
+    assert list(at.selectbox(key="rag_gemini_model_select").options) == models
+    assert _said(
+        at,
+        "CohortStudio's own list of chat models. Once you confirm under Data sharing below, Google Gemini's list for "
+        "the server's key replaces it (the key is sent, none of your data), and the model selected may change.",
+    )
+    assert (
+        "Ticking it also asks Google Gemini which chat models the server's key may use (the key is sent, none of "
+        "your data): the Chat model list above may change."
+        in at.checkbox(key="rag_consent::gemini").help
+    )
+    assert listing.asked == []
+    at.checkbox(key="rag_consent::gemini").check().run()
+    assert listing.asked == [("gemini", None)]  # no key typed: the server's
+    chat = at.selectbox(key="rag_gemini_model_select")
+    assert list(chat.options) == [models[1], OTHER] and chat.value == models[1]
+    assert _said(at, "The chat models Google Gemini lists for the server's key.")
+    # the box is far below the list: the move is said in a toast, and under the list until a model is chosen
+    moved = f"`{models[0]}`, is not in this list: `{models[1]}` is selected in its place."
+    assert _said(at, f"The chat model selected before, {moved}") and len(at.toast) == 1
+    at.run()
+    assert _said(at, f"The chat model selected before, {moved}") and not at.toast
+    at.checkbox(key="rag_consent::gemini").uncheck().run()  # withdrawn: the declared models again
+    chat = at.selectbox(key="rag_gemini_model_select")
+    # the model that had left was the page's own first one, which nobody chose: it does not come back, and the
+    # same move is not said again at each confirmation
+    assert list(chat.options) == models and chat.value == models[1]
+    assert not _said(at, "is not in this list") and not at.toast
+    at.checkbox(key="rag_consent::gemini").check().run()
+    assert at.selectbox(key="rag_gemini_model_select").value == models[1]
+    assert not _said(at, "is not in this list") and not at.toast
+    assert listing.asked == [("gemini", None)]
+    assert "PLANTED" not in "".join(str(c.value) for c in at.caption)
+
+
+def _server_key_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved: str = ""
+) -> AppTest:
+    """A session of a user whose saved provider is Gemini, on a server that holds a key for it."""
+    monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
+    monkeypatch.setitem(os.environ, "CMP_IAM_PROVIDER", "local")
+    monkeypatch.setenv("GOOGLE_API_KEY", "PLANTED-SERVER-KEY-0123456789")
+    chat = f', "ai_chat_model": {{"gemini": "{saved}"}}' if saved else ""
+    _prefs(tmp_path, f'{{"ai_provider": "gemini"{chat}}}', "server_key_user")
+    return _new_session("server_key_user")
+
+
+def test_a_saved_model_only_the_provider_lists_comes_back_with_its_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """A model chosen from the provider's own list is kept for the next session, where the list offered at first
+    is CohortStudio's own: the model is named as waited for, and selected once the provider's list holds it. Before,
+    the first model stayed selected at each session, and the notice named a model the user never chose."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    models = _gemini_models()
+    listing.models["gemini"] = [models[1], OTHER]
+    at = _server_key_session(tmp_path, monkeypatch, saved=OTHER)
+    assert at.selectbox(key="rag_gemini_model_select").value == models[0]
+    assert _said(
+        at,
+        f"Your saved chat model `{OTHER}` is not in CohortStudio's own list: `{models[0]}` is selected until Google "
+        "Gemini gives its list.",
+    )
+    at.checkbox(key="rag_consent::gemini").check().run()
+    assert at.selectbox(key="rag_gemini_model_select").value == OTHER
+    assert not _said(at, "Your saved chat model") and not _said(at, "is not in this list")
+    assert [t.value for t in at.toast] == [
+        f"Chat model: your saved model `{OTHER}` is in the list now offered and is selected."
+    ]
+    assert OTHER in _saved(tmp_path, "server_key_user")
+
+
+def test_a_chosen_model_comes_back_when_the_list_holds_it_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """After a withdrawn confirmation, or one silence of the provider, CohortStudio's own list is offered for a
+    while: the model chosen from the provider's list is named as the one that left, and selected again when the
+    provider's list is back. Before, the first model took its place for good, without a word the second time."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    models = _gemini_models()
+    listing.models["gemini"] = [models[1], OTHER]
+    at = _server_key_session(tmp_path, monkeypatch)
+    at.checkbox(key="rag_consent::gemini").check().run()
+    at.selectbox(key="rag_gemini_model_select").select(OTHER).run()
+    left = f"The chat model selected before, `{OTHER}`, is not in this list: `{models[0]}` is selected in its place."
+
+    at.checkbox(key="rag_consent::gemini").uncheck().run()  # the confirmation withdrawn
+    assert at.selectbox(key="rag_gemini_model_select").value == models[0]
+    assert _said(at, left) and len(at.toast) == 1
+    back = [f"Chat model: `{OTHER}` is in the list again and is selected again."]
+    at.checkbox(key="rag_consent::gemini").check().run()
+    assert at.selectbox(key="rag_gemini_model_select").value == OTHER
+    assert not _said(at, "is not in this list") and [t.value for t in at.toast] == back
+
+    listing.models["gemini"] = None  # an hour later, Google does not answer
+    listing.an_hour_later()
+    at.run()
+    assert at.selectbox(key="rag_gemini_model_select").value == models[0]
+    assert _said(at, left) and _said(at, "Google Gemini gave no list for the server's key")
+    listing.models["gemini"] = [models[1], OTHER]  # a minute later, it does
+    listing.a_minute_later()
+    at.run()
+    assert at.selectbox(key="rag_gemini_model_select").value == OTHER
+    assert not _said(at, "is not in this list") and not _said(at, "gave no list")
+    assert [t.value for t in at.toast] == back
+    assert listing.asked == [("gemini", None)] * 3
+
+
+def test_a_start_with_the_model_selected_ends_the_wait_for_the_one_that_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """The model a start would take is named at its button. Once an engine has started with the model selected in
+    the place of another, that other is no longer named, nor selected again if a later list holds it."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    from manage.rag_manager import RAGManager
+
+    started: list[str] = []
+
+    def initialize_system(self: RAGManager, **asked: object) -> tuple[bool, str]:
+        started.append(str(asked["model_name"]))
+        return True, "started"
+
+    monkeypatch.setattr(RAGManager, "initialize_system", initialize_system)
+    models = _gemini_models()
+    listing.models["gemini"] = [models[1], OTHER]
+    at = _server_key_session(tmp_path, monkeypatch)
+    at.checkbox(key="rag_consent::gemini").check().run()
+    assert _said(at, f"The chat model selected before, `{models[0]}`, is not in this list")
+    assert _said(at, f"Initialise / reindex starts the chat model `{models[1]}` (Google Gemini).")
+    at.button(key="rag_init_button").click().run()
+    assert started == [models[1]] and not at.exception
+    at.run()
+    assert not _said(at, "is not in this list")
+    at.checkbox(
+        key="rag_consent::gemini"
+    ).uncheck().run()  # CohortStudio's own list again, which holds models[0]
+    assert at.selectbox(key="rag_gemini_model_select").value == models[1]
+
+
+def test_no_engine_starts_in_the_run_where_the_list_moves_the_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """The click on Initialise / reindex runs the page, which may ask the provider again (an hour has passed): a
+    list that no longer holds the model selected moves the selection in that same run. The engine started with a
+    model the page had not shown at its button; now nothing starts, the page says which model is selected, and the
+    next click starts with it."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    from manage.rag_manager import RAGManager
+
+    started: list[str] = []
+
+    def initialize_system(self: RAGManager, **asked: object) -> tuple[bool, str]:
+        started.append(str(asked["model_name"]))
+        return True, "started"
+
+    monkeypatch.setattr(RAGManager, "initialize_system", initialize_system)
+    models = _gemini_models()
+    listing.models["gemini"] = [models[1], OTHER]
+    at = _server_key_session(tmp_path, monkeypatch)
+    at.checkbox(key="rag_consent::gemini").check().run()
+    at.selectbox(key="rag_gemini_model_select").select(OTHER).run()
+    assert _said(at, f"Initialise / reindex starts the chat model `{OTHER}` (Google Gemini).")
+    listing.models["gemini"] = [models[1], models[2]]  # an hour later, Google no longer lists it
+    listing.an_hour_later()
+    at.button(key="rag_init_button").click().run()
+    assert started == [] and not at.exception
+    # among the page's warnings (the data-sharing notice is one), the one of this click
+    assert [w.value for w in at.warning if w.value.startswith("Nothing was started")] == [
+        f"Nothing was started: the list of models changed as you clicked, and the chat model `{models[1]}` is "
+        f"now selected in place of `{OTHER}`. Click Initialise / reindex again to start with the model now "
+        "selected, or choose another first."
+    ]
+    assert _said(at, f"Initialise / reindex starts the chat model `{models[1]}` (Google Gemini).")
+    at.button(key="rag_init_button").click().run()
+    assert started == [models[1]] and not any("Nothing was started" in w.value for w in at.warning)
+
+
+def test_cohortstudios_own_list_brings_no_model_back(
+    app: AppTest, tmp_path: Path, listing: SimpleNamespace
+) -> None:
+    """A model of CohortStudio's own list, chosen, which the provider's list then left out: when CohortStudio's own
+    list is offered again (the key cleared here; a withdrawn confirmation or a silent provider do the same), it
+    holds that model, and does not select it again. It is the one model the provider's last list is known to have
+    left out, and the next start would take it."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    models = _gemini_models()
+    listing.models["gemini"] = [models[1], OTHER]
+    app.selectbox(key="rag_provider_select").select("gemini").run()
+    # chosen, and kept as the user's (the first model is the one selected already: choosing it keeps nothing)
+    app.selectbox(key="rag_gemini_model_select").select(models[2]).run()
+    assert models[2] in _saved(tmp_path)
+    app.text_input(key="rag_gemini_api_key").input("AIza-TYPED-KEY-SIX").run()
+    assert app.selectbox(key="rag_gemini_model_select").value == models[1]
+    assert _said(app, f"The chat model selected before, `{models[2]}`, is not in this list")
+    app.text_input(key="rag_gemini_api_key").input("").run()
+    chat = app.selectbox(key="rag_gemini_model_select")
+    assert list(chat.options) == models and chat.value == models[1]
+    assert not _said(app, "is not in this list") and not app.toast
+    assert _said(app, f"Initialise / reindex starts the chat model `{models[1]}` (Google Gemini).")
+
+
+def test_the_first_model_that_left_stays_the_one_named_through_other_lists(
+    app: AppTest, listing: SimpleNamespace
+) -> None:
+    """A model chosen from one key's list leaves with a second key's list, and the model put in its place leaves
+    with a third's: the note still names the model chosen, not the one in between, and the first key's list brings
+    the chosen model back."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    models = _gemini_models()
+    lists = {
+        "ONE": [models[1], OTHER],
+        "TWO": [models[1], models[2]],
+        "THREE": [models[2], models[3]],
+    }
+    app.selectbox(key="rag_provider_select").select("gemini").run()
+
+    def typed(key: str) -> str:
+        listing.models["gemini"] = lists[key]
+        app.text_input(key="rag_gemini_api_key").input(f"AIza-TYPED-KEY-{key}").run()
+        assert not app.exception, [str(e.value)[:300] for e in app.exception]
+        return str(app.selectbox(key="rag_gemini_model_select").value)
+
+    typed("ONE")
+    app.selectbox(key="rag_gemini_model_select").select(OTHER).run()
+    assert typed("TWO") == models[1]
+    assert typed("THREE") == models[2]
+    assert _said(
+        app,
+        f"The chat model selected before, `{OTHER}`, is not in this list: `{models[2]}` is selected in its place.",
+    )
+    assert typed("ONE") == OTHER
+    assert not _said(app, "is not in this list")
+
+
+def test_the_saved_model_takes_the_place_of_one_that_left_the_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """An engine runs a model that Google's list no longer holds an hour later: the saved model is selected in its
+    place, though it is not the first of the list (the first is selected only when the list does not hold the
+    saved one)."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    from manage.rag_manager import RAGManager
+
+    models = _gemini_models()
+    saved = models[3]
+    monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
+    monkeypatch.setitem(os.environ, "CMP_IAM_PROVIDER", "local")
+    monkeypatch.setenv("GOOGLE_API_KEY", "PLANTED-SERVER-KEY-0123456789")
+    _prefs(
+        tmp_path,
+        f'{{"ai_provider": "gemini", "ai_chat_model": {{"gemini": "{saved}"}}}}',
+        "engine_user",
+    )
+    listing.models["gemini"] = [models[1], saved, OTHER]
+    at = AppTest.from_file(MAIN, default_timeout=240)
+    at.run()
+    at.session_state["user_authenticated"] = True
+    at.session_state["username"] = "engine_user"
+    at.session_state["user_role"] = "researcher"
+    at.run()
+    manager = RAGManager(documents_dir=str(tmp_path / "documents"), provider="gemini")
+    manager.initialized = True
+    manager.confirm("gemini")
+    manager.llm = SimpleNamespace(config=SimpleNamespace(model_name=models[1]))
+    manager.vector_store = SimpleNamespace()
+    at.session_state["rag_manager"] = manager
+    _visit(at, "settings")
+    assert at.selectbox(key="rag_gemini_model_select").value == models[1]  # the engine's
+    listing.models["gemini"] = [OTHER, models[2], saved]  # an hour later
+    listing.an_hour_later()
+    at.run()
+    chat = at.selectbox(key="rag_gemini_model_select")
+    assert chat.options[0] == models[2] and chat.value == saved
+    assert [t.value for t in at.toast] == [
+        f"Chat model now `{saved}`: `{models[1]}` is not in the list now offered."
+    ]
+
+
+def test_the_ollama_list_is_asked_as_a_list_not_as_an_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page asks the Ollama server which models it holds, once a minute for an address: the connector is built
+    for its list, which the factory writes at DEBUG, where an engine's start is a line at INFO."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    import app_pages.rag_sidebar as sidebar
+
+    built: list[bool] = []
+
+    def connector(cls, cfg, *, for_models: bool = False):
+        built.append(for_models)
+        return SimpleNamespace(get_available_models=lambda: ["only-example"])
+
+    monkeypatch.setattr(sidebar.ConnectorFactory, "get_llm_connector", classmethod(connector))
+    sidebar._discover_ollama_models.clear()
+    assert sidebar._discover_ollama_models("http://localhost:11434") == ["only-example"]
+    assert built == [True]
+    sidebar._discover_ollama_models.clear()
+
+
+def test_claude_with_cloud_embeddings_asks_anthropic_alone_for_its_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """Claude answers and OpenAI embeds: the box names both, and its confirmation lets the server's key ask
+    Anthropic which chat models it may use. OpenAI is asked nothing: it gives no list of its own here."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
+    monkeypatch.setitem(os.environ, "CMP_IAM_PROVIDER", "local")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "PLANTED-SERVER-KEY-0123456789")
+    _prefs(tmp_path, '{"ai_provider": "anthropic"}', "claude_openai_user")
+    listing.models["anthropic"] = ["claude-9-example"]
+    at = _new_session("claude_openai_user")
+    at.selectbox(key="rag_claude_embed_provider").select("openai").run()
+    box = at.checkbox(key="rag_consent::anthropic+openai")
+    assert (
+        "Ticking it also asks Anthropic Claude which chat models the server's key may use"
+        in box.help
+    )
+    assert listing.asked == []
+    box.check().run()
+    assert listing.asked == [("anthropic", None)]
+    assert list(at.selectbox(key="rag_anthropic_model_select").options) == ["claude-9-example"]
+    assert _said(at, "The chat models Anthropic Claude lists for the server's key.")
+
+
+def test_a_provider_confirmed_with_another_is_not_said_to_wait_for_its_own_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """Claude answers and Gemini embeds: the confirmation of their box names Gemini. Gemini then chosen to answer is
+    asked with the server's key at once, its own box unticked: the help of that box said that ticking it is what
+    asks Google, as if leaving it unticked kept the key from it."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
+    monkeypatch.setitem(os.environ, "CMP_IAM_PROVIDER", "local")
+    monkeypatch.setenv("GOOGLE_API_KEY", "PLANTED-SERVER-KEY-0123456789")
+    _prefs(tmp_path, '{"ai_provider": "anthropic"}', "joint_box_user")
+    listing.models["gemini"] = [_gemini_models()[1], OTHER]
+    at = _new_session("joint_box_user")
+    at.selectbox(key="rag_claude_embed_provider").select("gemini").run()
+    at.checkbox(key="rag_consent::anthropic+gemini").check().run()
+    assert listing.asked == []  # no key for Anthropic here, and Gemini only embeds
+    at.selectbox(key="rag_provider_select").select("gemini").run()
+    assert listing.asked == [("gemini", None)]
+    assert _said(at, "The chat models Google Gemini lists for the server's key.")
+    box = at.checkbox(key="rag_consent::gemini")
+    assert box.value is False and "Ticking it also asks" not in box.help
+    assert (
+        "Google Gemini has already been asked which chat models the server's key may use, under a confirmation "
+        "given earlier in this session that names it." in box.help
+    )
+    box.check().run()
+    assert "already been asked" not in at.checkbox(key="rag_consent::gemini").help
+
+
+def test_the_provider_card_says_which_provider_it_waits_for(
+    app: AppTest, listing: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While a provider is asked, its card names it and the key (Streamlit draws the words after half a second).
+    The words were set on the cached function that asks, which runs inside another cached function: Streamlit
+    draws the outermost one's only, and the page waited up to ten seconds without a word."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    import streamlit
+
+    waits: list[str] = []
+    spinner = streamlit.spinner
+
+    @contextlib.contextmanager
+    def recorded(text="In progress...", **how):
+        waits.append(str(text))
+        with spinner(text, **how):
+            yield
+
+    monkeypatch.setattr(streamlit, "spinner", recorded)  # the page's own call: st.spinner
+    listing.models["gemini"] = [_gemini_models()[1], OTHER]
+    app.selectbox(key="rag_provider_select").select("gemini").run()
+    assert not any("which chat models" in said for said in waits)  # no key: nobody is asked
+    app.text_input(key="rag_gemini_api_key").input("AIza-TYPED-KEY-FIVE").run()
+    assert not app.exception, [str(e.value)[:300] for e in app.exception]
+    assert listing.asked == [("gemini", "AIza-TYPED-KEY-FIVE")]
+    assert "Asking Google Gemini which chat models the key typed here may use" in waits
+
+
+def test_a_key_typed_then_cleared_leaves_the_question_to_the_servers_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """Each key has its own answer: the list kept for a typed key is not offered for the server's, which is asked
+    in its turn once the session has confirmed, and only then."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    models = _gemini_models()
+    listing.models["gemini"] = [models[1], OTHER]
+    at = _server_key_session(tmp_path, monkeypatch)
+    at.text_input(key="rag_gemini_api_key").input("AIza-TYPED-KEY-FOUR").run()
+    assert listing.asked == [("gemini", "AIza-TYPED-KEY-FOUR")]
+    assert _said(at, "The chat models Google Gemini lists for the key typed here.")
+    at.text_input(key="rag_gemini_api_key").input("").run()
+    assert (
+        list(at.selectbox(key="rag_gemini_model_select").options) == models
+    )  # CohortStudio's own again
+    assert _said(at, "Once you confirm under Data sharing below")
+    assert listing.asked == [
+        ("gemini", "AIza-TYPED-KEY-FOUR")
+    ]  # the server's key asks nothing unconfirmed
+    at.checkbox(key="rag_consent::gemini").check().run()
+    assert listing.asked == [("gemini", "AIza-TYPED-KEY-FOUR"), ("gemini", None)]
+    assert _said(at, "The chat models Google Gemini lists for the server's key.")
+
+
+def test_withdraw_and_stop_asks_the_provider_nothing(
+    signed_in: AppTest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """The button's click was read after the provider's card, which still saw the confirmation: with no list kept
+    (an hour later), the provider was asked once more with the server's key, and the stop waited for its answer."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    from manage.rag_manager import RAGManager
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "PLANTED-SERVER-KEY-0123456789")
+    manager = RAGManager(documents_dir=str(tmp_path / "documents"), provider="gemini")
+    manager.initialized = True
+    manager.confirm("gemini")
+    manager.llm = SimpleNamespace(config=SimpleNamespace(model_name=_gemini_models()[1]))
+    manager.vector_store = SimpleNamespace()
+    signed_in.session_state["rag_manager"] = manager
+    _visit(signed_in, "settings")
+    assert listing.asked == [("gemini", None)]  # the engine's provider, confirmed in this session
+    listing.an_hour_later()
+    signed_in.button(key="rag_withdraw_stop").click().run()
+    assert not signed_in.exception, [str(e.value)[:300] for e in signed_in.exception]
+    stopped = signed_in.session_state["rag_manager"]
+    assert not stopped.holds_connections() and stopped.confirmed == set()
+    assert listing.asked == [("gemini", None)]  # nothing more
+    assert any("Nothing more is sent from this tab" in t.value for t in signed_in.toast)
+
+
+def test_a_provider_that_gives_no_list_is_said_and_asked_again_later(
+    app: AppTest, listing: SimpleNamespace
+) -> None:
+    """A provider that does not answer, or refuses the key: the declared models are offered and the page says that
+    one of them may no longer be served. The silence is kept a minute, not an hour as a list is: the provider is
+    not asked at each run of the page, and is asked again later."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    models = _gemini_models()
+    app.selectbox(key="rag_provider_select").select("gemini").run()
+    app.text_input(key="rag_gemini_api_key").input("AIza-TYPED-KEY-TWO").run()
+    assert list(app.selectbox(key="rag_gemini_model_select").options) == models
+    assert _said(
+        app,
+        ":orange[:material/warning:] Google Gemini gave no list for the key typed here: it may have refused the "
+        "key, or not answered. Until it does, this is CohortStudio's own list, and a model in it may be refused. It "
+        "is asked again at your next action after a minute.",
+    )
+    app.selectbox(key="rag_gemini_model_select").select(models[2]).run()
+    assert listing.asked == [("gemini", "AIza-TYPED-KEY-TWO")]  # one question for the three runs
+    listing.models["gemini"] = [models[2], models[4]]
+    listing.a_minute_later()
+    app.run()
+    assert listing.asked == [("gemini", "AIza-TYPED-KEY-TWO")] * 2
+    chat = app.selectbox(key="rag_gemini_model_select")
+    assert list(chat.options) == [models[2], models[4]] and chat.value == models[2]
+    assert not _said(app, "gave no list") and not _said(app, "is not in this list")
 
 
 def _prefs(tmp_path: Path, text: str, username: str = "persist_user") -> None:
@@ -383,25 +973,29 @@ def test_the_saved_vector_database_and_claude_embedding_provider_come_back(
     ("provider", "key_variable"),
     [
         ("mistral", "MISTRAL_API_KEY"),
-        ("gemini", "GOOGLE_API_KEY"),  # these two list models with a key: not with the server's
+        # these two list their models: for a key typed, and for the server's once confirmed; never when preselected
+        ("gemini", "GOOGLE_API_KEY"),
         ("anthropic", "ANTHROPIC_API_KEY"),
     ],
 )
 def test_a_preselected_cloud_provider_starts_nothing(
-    provider: str, key_variable: str, source: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    provider: str,
+    key_variable: str,
+    source: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    listing: SimpleNamespace,
 ) -> None:
     """CMP_AI_PROVIDER, or the user's saved choice, preselects a cloud provider; it is not confirmed by it, and nothing
     is asked of it, with the server's key planted: no model list, no connector. The visit saves nothing."""
     pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
     from manage.rag.factory import ConnectorFactory
-    from manage.rag_manager import RAGManager
 
     asked: list[str] = []
     monkeypatch.setattr(
-        RAGManager, "get_available_models", lambda self, *a, **k: asked.append("models") or []
-    )
-    monkeypatch.setattr(
-        ConnectorFactory, "get_llm_connector", classmethod(lambda cls, cfg: asked.append("chat"))
+        ConnectorFactory,
+        "get_llm_connector",
+        classmethod(lambda cls, cfg, **how: asked.append("chat")),
     )
     monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
     monkeypatch.setitem(os.environ, "CMP_IAM_PROVIDER", "local")
@@ -417,6 +1011,8 @@ def test_a_preselected_cloud_provider_starts_nothing(
     consent = next(c for c in at.checkbox if (c.key or "").startswith("rag_consent::"))
     assert provider in consent.key and consent.value is False
     assert at.session_state["rag_manager"].confirmed == set() and asked == []
+    # nor which models the server's key may use: that is asked once the session has confirmed
+    assert listing.asked == []
     # a user's own choice wins over the server's
     at.selectbox(key="rag_provider_select").select("ollama").run()
     later = _new_session("server_choice_user")
@@ -489,6 +1085,132 @@ def test_settings_moves_an_earlier_server_index_and_names_an_unrecorded_one(
     app.run()
     assert any("cmp_persist_user_chunks_ff00ff00" in c.value for c in app.caption)
     assert not app.exception, [str(e.value)[:300] for e in app.exception]
+
+
+def test_a_model_the_ollama_server_no_longer_lists_is_named(
+    signed_in: AppTest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ollama's list is its server's: a model selected there that the server no longer lists (removed, or the
+    server not answering for a while) is named as a cloud provider's is, and selected again when the server lists
+    it. Before, the first model took its place without a word."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    import app_pages.rag_sidebar as sidebar
+    import manage.rag.providers.ollama_server as server
+
+    pulled = ["first-example", "second-example"]
+    monkeypatch.setattr(sidebar, "_discover_ollama_models", lambda base_url: list(pulled))
+    monkeypatch.setattr(server, "runs_at", lambda base_url, model: None)
+    monkeypatch.setattr(server, "remote_models", lambda base_url: {})
+    sidebar._runs_at.clear()
+    sidebar._remote_models.clear()
+    _visit(signed_in, "settings")
+    signed_in.selectbox(key="rag_provider_select").select("ollama").run()
+    signed_in.selectbox(key="rag_ollama_model_select").select("second-example").run()
+    pulled.remove("second-example")
+    signed_in.run()
+    assert not signed_in.exception, [str(e.value)[:300] for e in signed_in.exception]
+    assert signed_in.selectbox(key="rag_ollama_model_select").value == "first-example"
+    left = (
+        "The chat model selected before, `second-example`, is not in this list: `first-example` is selected in its "
+        "place."
+    )
+    assert _said(signed_in, left) and len(signed_in.toast) == 1
+    pulled.append("second-example")
+    signed_in.run()
+    assert signed_in.selectbox(key="rag_ollama_model_select").value == "second-example"
+    assert not _said(signed_in, "is not in this list")
+    assert [t.value for t in signed_in.toast] == [
+        "Chat model: `second-example` is in the list again and is selected again."
+    ]
+    sidebar._runs_at.clear()
+    sidebar._remote_models.clear()
+
+
+def test_an_ollama_model_run_elsewhere_is_not_selected_again_by_itself(
+    signed_in: AppTest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model that runs on ollama.com, chosen and confirmed, leaves the server's list for a while: a model of this
+    machine takes its place, and the page says so. When the list holds it again, it was selected again without a
+    word, its box still ticked: the next start sent the prompts to ollama.com. It is now named as back in the list,
+    and the user chooses it; the button names the host that runs the model it would start."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    import app_pages.rag_sidebar as sidebar
+    import manage.rag.providers.ollama_server as server
+
+    here, away = "here-example:3b", "away-example:120b-cloud"
+    pulled = [here, away]
+    monkeypatch.setattr(sidebar, "_discover_ollama_models", lambda base_url: list(pulled))
+    monkeypatch.setattr(server, "remote_models", lambda base_url: {})
+    sidebar._runs_at.clear()
+    sidebar._remote_models.clear()
+    _visit(signed_in, "settings")
+    signed_in.selectbox(key="rag_provider_select").select("ollama").run()
+    signed_in.selectbox(key="rag_ollama_model_select").select(away).run()
+    signed_in.checkbox(key="rag_consent::ollama@ollama.com").check().run()
+    assert not signed_in.exception, [str(e.value)[:300] for e in signed_in.exception]
+    starts = "Initialise / reindex starts the chat model"
+    assert _said(signed_in, f"{starts} `{away}` (Ollama, runs on ollama.com).")
+    pulled.remove(away)
+    signed_in.run()
+    assert signed_in.selectbox(key="rag_ollama_model_select").value == here
+    assert [t.value for t in signed_in.toast] == [
+        f"Chat model now `{here}`: `{away}` is not in the list now offered."
+    ]
+    pulled.append(away)
+    signed_in.run()
+    assert signed_in.selectbox(key="rag_ollama_model_select").value == here and not signed_in.toast
+    again = (
+        f"The chat model selected before, `{away}` (ollama.com), is in the list again: `{here}` stays selected. "
+        f"Choose `{away}` in the list to use it."
+    )
+    assert _said(signed_in, again) and _said(signed_in, f"{starts} `{here}` (Ollama).")
+    signed_in.run()
+    assert _said(signed_in, again)  # until a model is chosen
+    signed_in.selectbox(key="rag_ollama_model_select").select(away).run()
+    assert not _said(signed_in, "is in the list again")
+    assert _said(signed_in, f"{starts} `{away}` (Ollama, runs on ollama.com).")
+    sidebar._runs_at.clear()
+    sidebar._remote_models.clear()
+
+
+def test_a_saved_ollama_model_run_elsewhere_waits_for_the_users_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The saved model runs on ollama.com, and the server does not list it when the session starts: once the
+    server lists it, the page names it and leaves the model of this machine selected."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    import app_pages.rag_sidebar as sidebar
+    import manage.rag.providers.ollama_server as server
+
+    here, away = "here-example:3b", "away-example:120b-cloud"
+    pulled = [here]
+    monkeypatch.setattr(sidebar, "_discover_ollama_models", lambda base_url: list(pulled))
+    monkeypatch.setattr(server, "remote_models", lambda base_url: {})
+    sidebar._runs_at.clear()
+    sidebar._remote_models.clear()
+    monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
+    monkeypatch.setitem(os.environ, "CMP_IAM_PROVIDER", "local")
+    _prefs(
+        tmp_path,
+        f'{{"ai_provider": "ollama", "ai_chat_model": {{"ollama": "{away}"}}}}',
+        "ollama_user",
+    )
+    at = _new_session("ollama_user")
+    assert at.selectbox(key="rag_ollama_model_select").value == here
+    assert _said(
+        at,
+        f"Your saved chat model `{away}` is not in this list: `{here}` is selected in its place.",
+    )
+    pulled.append(away)
+    at.run()
+    assert at.selectbox(key="rag_ollama_model_select").value == here and not at.toast
+    assert _said(
+        at,
+        f"Your saved chat model `{away}` (ollama.com) is in the list now offered: `{here}` stays selected. Choose "
+        f"`{away}` in the list to use it.",
+    )
+    sidebar._runs_at.clear()
+    sidebar._remote_models.clear()
 
 
 def test_a_silent_ollama_server_is_never_drawn_as_local(

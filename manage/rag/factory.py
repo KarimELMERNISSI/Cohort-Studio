@@ -34,10 +34,15 @@ class ConnectorFactory:
     """
 
     @classmethod
-    def get_llm_connector(cls, config: ProviderConfig) -> BaseLLMConnector:
-        """The chat connector of ``config.provider``."""
+    def get_llm_connector(cls, config: ProviderConfig, *, for_models: bool = False) -> BaseLLMConnector:
+        """The chat connector of ``config.provider``. ``for_models``: built only to ask the provider which models it
+        lists (Settings, at most once a minute for a key): the log then does not read as an engine being set up, with
+        a model that is only the provider's first."""
         provider = _declared(config.provider)
-        logger.info("Instantiating LLM connector for provider: %s (model=%s)", provider.name, config.model_name)
+        if for_models:
+            logger.debug("Chat connector of %s, asked for its list of models", provider.name)
+        else:
+            logger.info("Instantiating LLM connector for provider: %s (model=%s)", provider.name, config.model_name)
         return _connector(provider.chat_connector)(config=config)
 
     @classmethod

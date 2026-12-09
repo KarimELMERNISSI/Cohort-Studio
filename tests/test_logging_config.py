@@ -89,6 +89,26 @@ def test_configure_logging_filters_every_root_handler(monkeypatch: pytest.Monkey
     assert sum(isinstance(f, RedactSecrets) for f in handler.filters) == 1
 
 
+def test_the_http_library_of_each_ai_sdk_is_quieted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An HTTP library writes a line at INFO for each request, with the provider's address and the answer's status:
+    the server's log would keep one each time a key is sent to a provider. The Claude SDK is built on a library of
+    its own, found here from its client; Google's is httpx."""
+    anthropic = pytest.importorskip(
+        "anthropic", reason="the Claude SDK is in the optional 'ai' extra"
+    )
+    wrapped = type(anthropic.Anthropic(api_key="made-up")._client).__mro__
+    library = next(c.__module__.split(".")[0] for c in wrapped if "anthropic" not in c.__module__)
+    root = logging.getLogger()
+    monkeypatch.setattr("utils.logging_config._configured", threading.Event())
+    monkeypatch.setattr(root, "handlers", [logging.StreamHandler(io.StringIO())])
+    monkeypatch.setattr(root, "level", root.level)
+    for name in (library, "httpx"):
+        monkeypatch.setattr(logging.getLogger(name), "level", logging.NOTSET)
+    configure_logging("INFO")
+    assert logging.getLogger(library).level == logging.WARNING, library
+    assert logging.getLogger("httpx").level == logging.WARNING
+
+
 # --------------------------------------------------------------------------- an exception's text
 
 

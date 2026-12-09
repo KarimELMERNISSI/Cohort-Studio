@@ -6,7 +6,8 @@ The data-sharing confirmation of the AI engine (M5, with the data-protection rev
 - Every recipient outside this machine and the private network needs it, as the exact set of one
   box: the embedding provider too (Claude answering, OpenAI embedding), and an Ollama elsewhere.
 - A refused, failed or interrupted start leaves no connection behind and never relabels the engine.
-- Model discovery never sends a cloud key to the Ollama address of an earlier engine.
+- A provider asked for its list of models is sent the key given for it, at its own address: never the key
+  or the Ollama address of an earlier engine.
 - No prompt carries a statistic that the notice says is never sent (the extremes of a column).
 """
 
@@ -298,20 +299,64 @@ def test_an_unknown_provider_needs_the_confirmation(tmp_path) -> None:
     assert not ok and "explicit confirmation" in message  # only the local providers are exempt
 
 
-def test_model_discovery_sends_no_cloud_key_to_the_ollama_address(monkeypatch, tmp_path) -> None:
+def test_a_providers_own_list_is_asked_with_the_key_given_else_the_servers(monkeypatch, tmp_path) -> None:
+    """Settings offers a cloud provider's own list of chat models in place of the declared ones: the engine asks the
+    provider's connector with the key it is given (the one typed in Settings for that provider), else the server's,
+    and tells no list (None) from a list. Neither the key nor the address of the manager's own engine is used: they
+    may be another provider's (a key typed for Claude went to the Ollama address of an earlier engine)."""
     seen: list = []
+    answers = iter([["their-model", "their-other-model"], [], None])
 
-    def connector(cls, cfg):
-        seen.append(cfg)
-        return SimpleNamespace(get_available_models=lambda: [])
+    def connector(cls, cfg, *, for_models=False):
+        seen.append((cfg, for_models))
+        return SimpleNamespace(listed_models=lambda: next(answers))
 
     monkeypatch.setattr(rm.ConnectorFactory, "get_llm_connector", classmethod(connector))
-    manager = rm.RAGManager(documents_dir=str(tmp_path), provider="ollama", api_key="sk-typed")
+    monkeypatch.setenv("GOOGLE_API_KEY", "PLANTED-SERVER-KEY-0123456789")
+    manager = rm.RAGManager(documents_dir=str(tmp_path), provider="ollama", api_key="sk-ant-of-the-engine")
     manager.base_url = "http://gpu-box.lan:11434"  # left by an earlier Ollama engine
-    manager.get_available_models("anthropic")
-    manager.get_available_models("ollama")
-    assert seen[0].base_url is None  # the Anthropic key goes to Anthropic, not to the Ollama host
-    assert seen[1].base_url == "http://gpu-box.lan:11434"
+    assert manager.listed_models("gemini", "AIza-typed") == ["their-model", "their-other-model"]
+    cfg, for_models = seen[0]
+    assert cfg.api_key == "AIza-typed" and cfg.base_url is None  # the typed key, to Google and no other
+    assert for_models  # built to be asked its list: the log does not read as an engine being set up
+    assert manager.listed_models("gemini") is None  # a list that names no model is no list
+    assert seen[1][0].api_key == "PLANTED-SERVER-KEY-0123456789"  # the server's, never the engine's own key
+    assert seen[1][0].base_url is None
+    assert manager.listed_models("gemini") is None
+
+    def broken(cls, cfg, *, for_models=False):
+        raise RuntimeError("the SDK is not installed")
+
+    monkeypatch.setattr(rm.ConnectorFactory, "get_llm_connector", classmethod(broken))
+    assert manager.listed_models("gemini") is None
+    assert manager.listed_models("cohere") is None  # a name this version does not offer: no list, no exception
+
+
+def test_a_connector_built_for_its_list_is_not_logged_as_an_engine(caplog) -> None:
+    """Settings asks a provider's list at most once a minute for a key: the server's log named an engine being set
+    up each time, with a model that was only the provider's first."""
+    import logging
+
+    cfg = rm.ProviderConfig(provider=rm.ProviderType.OLLAMA, base_url="http://localhost:11434")
+    with caplog.at_level(logging.DEBUG, logger="manage.rag.factory"):
+        rm.ConnectorFactory.get_llm_connector(cfg, for_models=True)
+        assert [r.levelno for r in caplog.records] == [logging.DEBUG]
+        assert "Instantiating" not in caplog.text
+        rm.ConnectorFactory.get_llm_connector(cfg)
+    assert [r.levelno for r in caplog.records] == [logging.DEBUG, logging.INFO]
+    assert "Instantiating LLM connector for provider: ollama" in caplog.text
+
+
+def test_a_recipient_is_confirmed_alone_or_with_others(tmp_path) -> None:
+    """Settings asks a cloud provider which models the server's key may use once the session has confirmed that data
+    may be sent to it: in a confirmation of its own, or in one that names it with others (Claude and its embedder)."""
+    manager = rm.RAGManager(documents_dir=str(tmp_path), provider="ollama")
+    assert not manager.has_confirmed("gemini")
+    manager.confirm("anthropic", "gemini")
+    assert manager.has_confirmed("gemini") and manager.has_confirmed("anthropic")
+    assert not manager.has_confirmed("openai")
+    manager.withdraw_consent("anthropic")  # the confirmation that named both goes
+    assert not manager.has_confirmed("gemini")
 
 
 def test_cloud_embeddings_count_as_cloud(tmp_path) -> None:

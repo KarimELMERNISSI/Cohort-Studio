@@ -289,9 +289,12 @@ def test_undeclared_session_keys_are_ratcheted_down() -> None:
     import fills was declared. A key is written with [...] =, with setdefault(), or through a name the session is
     bound to (ss = st.session_state).
 
-    A key written through a variable is not seen here. The Power tab's import is the one place that does it (it
-    writes what ui.guidance.analysis.power_prefill returns): tests/test_analysis_guidance.py holds every key it can
-    write to the declarations.
+    A key written through a variable is not seen here. The Power tab's import does it (it writes what
+    ui.guidance.analysis.power_prefill returns): tests/test_analysis_guidance.py holds every key it can write to
+    the declarations. Settings > AI engine does it too, for the keys it builds from a control's own key
+    (app_pages/rag_sidebar.py: ``<control>_said``, ``_dropped``, ``_renaming``, ``_removed`` of an address choice,
+    ``<control>_left`` of a model control): the page alone writes and reads them, and they are cleared at sign-out
+    with every key; none is counted here.
     """
     from ui.keys import BY_NAME
 

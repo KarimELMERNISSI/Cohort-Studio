@@ -1,5 +1,6 @@
-"""The Gemini chat models offered in Settings: the ones that fit the app's uses, Flash-Lite included (cheap and fast),
-and no specialised model (image, speech, robotics) when a typed key lists more."""
+"""The Gemini chat models offered in Settings: the ones Google lists for the key, without the specialised models
+(image, speech, robotics); while Google has given no list, the ones that fit the app's uses, Flash-Lite included (cheap
+and fast)."""
 
 from __future__ import annotations
 
@@ -11,6 +12,16 @@ pytest.importorskip("langchain_core", reason="the AI stack is in the optional 'a
 
 from manage.rag.providers.gemini import GEMINI_CHAT_MODELS, GeminiChatConnector, is_chat_model
 from manage.rag.schemas import ProviderConfig, ProviderType
+
+CHAT = ["generateContent", "countTokens"]
+OTHER = "gemini-9.9-example"  # a chat model the application does not declare
+
+
+def _connector(listing) -> GeminiChatConnector:
+    """A connector whose client lists models as ``listing(config)`` does, in place of the SDK's."""
+    connector = GeminiChatConnector(config=ProviderConfig(provider=ProviderType.GEMINI))
+    connector.client = SimpleNamespace(models=SimpleNamespace(list=listing))
+    return connector
 
 
 def test_the_offered_models_include_flash_lite() -> None:
@@ -29,19 +40,112 @@ def test_the_settings_page_offers_the_provider_list() -> None:
 
 
 def test_the_model_list_keeps_the_chat_models_only() -> None:
-    chat = ["generateContent", "countTokens"]
-    assert is_chat_model("gemini-3.5-flash-lite", chat) and is_chat_model("gemma-4-31b-it", chat)
+    assert is_chat_model("gemini-3.5-flash-lite", CHAT) and is_chat_model("gemma-4-31b-it", CHAT)
     for name in ("gemini-3.8-flash-tts", "gemini-3.1-flash-image", "gemini-robotics-er-2-preview", "lyria-3.5"):
-        assert not is_chat_model(name, chat)
+        assert not is_chat_model(name, CHAT)
     assert not is_chat_model("gemini-embedding-2", ["embedContent"])
 
 
 def test_the_listed_models_come_from_the_api_when_it_answers() -> None:
+    asked: list[dict] = []
     listed = [
+        SimpleNamespace(name=f"models/{OTHER}", supported_actions=CHAT),
         SimpleNamespace(name="models/gemini-flash-lite-latest", supported_actions=["generateContent"]),
         SimpleNamespace(name="models/gemini-3.8-flash-tts", supported_actions=["generateContent"]),
         SimpleNamespace(name="models/gemini-embedding-2", supported_actions=["embedContent"]),
+        SimpleNamespace(name=f"models/{OTHER}", supported_actions=CHAT),  # named twice: offered once
     ]
-    connector = GeminiChatConnector(config=ProviderConfig(provider=ProviderType.GEMINI))
-    connector.client = SimpleNamespace(models=SimpleNamespace(list=lambda: listed))
-    assert connector.get_available_models() == ["gemini-flash-lite-latest"]
+    connector = _connector(lambda config: asked.append(config) or listed)
+    # Google's order, its chat models only: a model the application does not declare is one of them
+    assert connector.listed_models() == [OTHER, "gemini-flash-lite-latest"]
+    assert connector.get_available_models() == [OTHER, "gemini-flash-lite-latest"]
+    # under a time limit, in milliseconds (the SDK sets none of its own), and at one attempt
+    asked_so = {"timeout": 10_000, "retry_options": {"attempts": 1}}
+    assert all(config["http_options"] == asked_so for config in asked) and len(asked) == 2
+
+
+def test_no_list_is_told_from_a_list() -> None:
+    """Settings offers Google's list in place of the declared models: it has to know when Google gave none. Before,
+    the declared models came back in both cases."""
+    no_key = GeminiChatConnector(config=ProviderConfig(provider=ProviderType.GEMINI))
+    assert no_key.client is None and no_key.listed_models() is None
+    assert no_key.get_available_models() == list(GEMINI_CHAT_MODELS)
+
+    def refuses(config):
+        raise RuntimeError("403 PERMISSION_DENIED")
+
+    def breaks_off(config):  # the pager asks for the next page while the list is read
+        yield SimpleNamespace(name="models/gemini-3.5-flash", supported_actions=CHAT)
+        raise TimeoutError("the second page did not come")
+
+    only_speech = [SimpleNamespace(name="models/gemini-3.8-flash-tts", supported_actions=CHAT)]
+    for listing in (refuses, breaks_off, lambda config: only_speech, lambda config: []):
+        assert _connector(listing).listed_models() is None  # half a list, or one with no chat model, is no list
+        assert _connector(listing).get_available_models() == list(GEMINI_CHAT_MODELS)
+
+
+def test_a_refusal_is_logged_without_what_it_quotes(caplog: pytest.LogCaptureFixture) -> None:
+    """A provider's refusal can quote what it was sent: the log keeps its kind and its text without the quoted
+    strings (exception_said); a key left unquoted is taken out by the log handlers (redact_secrets, tested with
+    them)."""
+
+    def refuses(config):
+        raise RuntimeError("API key 'CANARY-QUOTED-VALUE' not valid for the project \"canary-project\"")
+
+    with caplog.at_level("WARNING", logger="manage.rag.providers.gemini"):
+        assert _connector(refuses).listed_models() is None
+    assert "Could not fetch Gemini models list: RuntimeError" in caplog.text
+    assert "CANARY" not in caplog.text and "canary-project" not in caplog.text
+
+
+def test_the_list_is_read_through_the_installed_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Through google-genai itself, on a transport that answers in Google's place, with the client the connector
+    builds for a key: the requests it makes (the host, the API version, the page asked and the one that follows, the
+    key in a header and not in the address, the time limit of each), the answer as the SDK reads it (the methods a
+    model supports), and its one attempt when Google answers that it is unavailable."""
+    genai = pytest.importorskip("google.genai", reason="the Gemini SDK is in the optional 'ai' extra")
+    httpx = pytest.importorskip("httpx")
+    key, seen = "AIza-CANARY-0123456789", []
+
+    def google(request):
+        seen.append(request)
+        if request.url.params.get("pageToken") == "page-two":
+            models = [{"name": f"models/{OTHER}", "supportedGenerationMethods": ["generateContent"]}]
+            return httpx.Response(200, json={"models": models})
+        models = [
+            {"name": "models/gemini-3.5-flash", "supportedGenerationMethods": CHAT},
+            {"name": "models/gemini-embedding-2", "supportedGenerationMethods": ["embedContent"]},
+            {"name": "models/gemini-3.8-flash-tts", "supportedGenerationMethods": ["generateContent"]},
+        ]
+        return httpx.Response(200, json={"models": models, "nextPageToken": "page-two"})
+
+    def unavailable(request):
+        seen.append(request)
+        error = {"code": 503, "message": "The service is unavailable.", "status": "UNAVAILABLE"}
+        return httpx.Response(503, json={"error": error})
+
+    real = genai.Client
+
+    def answered_by(handler):
+        """genai.Client as the connector calls it, on a transport that answers here: what the connector sets on its
+        client (a version, a retry rule) is then part of what is asserted."""
+
+        def build(**asked):
+            options = dict(asked.pop("http_options", None) or {})
+            options["httpx_client"] = httpx.Client(transport=httpx.MockTransport(handler))
+            return real(**asked, http_options=options)
+
+        return build
+
+    for handler, listed, requests in ((google, ["gemini-3.5-flash", OTHER], 2), (unavailable, None, 1)):
+        seen.clear()
+        monkeypatch.setattr(genai, "Client", answered_by(handler))  # the module the connector calls
+        connector = GeminiChatConnector(config=ProviderConfig(provider=ProviderType.GEMINI, api_key=key))
+        assert connector.listed_models() == listed
+        assert len(seen) == requests  # one attempt for each page
+        for request in seen:
+            assert request.url.host == "generativelanguage.googleapis.com"
+            assert request.url.path == "/v1/models" and request.url.params["pageSize"] == "200"
+            assert request.headers["x-goog-api-key"] == key and key not in str(request.url)
+            assert request.extensions["timeout"]["read"] == 10.0  # seconds, of the 10,000 ms asked
+        assert [r.url.params.get("pageToken") for r in seen] == [None, "page-two"][:requests]

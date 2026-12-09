@@ -24,7 +24,6 @@ from manage.ai_payload import (
     column_profile,
     document_name,
     frequent_values,
-    local_providers,
     provider_label,
     recipient,
     safe_stats,
@@ -136,7 +135,7 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
     Core Methods (defined here):
         - __init__
         - is_available
-        - get_available_models
+        - listed_models
         - _clean_json_response
         - _analyze_global_context
         - initialize_system
@@ -279,6 +278,12 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
     def is_confirmed(self, recipients: frozenset[str]) -> bool:
         return not recipients or recipients in self.confirmed
 
+    def has_confirmed(self, recipient: str) -> bool:
+        """Whether a confirmation of this session names ``recipient``, alone or with others: Settings asks a cloud
+        provider which models the server's key may use only then (a provider that is only preselected is asked
+        nothing)."""
+        return any(recipient in confirmed for confirmed in self.confirmed)
+
     @property
     def cloud_consent(self) -> bool:
         """Whether the user confirmed the recipients the engine sends data to."""
@@ -382,20 +387,21 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
         """Check if RAG dependencies are available."""
         return RAG_AVAILABLE
 
-    def get_available_models(self, provider: str | None = None, base_url: str = None):
-        """Get list of available models for the specified provider (the engine's own by default)."""
-        provider = provider or self.provider
+    def listed_models(self, provider: str, api_key: str | None = None) -> list[str] | None:
+        """
+        The chat models ``provider`` itself lists for a key, in its order, or None when it was not asked or gave no
+        list: Settings offers them in place of the declared models (manage.rag.providers.offered_models). The key is
+        ``api_key`` (the one typed in Settings for that provider), else the server's: it goes to the provider's own
+        address, never to an engine's (the Ollama address of an earlier engine received a key typed for a cloud
+        provider), and nothing of the data goes with it. The caller names both: the engine's own provider and key may
+        be another's, and what Settings keeps for a key is then what was asked with that key.
+        """
         try:
-            cfg = ProviderConfig(
-                provider=ProviderType(provider.lower()),
-                api_key=self.api_key or _env_api_key(provider),
-                # the Ollama address of an earlier engine is not a cloud provider's: a key typed for one went there
-                base_url=base_url or (self.base_url if provider.lower() in local_providers() else None),
-            )
-            connector = ConnectorFactory.get_llm_connector(cfg)
-            return connector.get_available_models()
+            cfg = ProviderConfig(provider=ProviderType(provider.lower()), api_key=api_key or _env_api_key(provider))
+            listed = ConnectorFactory.get_llm_connector(cfg, for_models=True).listed_models()
         except Exception:
-            return []
+            return None
+        return list(listed) if listed else None
 
 
     def _clean_json_response(self, text):

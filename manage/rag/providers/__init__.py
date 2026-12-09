@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from core.registry import ConnectorRegistry, Selection
@@ -87,6 +88,22 @@ def default_models(provider: str, embedding_provider: str | None = None) -> tupl
     the provider that embeds ("" when it declares none). The factory and the engine read them here."""
     embedder = embedder_for(provider, embedding_provider)
     return declared_for(provider).chat_models[0], (embedder.embedding_models or ("",))[0]
+
+
+def offered_models(provider: str, listed: Sequence[str] | None = None) -> list[str]:
+    """
+    The chat models Settings offers for ``provider``. ``listed`` is what the provider itself lists for the key in use
+    (its chat connector's ``listed_models``): those and no other, the declared models it lists first, in the declared
+    order, so that the default is the first declared model the provider serves, then the others in the provider's
+    order. A declared model the provider does not list is not offered: it would be refused at the first question.
+    Without a list (the provider was not asked, or gave none), the declared models.
+    """
+    chat_models = list(declared_for(provider).chat_models)
+    if not listed:
+        return chat_models
+    served = dict.fromkeys(listed)
+    first = [model for model in chat_models if model in served]
+    return first + [model for model in served if model not in first]
 
 
 def provider_setting(settings: Settings | None = None) -> str:
@@ -177,6 +194,7 @@ __all__ = [
     "embedder_for",
     "embedding_providers",
     "file_readers",
+    "offered_models",
     "provider_setting",
     "select_provider",
     "server_key",
