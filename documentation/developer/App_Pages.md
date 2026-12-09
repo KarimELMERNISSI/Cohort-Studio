@@ -4766,7 +4766,11 @@ provider and models, data sharing and document library on the left; retrieval, t
 because other pages read them from the session._
 
 **Imports**:
-`os`, `dataclasses.dataclass`, `datetime.datetime`, `pathlib.Path`, `urllib.parse.urlparse`, `streamlit`, `core.registry.Selection`, `core.registry.as_code`, `core.workspace.remove_pdf`, `core.workspace.safe_filename`, `manage.ai_payload.cloud_model`, `manage.ai_payload.host_of`, `manage.ai_payload.on_this_machine`, `manage.ai_payload.outside_private_network`, `manage.ai_payload.provider_label`, `manage.ai_payload.recipient`, `manage.ai_payload.server_recipient`, `manage.ai_payload.store_recipient`, `manage.iam.authz.is_admin_role`, `manage.rag.ConnectorFactory`, `manage.rag.ProviderConfig`, `manage.rag.ProviderType`, `manage.rag.providers.AI_PROVIDERS`, `manage.rag.providers.declared`, `manage.rag.providers.default_provider`, `manage.rag.providers.embedding_providers`, `manage.rag.providers.file_readers`, `manage.rag.providers.provider_setting`, `manage.rag.providers.server_key`, `manage.server_addresses.ADDRESS_REMOVED`, `manage.server_addresses.NAME_MAX_LENGTH`, `manage.server_addresses.OLLAMA_ADDRESSES`, `manage.server_addresses.QDRANT_ADDRESSES`, `manage.server_addresses.Added`, `manage.server_addresses.AddressList`, `manage.server_addresses.NotAllowed`, `manage.server_addresses.address_name`, `manage.vectorstores.VECTOR_STORES`, `manage.vectorstores.IndexManifest`, `manage.vectorstores.MachineProfile`, `manage.vectorstores.VectorEngine`, `manage.vectorstores.VectorStoreSettings`, `manage.vectorstores.estimate_chunks`, `manage.vectorstores.probe_machine`, `manage.vectorstores.qdrant_embedded_warnings`, `manage.vectorstores.recommend`, `manage.vectorstores.qdrant_index.QdrantIndex`, `manage.vectorstores.qdrant_index.adopt_earlier_index`, `manage.vectorstores.qdrant_index.explicit_address`, `manage.vectorstores.qdrant_index.server_folder`, `manage.vectorstores.qdrant_index.server_indexes`, `manage.vectorstores.qdrant_index.unrecorded_collection`, `ui.preferences`, `ui.components.confirm`, `ui.components.connector_selector.connector_selector`, `ui.components.connector_selector.explain_choice`, `ui.components.text.plain`, `ui.services.ai_engine`, `ui.session_scope.get_current_scope`, `utils.data_paths.get_vectors_dir`, `utils.settings.ADDRESS_MAX_LENGTH`
+`os`, `collections.abc.Callable`, `dataclasses.dataclass`, `datetime.datetime`, `pathlib.Path`, `urllib.parse.urlparse`, `streamlit`, `core.registry.Selection`, `core.registry.as_code`, `core.workspace.remove_pdf`, `core.workspace.safe_filename`, `manage.ai_payload.cloud_model`, `manage.ai_payload.host_of`, `manage.ai_payload.on_this_machine`, `manage.ai_payload.outside_private_network`, `manage.ai_payload.provider_label`, `manage.ai_payload.recipient`, `manage.ai_payload.server_recipient`, `manage.ai_payload.store_recipient`, `manage.iam.authz.is_admin_role`, `manage.rag.ConnectorFactory`, `manage.rag.ProviderConfig`, `manage.rag.ProviderType`, `manage.rag.providers.AI_PROVIDERS`, `manage.rag.providers.declared`, `manage.rag.providers.default_provider`, `manage.rag.providers.embedding_providers`, `manage.rag.providers.file_readers`, `manage.rag.providers.offered_models`, `manage.rag.providers.provider_setting`, `manage.rag.providers.server_key`, `manage.server_addresses.ADDRESS_REMOVED`, `manage.server_addresses.NAME_MAX_LENGTH`, `manage.server_addresses.OLLAMA_ADDRESSES`, `manage.server_addresses.QDRANT_ADDRESSES`, `manage.server_addresses.Added`, `manage.server_addresses.AddressList`, `manage.server_addresses.NotAllowed`, `manage.server_addresses.address_name`, `manage.vectorstores.VECTOR_STORES`, `manage.vectorstores.IndexManifest`, `manage.vectorstores.MachineProfile`, `manage.vectorstores.VectorEngine`, `manage.vectorstores.VectorStoreSettings`, `manage.vectorstores.estimate_chunks`, `manage.vectorstores.probe_machine`, `manage.vectorstores.qdrant_embedded_warnings`, `manage.vectorstores.recommend`, `manage.vectorstores.qdrant_index.QdrantIndex`, `manage.vectorstores.qdrant_index.adopt_earlier_index`, `manage.vectorstores.qdrant_index.explicit_address`, `manage.vectorstores.qdrant_index.server_folder`, `manage.vectorstores.qdrant_index.server_indexes`, `manage.vectorstores.qdrant_index.unrecorded_collection`, `ui.preferences`, `ui.components.confirm`, `ui.components.connector_selector.connector_selector`, `ui.components.connector_selector.explain_choice`, `ui.components.text.plain`, `ui.services.ai_engine`, `ui.session_scope.get_current_scope`, `utils.data_paths.get_vectors_dir`, `utils.settings.ADDRESS_MAX_LENGTH`
+
+### class `_NoList` (rag_sidebar.py)
+
+A cloud provider asked for its chat models gave no list: raised, so that the silence is not kept an hour.
 
 ### class `_Place` (rag_sidebar.py)
 
@@ -4808,13 +4812,40 @@ kept (a call that raises is not cached): Settings never states where a model run
 
 The models the Ollama server lists that it runs elsewhere, to mark them in the list.
 
-### def `_discover_cloud_models` (rag_sidebar.py)
+### def `_listed_models` (rag_sidebar.py)
 
 - **Arguments**: `_manager, provider: str, api_key: str`
 
 - **Returns**: `list[str]`
 
-Cloud model list, fetched at most once an hour per key (audit E11).
+The chat models a cloud provider lists for a key, asked at most once an hour per key (audit E11); with no key
+typed (""), the server's key, whose list every session shares. The key the answer is kept under is the key the
+provider is asked with: the manager is given it, and never reads its engine's. No list raises _NoList, which is
+not kept. A provider that does not answer holds the page for the connector's time limit: _cloud_models says
+that it waits (Streamlit draws the words of the outermost cached function only, and this one runs inside
+_discover_cloud_models).
+
+### def `_discover_cloud_models` (rag_sidebar.py)
+
+- **Arguments**: `_manager, provider: str, api_key: str`
+
+- **Returns**: `ComplexType`
+
+The chat models a cloud provider lists for a key (_listed_models), or None when it gave no list: it is then
+asked again after a minute at the earliest, never at each run of the page (a network that does not answer would
+hold every click for the connector's time limit).
+
+### def `_cloud_models` (rag_sidebar.py)
+
+- **Arguments**: `provider: str, typed_key: ComplexType`
+
+- **Returns**: `tuple[ComplexType]`
+
+The chat models a cloud provider lists for the key in use (None when it was not asked or gave no list), what the
+page says under the list it offers, and where the server's key stands (WAITS for a confirmation, ASKED under
+one, "" when it is not the key in use). The provider is asked with a key typed here at once, as the key's field
+says; with the server's key only once the session has confirmed that data may be sent to it: a provider that is
+only preselected is asked nothing. The key is sent, none of the data.
 
 ### def `_api_key_input` (rag_sidebar.py)
 
@@ -5053,15 +5084,41 @@ Provider, connection and model choice; returns the engine configuration.
 
 Why a server's answer on where it runs the chosen model is missing, the model and the address named.
 
-### def `_seed_model` (rag_sidebar.py)
+### def `_model_choice` (rag_sidebar.py)
 
-- **Arguments**: `key: str, options: list[str], running: ComplexType, saved: ComplexType, kind: str`
+- **Arguments**: `key: str, options: list[str], running: ComplexType, saved: ComplexType, kind: str, awaited: str, runs_on: ComplexType`
 
 - **Returns**: `list[str]`
 
-The model a control starts from, when the session has none: the running engine's, then the one kept from the last
-session. A saved model that is no longer offered is not used: the notice returned says so, and the file keeps it
-until the user chooses again.
+The model a control shows in this run, set before the control is drawn, and what the page says of it.
+
+- When the session has none: the running engine's, then the one kept from the last session.
+
+- A model the list does not hold (the saved one, at the start; the one selected, when a provider's own list takes
+  the place of CohortStudio's, or of another key's) is noted and named under the control until a model is chosen
+  there or an engine starts: the control would select the first model without a word, and a notice shown for one
+  run is not seen by who ticks a box further down the page. The saved model is selected in its place when the
+  list holds it, else the first; a toast says so on the run where the selection moves.
+
+- Once the list holds the noted model again, it is selected again, with a toast, when it is the user's (the one
+  saved: every choice is saved, the page's own first model is not) and the list is the provider's own: a model
+  only the provider lists, chosen earlier, comes back with the provider's list. CohortStudio's own list, offered
+  after a withdrawal or while a provider is silent, brings no model back: it would be one the provider's last
+  list left out. A model that runs on another host than the one selected (an Ollama model run on ollama.com) is
+  not selected by itself either: the note says that it is in the list again, and the user chooses it. Any other
+  noted model is forgotten, and the selection stays.
+
+``awaited`` names a provider whose own list has not come: a saved model may be one only that list holds.
+``runs_on`` gives the host that runs a model when the provider's own server does not ("" otherwise).
+
+### def `_model_chosen` (rag_sidebar.py)
+
+- **Arguments**: `key: str, name: str, provider: str`
+
+- **Returns**: `None`
+
+A model control's on_change: the note of a model the list did not hold goes, and the choice is kept for the
+next session.
 
 ### def `_claude_embedding_block` (rag_sidebar.py)
 
@@ -5140,6 +5197,16 @@ What the recipients of one box receive, each for its role (a Qdrant server recei
 
 The recipients the running engine sends data to, by role as it uses them (never by position: a Qdrant server
 is no embedding provider), and its embedding provider among them.
+
+### def `_withdraw_and_stop` (rag_sidebar.py)
+
+- **Arguments**: ``
+
+- **Returns**: `None`
+
+The on_click of "Withdraw the confirmation and stop". A callback runs before the page: read in the page's body,
+the click was acted on after the provider's card, which still saw the confirmation and could ask the provider for
+its models once more, with the server's key, the stop waiting for the answer.
 
 ### def `_running_engine` (rag_sidebar.py)
 

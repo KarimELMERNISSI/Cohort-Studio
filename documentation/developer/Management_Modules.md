@@ -538,6 +538,14 @@ Subclasses must implement:
   > Retrieve available text generation models for this provider.
   > Default fallback returns the configured model.
 
+- **listed_models**(`self`) -> `ComplexType`
+  > The chat models the provider itself lists for this connector's key, in its order, or None when it was not
+  > asked or gave no list (no key, no SDK, no answer in time, an answer that names no chat model). A cloud
+  > provider implements it exactly when it declares ``lists_models`` (manage.rag.providers.declarations): Settings
+  > then offers what the provider lists in place of the declared models, and the declared models when this is
+  > None. Ollama declares it too and does not implement this: the models pulled on its server are read by
+  > ``get_available_models``, from the address chosen, with no key.
+
 - **read_document**(`self, path: str, prompt: str, progress: ComplexType`) -> `str`
   > The model's answer to ``prompt`` about the document at ``path``, sent to the provider as a file. Only a
   > provider that declares ``sends_files`` (manage.rag.providers.declarations) implements it: the others are given
@@ -781,6 +789,11 @@ Chat connector for Anthropic Claude models (cloud; requires an API key and the u
 
 - **_llm_type**(`self`) -> `str`
   > No description available.
+
+- **listed_models**(`self`) -> `ComplexType`
+  > The models Anthropic lists for the key, in its order (the most recently released first); None when it
+  > cannot be asked (no key, no SDK), when a page of the list does not come within _LIST_SECONDS at its one
+  > attempt, or when it lists none. Every page is read: half a list would be offered as the whole.
 
 - **get_available_models**(`self`) -> `list[str]`
   > No description available.
@@ -1215,7 +1228,8 @@ need to know about each provider, read without importing langchain or a provider
 (manage/rag/providers/<provider>.py) are imported when an engine starts, from ``chat_connector`` and
 ``embedding_connector``.
 
-The names are stored in the users' preferences: they never change. The first model of each list is the default._
+The names are stored in the users' preferences: they never change. The first model of each list is the default; in
+Settings, once a provider has given its own list of chat models (``lists_models``), the first declared model it lists._
 
 **Imports**:
 `__future__.annotations`, `typing.ClassVar`, `core.registry.Availability`
@@ -2138,7 +2152,9 @@ Factory for creating LLM and Embedding connectors.
 **Methods:**
 
 - **get_llm_connector**(`cls, config: ProviderConfig`) -> `BaseLLMConnector`
-  > The chat connector of ``config.provider``.
+  > The chat connector of ``config.provider``. ``for_models``: built only to ask the provider which models it
+  > lists (Settings, at most once a minute for a key): the log then does not read as an engine being set up, with
+  > a model that is only the provider's first.
 
 - **get_embedding_connector**(`cls, config: ProviderConfig`) -> `BaseEmbeddingConnector`
   > The embedding connector of ``config.provider``; ValueError for a provider without an embedding API.
@@ -2211,6 +2227,12 @@ Chat connector for Google Gemini models via google-genai SDK.
 
 - **model_name**(`self`) -> `str`
   > No description available.
+
+- **listed_models**(`self`) -> `ComplexType`
+  > The chat models Google lists for the key, in its order (is_chat_model: no image, speech or embedding
+  > model); None when it cannot be asked (no key, no SDK), when a page of the list does not come within
+  > _LIST_SECONDS at its one attempt, or when the list names no chat model. The client's own API version is
+  > asked: a model listed here is one the same client can call.
 
 - **get_available_models**(`self`) -> `list[str]`
   > The chat models the key may use (GEMINI_CHAT_MODELS when the API cannot be asked).
@@ -4630,7 +4652,7 @@ The mixin pattern allows splitting a large class into focused modules
 while maintaining a single class interface for existing code._
 
 **Imports**:
-`json`, `logging`, `os`, `re`, `pathlib.Path`, `pandas`, `rapidfuzz.process`, `core.workspace.UserScope`, `manage.ai_payload.OLLAMA`, `manage.ai_payload.column_profile`, `manage.ai_payload.document_name`, `manage.ai_payload.frequent_values`, `manage.ai_payload.local_providers`, `manage.ai_payload.provider_label`, `manage.ai_payload.recipient`, `manage.ai_payload.safe_stats`, `manage.ai_payload.server_recipient`, `manage.ai_payload.store_recipient`, `manage.ai_payload.taxonomy_for_prompt`, `manage.rag.providers.AI_PROVIDERS`, `manage.rag.providers.cloud_providers`, `manage.rag.providers.declared`, `manage.rag.providers.default_models`, `manage.rag.providers.default_provider`, `manage.rag.providers.embedding_providers`, `manage.rag.providers.server_key`, `manage.server_addresses.ADDRESS_REMOVED`, `prompts.anomaly_criteria_prompt`, `prompts.context_analysis`, `prompts.refine_taxonomy`, `prompts.wise_enrichment`, `utils.llm_utils.ProviderError`, `utils.llm_utils.StructuredOutputHelper`, `utils.llm_utils.clean_json_response`, `utils.llm_utils.parse_json_safe`, `utils.llm_utils.provider_error`, `utils.logging_config.audit_logger`, `utils.logging_config.redact_secrets`, `utils.logging_config.single_line`, `rag_computed_vars.ComputedVarsMixin`, `rag_documents.DocumentsMixin`, `rag_taxonomy.TaxonomyMixin`
+`json`, `logging`, `os`, `re`, `pathlib.Path`, `pandas`, `rapidfuzz.process`, `core.workspace.UserScope`, `manage.ai_payload.OLLAMA`, `manage.ai_payload.column_profile`, `manage.ai_payload.document_name`, `manage.ai_payload.frequent_values`, `manage.ai_payload.provider_label`, `manage.ai_payload.recipient`, `manage.ai_payload.safe_stats`, `manage.ai_payload.server_recipient`, `manage.ai_payload.store_recipient`, `manage.ai_payload.taxonomy_for_prompt`, `manage.rag.providers.AI_PROVIDERS`, `manage.rag.providers.cloud_providers`, `manage.rag.providers.declared`, `manage.rag.providers.default_models`, `manage.rag.providers.default_provider`, `manage.rag.providers.embedding_providers`, `manage.rag.providers.server_key`, `manage.server_addresses.ADDRESS_REMOVED`, `prompts.anomaly_criteria_prompt`, `prompts.context_analysis`, `prompts.refine_taxonomy`, `prompts.wise_enrichment`, `utils.llm_utils.ProviderError`, `utils.llm_utils.StructuredOutputHelper`, `utils.llm_utils.clean_json_response`, `utils.llm_utils.parse_json_safe`, `utils.llm_utils.provider_error`, `utils.logging_config.audit_logger`, `utils.logging_config.redact_secrets`, `utils.logging_config.single_line`, `rag_computed_vars.ComputedVarsMixin`, `rag_documents.DocumentsMixin`, `rag_taxonomy.TaxonomyMixin`
 
 ### class `RAGManager` (rag_manager.py)
 
@@ -4641,7 +4663,7 @@ Core Methods (defined here):
 
     - is_available
 
-    - get_available_models
+    - listed_models
 
     - _clean_json_response
 
@@ -4713,6 +4735,11 @@ Computed Variable Methods (from ComputedVarsMixin):
 - **is_confirmed**(`self, recipients: frozenset[str]`) -> `bool`
   > No description available.
 
+- **has_confirmed**(`self, recipient: str`) -> `bool`
+  > Whether a confirmation of this session names ``recipient``, alone or with others: Settings asks a cloud
+  > provider which models the server's key may use only then (a provider that is only preselected is asked
+  > nothing).
+
 - **cloud_consent**(`self`) -> `bool`
   > Whether the user confirmed the recipients the engine sends data to.
 
@@ -4753,8 +4780,13 @@ Computed Variable Methods (from ComputedVarsMixin):
 - **is_available**(`self`) -> `None`
   > Check if RAG dependencies are available.
 
-- **get_available_models**(`self, provider: ComplexType, base_url: str`) -> `None`
-  > Get list of available models for the specified provider (the engine's own by default).
+- **listed_models**(`self, provider: str, api_key: ComplexType`) -> `ComplexType`
+  > The chat models ``provider`` itself lists for a key, in its order, or None when it was not asked or gave no
+  > list: Settings offers them in place of the declared models (manage.rag.providers.offered_models). The key is
+  > ``api_key`` (the one typed in Settings for that provider), else the server's: it goes to the provider's own
+  > address, never to an engine's (the Ollama address of an earlier engine received a key typed for a cloud
+  > provider), and nothing of the data goes with it. The caller names both: the engine's own provider and key may
+  > be another's, and what Settings keeps for a key is then what was asked with that key.
 
 - **_clean_json_response**(`self, text`) -> `None`
   > Clean JSON output from LLM using robust parsing utilities.
