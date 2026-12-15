@@ -4825,6 +4825,10 @@ Computed Variable Methods (from ComputedVarsMixin):
   > a model, the first its provider declares. An engine whose recipients need the confirmation writes a line in
   > the record as it starts (``account``: the signed-in name, else the workspace's): a confirmation is a
   > permission, and the line of the start says that data could then be sent.
+  >
+  > ``selected_files`` names the PDFs of the library that this start indexes: only these are read, split and
+  > embedded. ``None`` is no selection: every PDF of the library's folder and of its subfolders is indexed. A
+  > selection that names no document starts nothing, and leaves the engine that runs as it is.
 
 - **update_adherence_score**(`self, adherence_score`) -> `None`
   > Updates the adherence score and rebuilds the chain without full re-initialization.

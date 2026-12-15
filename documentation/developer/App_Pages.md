@@ -5239,7 +5239,7 @@ sends data to one of them.
 - **Returns**: `ComplexType`
 
 Upload PDFs into the user's document library, choose the ones to index and remove the others (the
-index is rebuilt from the remaining documents at the next initialisation: ``manage.vectorstores.index_matches``).
+index is rebuilt from the documents selected at the next initialisation: ``manage.vectorstores.index_matches``).
 
 ### def `_retrieval_card` (rag_sidebar.py)
 
