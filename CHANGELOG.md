@@ -6,6 +6,18 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### Settings: a start of the AI engine that fails says why
+
+- **Settings > AI engine > Initialise / reindex.** When a start fails, its reason (a key that is missing, a model
+  that did not answer, a server that could not be reached) is shown in a red box right under the status
+  "Initialisation failed". Before, the reason was written inside that status, which folds once the start has
+  ended: the page showed "Initialisation failed" alone, and the reason only to someone who opened it.
+- A start that fails without a reason says "The engine gave no reason."; before, an empty red box was drawn inside
+  the folded status.
+- As before, the reason is shown as written and cut after 500 characters: its Markdown draws nothing (no heading,
+  no image, no link whose words hide an address), and a web or e-mail address written in it is a link to that
+  address, as elsewhere in the application. Like the status, it is gone at your next action on the page.
+
 ### A criterion is still computed after the application's code is loaded again
 
 - **What happened.** When a source file of the application changed while the server ran (an update put in place

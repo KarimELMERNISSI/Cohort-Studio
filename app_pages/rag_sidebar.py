@@ -1574,6 +1574,7 @@ def _engine_card(
             )
         elif clicked:
             replaced: list[str] = []  # the saved models a start replaced, said under the status (which folds)
+            failed: str | None = None  # why a start failed, said under the status: inside it, it was folded away
             with st.status("Initialising the AI engine", expanded=True) as status:
                 progress_bar = st.progress(0)
                 status_text = st.empty()
@@ -1609,7 +1610,7 @@ def _engine_card(
                 )
                 status.update(label=msg if success else "Initialisation failed", state="complete" if success else "error")
                 if not success:
-                    st.error(plain(msg, limit=500))
+                    failed = plain(msg, limit=500)
                 else:  # started with the models selected: a model the list did not hold is no longer waited for
                     # in their place (the saved chat model still is while its list has not come: _provider_card),
                     # and a saved model gives way to the one the engine started with in its place, so that it is
@@ -1633,6 +1634,8 @@ def _engine_card(
                                 f"{preferences.shown(model)} replaces {preferences.shown(was)} as your saved {kind} "
                                 "model."
                             )
+            if failed is not None:  # the status reads "Initialisation failed" and is folded: the reason is its sequel
+                st.error(failed or "The engine gave no reason.")
             for line in replaced:
                 st.caption(line)
         context = getattr(manager, "global_context", None) if manager.initialized else None

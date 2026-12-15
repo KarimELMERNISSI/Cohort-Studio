@@ -620,6 +620,9 @@ def test_a_start_saves_the_model_selected_in_the_place_of_a_saved_one(
     )  # nothing is kept before a start
     at.button(key="rag_init_button").click().run()
     assert not at.exception
+    # the status of a start that succeeded, and no box of a failure after it
+    assert [(box.label, box.state) for box in at.status] == [("started", "complete")]
+    assert not at.error
     kept = json.loads(_saved(tmp_path, "server_key_user"))
     assert kept["ai_chat_model"] == {"gemini": models[1]} and "ai_embedding_model" not in kept
     assert _said(at, f"`{models[1]}` replaces `gemini-0.1-retired` as your saved chat model.")
@@ -648,7 +651,7 @@ def test_a_start_saves_no_model_where_none_was_saved(
     at.button(key="rag_init_button").click().run()
     assert not at.exception
     assert json.loads(_saved(tmp_path, "server_key_user")) == {"ai_provider": "gemini"}
-    assert not _said(at, "as your saved")
+    assert not _said(at, "as your saved") and not at.error
     later = _new_session("server_key_user")
     assert later.selectbox(key="rag_gemini_model_select").value == models[0]
     assert not _said(later, "Your saved chat model")
@@ -670,6 +673,72 @@ def test_a_start_that_fails_keeps_nothing(
         "ai_chat_model": {"gemini": "gemini-0.1-retired"},
     }
     assert _said(at, "Your saved chat model `gemini-0.1-retired` is not in this list")
+
+
+def _drawn_with(block: object, node: object) -> list | None:
+    """What is drawn in the container that holds ``node`` itself, in the page's order."""
+    drawn = list(getattr(block, "children", {}).values())
+    if any(one is node for one in drawn):
+        return drawn
+    for one in drawn:
+        if (found := _drawn_with(one, node)) is not None:
+            return found
+    return None
+
+
+@pytest.mark.parametrize(
+    ("reason", "link"),
+    [
+        ("Gemini API Key is required.", False),
+        ("", False),
+        ("  \n ", False),
+        ("see [the log](https://example.invalid/x)", True),  # not the application's own text
+        ("word " * 120, False),  # a provider's whole answer: cut
+    ],
+    ids=["sentence", "none", "blank", "link", "long"],
+)
+def test_a_start_that_fails_says_why_under_its_status(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    listing: SimpleNamespace,
+    reason: str,
+    link: bool,
+) -> None:
+    """The status of a start is folded once the start has ended, and the reason of a failure was drawn inside
+    it: the page read "Initialisation failed" and did not say why. The reason is drawn right after the status,
+    in the engine's card, with its Markdown escaped (a link written in it draws no words that hide an address)
+    and cut after 500 characters; an engine that gives no reason, or a blank one, is said to have given none."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    from manage.rag_manager import RAGManager
+    from ui.components.text import plain
+
+    monkeypatch.setattr(RAGManager, "initialize_system", lambda self, **asked: (False, reason))
+    models = _gemini_models()
+    listing.models["gemini"] = [models[1], OTHER]
+    at = _server_key_session(tmp_path, monkeypatch)
+    at.checkbox(key="rag_consent::gemini").check().run()
+    assert not at.error
+    at.button(key="rag_init_button").click().run()
+    assert not at.exception
+    (status,) = [box for box in at.status if box.label == "Initialisation failed"]
+    assert status.state == "error"
+    # nothing of the reason inside the status, which the browser shows folded
+    assert not status.error
+    (error,) = at.error
+    assert error.value == (plain(reason, limit=500) or "The engine gave no reason.")
+    assert error.value.strip() and ("](" in error.value) is False
+    # the long case holds nothing to escape, so the text shown is as long as the text cut; the length that
+    # counts is the one of the reason with its white space collapsed
+    cut = len(error.value) == 500 and error.value.endswith("\N{HORIZONTAL ELLIPSIS}")
+    assert cut is (len(" ".join(reason.split())) > 500)
+    assert not link or "\\[the log\\]" in error.value
+    card = _drawn_with(at.main, status)
+    assert card is not None
+    # its sequel, in the same card
+    assert card[[one is status for one in card].index(True) + 1] is error
+    # said once: gone at the next run of the page
+    at.toggle(key="rag_use_existing_db").set_value(False).run()
+    assert not at.error and not at.status
 
 
 def test_a_start_says_nothing_of_a_model_the_file_could_not_keep(
