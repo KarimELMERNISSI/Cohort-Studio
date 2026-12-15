@@ -741,6 +741,165 @@ def test_a_start_that_fails_says_why_under_its_status(
     assert not at.error and not at.status
 
 
+NONE_SELECTED = "No document is selected: select at least one to initialise the engine."
+SELECT_ONE = "Select at least one document under Document library to enable initialisation."
+CONFIRM_FIRST = "Confirm the data-sharing notice to enable initialisation."
+KEEPS_ITS_INDEX = "The engine that runs keeps its current index until it is initialised again."
+
+
+def _asked_to_start(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """An engine that starts without reaching a provider, and what each start was asked."""
+    from manage.rag_manager import RAGManager
+
+    asked: list[dict] = []
+
+    def start(self: RAGManager, **wanted: object) -> tuple[bool, str]:
+        asked.append(wanted)
+        return True, "started"
+
+    monkeypatch.setattr(RAGManager, "initialize_system", start)
+    return asked
+
+
+def _library(tmp_path: Path, username: str, *names: str) -> None:
+    """PDFs in a user's document library (Settings lists their names and reads none of them)."""
+    folder = tmp_path / "users" / username / "documents"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (folder / name).write_bytes(b"%PDF-1.4\n")
+
+
+def test_an_empty_selection_of_documents_starts_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """With every document deselected under "Documents to index", Initialise / reindex indexed the whole library:
+    the help of the list says that only the selected documents are embedded. The button is now greyed while the
+    selection is empty, a line under the list and one at the button say why, and a start is asked for the
+    documents selected, by their names."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    asked = _asked_to_start(monkeypatch)
+    _library(tmp_path, "server_key_user", "bmi.pdf", "kidney.pdf")
+    at = _server_key_session(tmp_path, monkeypatch)
+    at.checkbox(key="rag_consent::gemini").check().run()
+    assert at.multiselect(key="rag_selected_files_multiselect").value == ["bmi.pdf", "kidney.pdf"]
+    assert not at.button(key="rag_init_button").disabled
+    assert not _said(at, NONE_SELECTED) and not _said(at, SELECT_ONE)
+
+    at.multiselect(key="rag_selected_files_multiselect").set_value([]).run()
+    assert not at.exception
+    assert at.button(key="rag_init_button").disabled
+    assert _said(at, NONE_SELECTED) and _said(at, SELECT_ONE)
+    assert not _said(at, KEEPS_ITS_INDEX)  # no engine runs
+    assert asked == []
+    # the reason stands right above the button it greys, after the line that names the model
+    lines = [c.value for c in at.caption]
+    assert lines.index(SELECT_ONE) > next(
+        i for i, line in enumerate(lines) if line.startswith("Initialise / reindex starts")
+    )
+
+    at.multiselect(key="rag_selected_files_multiselect").set_value(["kidney.pdf"]).run()
+    assert not at.button(key="rag_init_button").disabled
+    assert not _said(at, NONE_SELECTED) and not _said(at, SELECT_ONE)
+    at.button(key="rag_init_button").click().run()
+    assert not at.exception
+    assert [start["selected_files"] for start in asked] == [["kidney.pdf"]]
+
+
+def test_both_reasons_stand_above_the_button_in_the_order_of_their_cards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """With the confirmation missing too, the greyed button gives both reasons right above it, after the line that
+    names the model, in the order of the cards they send the reader to: Data sharing, then Document library."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    asked = _asked_to_start(monkeypatch)
+    _library(tmp_path, "server_key_user", "bmi.pdf", "kidney.pdf")
+    at = _server_key_session(tmp_path, monkeypatch)
+    at.checkbox(key="rag_consent::gemini").check().run()
+    at.multiselect(key="rag_selected_files_multiselect").set_value([]).run()
+    at.checkbox(key="rag_consent::gemini").uncheck().run()
+    assert not at.exception and at.button(key="rag_init_button").disabled and asked == []
+    lines = [c.value for c in at.caption]
+    model = next(
+        i for i, line in enumerate(lines) if line.startswith("Initialise / reindex starts")
+    )
+    assert model < lines.index(CONFIRM_FIRST) < lines.index(SELECT_ONE)
+
+
+def test_the_last_selected_document_removed_leaves_an_empty_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """A document that leaves the library leaves the selection. When it was the only one selected, the selection
+    is empty: a start then indexed the documents that were deselected. Nothing starts until one is selected."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    asked = _asked_to_start(monkeypatch)
+    _library(tmp_path, "server_key_user", "bmi.pdf", "kidney.pdf")
+    at = _server_key_session(tmp_path, monkeypatch)
+    at.checkbox(key="rag_consent::gemini").check().run()
+    at.multiselect(key="rag_selected_files_multiselect").set_value(["kidney.pdf"]).run()
+    (tmp_path / "users" / "server_key_user" / "documents" / "kidney.pdf").unlink()
+    at.run()
+    assert not at.exception
+    assert at.multiselect(key="rag_selected_files_multiselect").value == []
+    assert list(at.multiselect(key="rag_selected_files_multiselect").options) == ["bmi.pdf"]
+    assert at.button(key="rag_init_button").disabled
+    assert _said(at, NONE_SELECTED) and _said(at, SELECT_ONE) and asked == []
+
+
+def test_an_engine_that_runs_is_said_to_keep_its_index_when_the_selection_is_emptied(
+    signed_in: AppTest, tmp_path: Path
+) -> None:
+    """Deselecting every document takes none out of the index of an engine that runs: it answers from them until
+    it is initialised again, which an empty selection does not allow. The line under the list says so, the
+    engine runs on, and its badge still reads that it does."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    _library(tmp_path, "persist_user", "bmi.pdf", "kidney.pdf")
+    _running_mistral(signed_in, tmp_path)
+    assert not _said(signed_in, NONE_SELECTED) and not _said(signed_in, KEEPS_ITS_INDEX)
+    signed_in.multiselect(key="rag_selected_files_multiselect").set_value([]).run()
+    assert not signed_in.exception
+    assert _said(signed_in, f"{NONE_SELECTED} {KEEPS_ITS_INDEX}")
+    assert signed_in.button(key="rag_init_button").disabled and _said(signed_in, SELECT_ONE)
+    assert signed_in.session_state["rag_manager"].initialized
+    assert _said(signed_in, "The engine answers with the chat model `mistral-large-latest`")
+
+
+def test_a_click_that_comes_with_the_emptied_selection_starts_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """A click can reach the server together with the selection it did not see emptied (the button was still
+    drawn as it was). The button of that run is greyed, and Streamlit drops a click sent for a greyed button:
+    the engine is asked nothing, no status of a start is drawn, and the two lines say what to do."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    asked = _asked_to_start(monkeypatch)
+    _library(tmp_path, "server_key_user", "bmi.pdf", "kidney.pdf")
+    at = _server_key_session(tmp_path, monkeypatch)
+    at.checkbox(key="rag_consent::gemini").check().run()
+    at.multiselect(key="rag_selected_files_multiselect").set_value([])
+    at.button(key="rag_init_button").click().run()  # the two in one run
+    assert not at.exception
+    assert asked == [] and not at.status and not at.error
+    assert at.button(key="rag_init_button").disabled
+    assert _said(at, NONE_SELECTED) and _said(at, SELECT_ONE)
+
+
+def test_a_library_without_a_pdf_has_no_selection_to_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """A library that holds no PDF shows no list of documents: the button stays as the confirmation leaves it, no
+    line asks for a selection, and a start is asked with no selection (the engine then says that the library holds
+    no PDF)."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    asked = _asked_to_start(monkeypatch)
+    at = _server_key_session(tmp_path, monkeypatch)
+    at.checkbox(key="rag_consent::gemini").check().run()
+    assert not at.multiselect
+    assert not at.button(key="rag_init_button").disabled
+    assert not _said(at, NONE_SELECTED) and not _said(at, SELECT_ONE)
+    at.button(key="rag_init_button").click().run()
+    assert not at.exception
+    assert [start["selected_files"] for start in asked] == [None]
+
+
 def test_a_start_says_nothing_of_a_model_the_file_could_not_keep(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
 ) -> None:

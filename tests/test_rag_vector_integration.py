@@ -1,5 +1,5 @@
 """RAGManager end to end on both vector databases: build, chat on one document, reuse, rebuild after a change of
-the library, embedding guard."""
+the library, embedding guard, the selection of the documents to index."""
 
 import os
 from pathlib import Path
@@ -77,13 +77,21 @@ def manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     release_clients()
 
 
-def _init(manager, engine: str, *, reuse: bool, embedding: str = "nomic-embed-text:latest"):
+def _init(
+    manager,
+    engine: str,
+    *,
+    reuse: bool,
+    embedding: str = "nomic-embed-text:latest",
+    files: list[str] | None = None,
+):
     return manager.initialize_system(
         provider="ollama",
         model_name="llama3.2:latest",
         embedding_model=embedding,
         use_existing_db=reuse,
         vector_engine=engine,
+        selected_files=files,
     )
 
 
@@ -169,3 +177,85 @@ def test_an_index_is_rebuilt_when_the_library_changes(
     assert ok, message
     assert manager.vector_store.count() == 3
     assert manager.vector_store.manifest.documents == ("anaemia.pdf", "kidney.pdf")
+
+
+def _library(manager) -> None:
+    """The library's files: the engine looks a selected name up in the documents' folder."""
+    for name in TEXTS:
+        Path(manager.documents_dir, name).touch()
+
+
+def test_a_selection_indexes_its_documents_only(manager) -> None:
+    """Settings gives the engine the names selected under "Documents to index": these are indexed and no other,
+    and a start with another selection rebuilds the index. No selection (None) is the whole library."""
+    _library(manager)
+    ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    assert manager.vector_store.manifest.documents == ("kidney.pdf",)
+    assert manager.vector_store.count() == 2
+    hits = manager.vector_store.similarity_search("body mass index obesity", k=4)
+    assert {os.path.basename(d.metadata["source"]) for d in hits} == {"kidney.pdf"}
+
+    # no selection: the library, and an index rebuilt for it, not reused
+    ok, message = _init(manager, "lancedb", reuse=True, files=None)
+    assert ok, message
+    assert manager.vector_store.manifest.documents == ("bmi.pdf", "kidney.pdf")
+    assert manager.vector_store.count() == 4
+
+
+def test_an_empty_selection_starts_nothing_and_leaves_the_engine_as_it_was(
+    manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With every document deselected, Settings gives a selection that names none. The engine read it as no
+    selection: it loaded the whole library and had each PDF embedded, the documents the user had set aside
+    among them. It starts nothing: no document is read, no server is asked and no connector is built, and the
+    engine that runs keeps its index and its connections."""
+    _library(manager)
+    ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    running = (manager.vector_store, manager.llm)
+    embedded = manager.embeddings_used.calls
+
+    def reached(*args, **kwargs):
+        raise AssertionError("an empty selection reached the library, a server or a connector")
+
+    monkeypatch.setattr(rm, "PDFDocumentLoader", reached)
+    monkeypatch.setattr(rm.ConnectorFactory, "create_connectors", classmethod(reached))
+    monkeypatch.setattr("manage.rag.providers.ollama_server.runs_at", reached)
+    for none_named in ([], ()):
+        ok, message = _init(manager, "lancedb", reuse=False, files=none_named)
+        assert not ok and message.startswith("No document is selected: select at least one")
+        assert manager.initialized and manager.holds_connections()
+        assert (manager.vector_store, manager.llm) == running
+        assert manager.vector_store.manifest.documents == ("kidney.pdf",)
+    assert manager.embeddings_used.calls == embedded
+
+
+def test_an_empty_selection_starts_no_engine_where_none_runs(
+    manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def reached(*args, **kwargs):
+        raise AssertionError("an empty selection reached the library")
+
+    monkeypatch.setattr(rm, "PDFDocumentLoader", reached)
+    ok, message = _init(manager, "lancedb", reuse=False, files=[])
+    assert not ok and message.startswith("No document is selected")
+    assert not manager.initialized and not manager.holds_connections()
+    assert manager.embeddings_used.calls == 0
+
+
+def test_a_selection_without_text_is_told_from_a_library_without_one(
+    manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A start that finds no text to index says which it was: the documents selected (none found, or none that
+    holds text), or a library without a PDF. Each sentence names the page's own places, and no folder."""
+    _library(manager)
+    monkeypatch.setattr(rm.PDFDocumentLoader, "load_single_pdf", lambda self, path: [])
+    monkeypatch.setattr(rm.PDFDocumentLoader, "load", lambda self, recursive=True: [])
+    ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf", "gone.pdf"])
+    assert not ok and message.startswith("No text could be read from the selected documents")
+    ok, other = _init(manager, "lancedb", reuse=False, files=None)
+    assert not ok and other.startswith("Your document library holds no PDF with text")
+    for said in (message, other):
+        assert "Document library" in said and "DOCUMENTS" not in said
+        assert str(manager.documents_dir) not in said

@@ -1271,7 +1271,7 @@ def _consent_card(cfg: dict, vector: dict | None = None) -> bool:
 
 def _library_card() -> list[str] | None:
     """Upload PDFs into the user's document library, choose the ones to index and remove the others (the
-    index is rebuilt from the remaining documents at the next initialisation: ``manage.vectorstores.index_matches``)."""
+    index is rebuilt from the documents selected at the next initialisation: ``manage.vectorstores.index_matches``)."""
     with st.container(border=True):
         st.subheader("Document library", icon=":material/library_books:", anchor=False)
         uploaded_files = st.file_uploader(
@@ -1303,6 +1303,13 @@ def _library_card() -> list[str] | None:
             help="Only the selected documents are embedded when the engine is initialised.",
             persist_state=PERSIST,
         )
+        if not chosen:  # an empty selection is a choice: nothing is indexed, so nothing starts (the engine's card)
+            # an engine that runs still answers from the documents it indexed: deselecting them takes none out of it
+            runs = getattr(st.session_state.get("rag_manager"), "initialized", False)
+            st.caption(
+                "No document is selected: select at least one to initialise the engine."
+                + (" The engine that runs keeps its current index until it is initialised again." if runs else "")
+            )
         with st.expander("Remove a document"):
             for name in all_files:
                 with st.container(horizontal=True, vertical_alignment="center"):
@@ -1316,7 +1323,8 @@ def _library_card() -> list[str] | None:
                         confirm(
                             f"Remove {name}?",
                             "Deletes the PDF from your library. The AI engine keeps its current index until it is "
-                            "initialised again; the index is then rebuilt from the remaining documents.",
+                            "initialised again; the index is then rebuilt from the documents selected under Documents "
+                            "to index.",
                             lambda name=name: remove_pdf(docs_dir, name),
                             confirm_label="Remove",
                         )
@@ -1543,8 +1551,8 @@ def _engine_card(
             "off after changing the embedding model.",
             persist_state=PERSIST,
         )
-        if not consent:
-            st.caption("Confirm the data-sharing notice to enable initialisation.")
+        # a library whose documents are all deselected: the engine starts nothing for it (None: no PDF to select yet)
+        none_selected = selected_files is not None and not selected_files
         if cfg.get("model"):  # named at the button: the list is in another card, and its selection can have moved
             through = provider_label(cfg["provider"])
             if cfg["provider"] == "ollama" and (cloud_model(cfg["model"]) or cfg.get("remote_host")):
@@ -1552,13 +1560,18 @@ def _engine_card(
             st.caption(
                 f"Initialise / reindex starts the chat model {preferences.shown(str(cfg['model']))} ({through})."
             )
+        # why the button is greyed, right above it
+        if not consent:
+            st.caption("Confirm the data-sharing notice to enable initialisation.")
+        if none_selected:
+            st.caption("Select at least one document under Document library to enable initialisation.")
         clicked = st.button(
             "Initialise / reindex",
             key="rag_init_button",
             type="primary",
             width="stretch",
             icon=":material/rocket_launch:",
-            disabled=not consent,
+            disabled=not consent or none_selected,
         )
         moved = cfg.get("models_moved") or {}
         if clicked and moved:  # the click was made on the model shown before: nothing starts with another one

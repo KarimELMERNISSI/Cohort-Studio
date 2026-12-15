@@ -6,6 +6,48 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### Settings: an empty selection of "Documents to index" no longer indexes the whole library
+
+- **What happened.** In Settings > AI engine > Document library, with every document deselected under **Documents
+  to index**, **Initialise / reindex** indexed the whole library, the deselected documents too: every PDF in the
+  library's folder and its subfolders was read and split into passages. The same happened once the only selected
+  document was removed from the library. The help of the list says that only the selected documents are embedded.
+- **What was sent, and where.** The embedding provider received every passage: at that start or, when the start
+  reused an index of the whole library, when that index was built (an index is reused only with the embedding
+  model it was built with). The chat model received the first three passages of the library as the engine started
+  (4,000 characters at most: it infers the documents' context from them), then the passages found for each
+  question and search. A Qdrant server, where one was used, kept the text of every passage, and keeps it until the
+  index is rebuilt there or deleted on that server. With Ollama on this machine running its own model, for the
+  chat and the embeddings, and the index in your workspace (LanceDB, or the embedded Qdrant), nothing left this
+  server. What was already sent stays with each recipient, under its own terms.
+- **Whether a confirmation was asked first** depends on the version. Before 2.3.0, none was asked. From 2.3.0 to
+  2.4.1, the data-sharing notice was to be confirmed for a cloud provider only: an Ollama cloud model, an Ollama
+  outside your network and a Qdrant server outside it received these texts without a confirmation. This release
+  asks for it before anything goes to any recipient outside this server and your network.
+- **Now** an empty selection starts nothing. With every document deselected, **Initialise / reindex** is greyed; a
+  line under the list and one above the button say to select at least one. An engine that runs keeps running, with
+  the index it has: a deselected document stays in it until the next **Initialise / reindex**, and, with every
+  document deselected, the line under the list says so. The engine itself refuses a start whose selection names no
+  document (`RAGManager.initialize_system(selected_files=[])`; `None` is still the whole library, its subfolders
+  included).
+- **If you started the engine with no document selected** (every one deselected, or the only selected one removed),
+  its index may still hold your whole library: the Vector database card says from how many documents the index was
+  built, and when. Choose the vector database you used then (for a Qdrant server, the same server), select the
+  documents you want, and click **Initialise / reindex**: the index is rebuilt from them, and on a Qdrant server
+  the earlier collection is deleted. An index on a Qdrant server that the list no longer offers stays there: the
+  card names its collection, for whoever runs that server to delete it.
+- **For an organisation:** from this release, the server log keeps a line for each start that could send data
+  outside this server and your network (`cohortstudio.audit`): the account, the time and the recipients, not the
+  documents, for as long as the log is kept. Version 2.4.1 and earlier wrote no line at a start: of a start made
+  with them, the only trace is the index that the Vector database card describes (how many documents, and when),
+  and of its last build only.
+- A start that finds no text to index says which it was, in the page's own words: "No text could be read from the
+  selected documents" (none of them was found or could be opened, or none holds text: a scan holds pictures of its
+  pages) or "Your document library holds no PDF with text". Before, both read "No PDF documents found in the
+  DOCUMENTS folder (or none selected)."
+- The dialog of **Remove a document** says that the index is then rebuilt from the documents selected under
+  Documents to index; it said "from the remaining documents".
+
 ### Settings: a start of the AI engine that fails says why
 
 - **Settings > AI engine > Initialise / reindex.** When a start fails, its reason (a key that is missing, a model

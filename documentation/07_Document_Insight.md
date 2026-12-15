@@ -13,6 +13,12 @@ retrieval. On the Documents page, choose the documents in the sidebar (*Choose D
 - Supported format: `.pdf`
 - Documents are stored per-user for data isolation.
 - Previously uploaded documents can be reused across sessions.
+- **Documents to index** (under *Add literature (PDF)*) lists the PDFs of your library, all selected when a session
+  first shows the list: only the selected ones are indexed, at the next **Initialise / reindex**; until then, an
+  engine that runs answers from the index it has. A PDF added later in the session is not selected by itself:
+  select it in the list before **Initialise / reindex**. With every document deselected, **Initialise / reindex**
+  is greyed, and a line under the list and one above the button say to select at least one. The list decides only
+  what is indexed: Document insight sends the PDFs you choose on the Documents page, indexed or not.
 - **Remove a document** (under the list of documents) deletes a PDF from your library, after a confirmation. The
   AI engine keeps its current index until it is initialised again.
 

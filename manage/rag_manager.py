@@ -513,9 +513,20 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
         a model, the first its provider declares. An engine whose recipients need the confirmation writes a line in
         the record as it starts (``account``: the signed-in name, else the workspace's): a confirmation is a
         permission, and the line of the start says that data could then be sent.
+
+        ``selected_files`` names the PDFs of the library that this start indexes: only these are read, split and
+        embedded. ``None`` is no selection: every PDF of the library's folder and of its subfolders is indexed. A
+        selection that names no document starts nothing, and leaves the engine that runs as it is.
         """
         if not self.is_available():
             return False, f"Missing dependencies: {MISSING_LIBS_ERROR}. Please install required packages."
+        # a selection that names no document is a choice, never "the whole library" (which None alone means): it
+        # starts nothing, said before any server is asked and before the engine that runs is touched
+        if selected_files is not None and not selected_files:
+            return False, (
+                "No document is selected: select at least one under Document library > Documents to index, then "
+                "Initialise / reindex."
+            )
 
         provider_clean = (provider or self.provider).lower()
         effective_key = self.api_key or _env_api_key(provider_clean)
@@ -624,7 +635,7 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
                 return False, f"Documents directory '{self.documents_dir}' created. Please add PDF files."
 
             loader = PDFDocumentLoader(self.documents_dir)
-            if selected_files:
+            if selected_files is not None:  # the selection alone, whatever it holds
                 documents = []
                 for file_name in selected_files:
                     file_path = None
@@ -638,7 +649,15 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
                 documents = loader.load(recursive=True)
             
             if not documents:
-                return False, "No PDF documents found in the DOCUMENTS folder (or none selected)."
+                if selected_files is not None:  # none of them was found, or none holds text (a scan of its pages)
+                    return False, (
+                        "No text could be read from the selected documents: under Document library, select or add "
+                        "a PDF that holds text, then Initialise / reindex."
+                    )
+                return False, (
+                    "Your document library holds no PDF with text: add one under Document library > Add literature "
+                    "(PDF), then Initialise / reindex."
+                )
 
             # 2. Split Text
             if progress_callback: progress_callback(30, "Splitting text...")
