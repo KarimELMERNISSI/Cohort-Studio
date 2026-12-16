@@ -132,6 +132,15 @@ KEYS: tuple[Key, ...] = (
         "preferences, so that it is tried once, not at each run of the page",
     ),
     Key(
+        "rag_last_start",
+        "app_pages.rag_sidebar",
+        "session",
+        note="Settings: what the last start of the AI engine did (its status, how far it went, the reason of a "
+        "failure, the saved models it replaced), kept from the run of the click until the next run that draws "
+        "the AI engine card: the page is then drawn from the engine as the start left it, and the outcome is "
+        "said once",
+    ),
+    Key(
         "config",
         "ui.state",
         "session",

@@ -207,7 +207,8 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
         self.confirmed: set[frozenset[str]] = set()
         # the account each was confirmed by, for the line written when the session ends it
         self.confirmed_by: dict[frozenset[str], str] = {}
-        self.stop_reason: str | None = None  # why a running engine was stopped (shown by Settings)
+        # why a running engine was stopped (shown by Settings), until a start begins to rebuild one
+        self.stop_reason: str | None = None
 
     @staticmethod
     def recipients_of(
@@ -619,8 +620,11 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
 
         # The engine is rebuilt from here. The previous connections go first, and a failure or an interruption keeps
         # none (Streamlit's rerun is a BaseException): connections are held only by an engine that runs, under the
-        # providers it was started with, so a withdrawn confirmation always finds and stops them.
+        # providers it was started with, so a withdrawn confirmation always finds and stops them. Why an
+        # earlier engine was stopped goes with it: a start that fails from here leaves an engine that is off
+        # for the reason that start gives, not for the older one (a refusal, above, changes nothing).
         self._drop_connections()
+        self.stop_reason = None
         self.provider, self.base_url, self.embedding_provider = provider_clean, base_url, embed_provider
         self.embedding_base_url = own_embedding_url
         self.model_name, self.embedding_model = model_name, embedding_model

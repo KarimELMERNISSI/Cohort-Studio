@@ -1666,6 +1666,43 @@ def _vector_card(selected_files: list[str] | None) -> dict:
     return {"vector_engine": engine, "qdrant_url": qdrant_url, "qdrant_api_key": qdrant_key}
 
 
+STOPPED_BY_START = "This start stopped the engine that was running: the AI engine is off until Initialise / reindex succeeds."
+KEPT_BY_START = "The engine that was running still runs, unchanged."
+NO_STEP = "The start ended before its first step."
+
+
+def _start_outcome(manager) -> None:
+    """
+    What the last start of the engine did, said once, in the run that follows it (``_engine_card`` keeps it and
+    draws the page again): the status under its last label, folded, with the last step the start reached; under it,
+    in one error box (an alert, so that it is announced whole), the reason of a failure and what became of an engine
+    that ran when the click was made; then the saved models the start replaced.
+
+    The status and the reason are drawn only while the engine is as that start left it: an engine stopped since
+    (a confirmation withdrawn, an address taken off the server's list) is said by the card's badge, and a status
+    "ready" under it would say the opposite. The saved models are a fact of the preferences file, said in any case.
+    """
+    said = st.session_state.pop("rag_last_start", None)
+    if not said:
+        return
+    if said["runs"] == bool(manager.initialized):
+        with st.status(said["label"], state="complete" if said["ok"] else "error", expanded=False):
+            step = said["step"].rstrip(". ")  # the engine writes a step as under way ("Splitting text...")
+            if said["ok"] or step:
+                st.progress(100 if said["ok"] else said["percent"])  # a bar short of its end reads as unfinished
+                if step:
+                    st.caption(f"Last step: {step}.")
+            else:  # the engine reports its first step as its rebuild begins: an empty bar would say less
+                st.caption(NO_STEP)
+        if not said["ok"]:  # the status reads "Initialisation failed" and is folded: the reason is its sequel
+            why = said["reason"] or "The engine gave no reason."
+            if said["ran"]:  # a refusal leaves the engine that ran as it was; a rebuild that fails leaves none
+                why += "\n\n" + (KEPT_BY_START if said["runs"] else STOPPED_BY_START)
+            st.error(why)
+    for line in said["replaced"]:
+        st.caption(line)
+
+
 def _engine_card(
     cfg: dict,
     consent: bool,
@@ -1745,13 +1782,16 @@ def _engine_card(
                 icon=":material/swap_horiz:",
             )
         elif clicked:
+            ran = bool(manager.initialized)  # an engine ran when the click was made
             replaced: list[str] = []  # the saved models a start replaced, said under the status (which folds)
             failed: str | None = None  # why a start failed, said under the status: inside it, it was folded away
+            reached: list = [0, ""]  # how far the start went: the status of the next run shows it again
             with st.status("Initialising the AI engine", expanded=True) as status:
                 progress_bar = st.progress(0)
                 status_text = st.empty()
 
                 def update_progress(percent: int, message: str) -> None:
+                    reached[:] = percent, message
                     progress_bar.progress(percent)
                     status_text.caption(message)
 
@@ -1806,10 +1846,24 @@ def _engine_card(
                                 f"{preferences.shown(model)} replaces {preferences.shown(was)} as your saved {kind} "
                                 "model."
                             )
-            if failed is not None:  # the status reads "Initialisation failed" and is folded: the reason is its sequel
-                st.error(failed or "The engine gave no reason.")
-            for line in replaced:
-                st.caption(line)
+            # Everything above this point was drawn before the start, from the engine as it then was: the sidebar, the
+            # data-sharing card and this card's badge. A start changes the engine (one that succeeds starts it; one
+            # that fails once the rebuild has begun leaves none running), so the page is drawn again, from the engine
+            # as it now is, and that run says what the start did (_start_outcome): the status's own end, set above,
+            # is not drawn (Streamlit drops what a run has not sent yet when the next one begins). Plain values
+            # only: the session keeps them across a run
+            st.session_state["rag_last_start"] = {
+                "ok": bool(success),
+                "label": str(msg) if success else "Initialisation failed",
+                "reason": failed,
+                "replaced": replaced,
+                "percent": int(reached[0]),
+                "step": str(reached[1]),
+                "ran": ran,
+                "runs": bool(manager.initialized),
+            }
+            st.rerun()
+        _start_outcome(manager)
         context = getattr(manager, "global_context", None) if manager.initialized else None
         if isinstance(context, dict):
             st.caption("Inferred clinical context")

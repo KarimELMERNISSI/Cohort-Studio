@@ -6,6 +6,40 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### Settings: after a start of the AI engine, the page shows the engine as it is
+
+- **After a reindex that failed.** In Settings > AI engine, a start that fails once the rebuild has begun leaves
+  no engine running: since version 2.4.1, the engine that ran is stopped first. The page shown at that click still
+  described the engine as it was before the start: the badge "Active" in the AI engine card, the engine's provider
+  in the sidebar and, in the data-sharing card of this release, "The AI engine runs with ..." over **Withdraw the
+  confirmation and stop**. All three changed, without a word, at your next action, and the other pages found the
+  AI engine off. The page is now drawn again once the start has ended: the card reads "Not initialised", the
+  sidebar "AI engine off", and the red box adds, under the reason: "This start stopped the engine that was
+  running: the AI engine is off until Initialise / reindex succeeds."
+- **After a start that was refused.** The engine refuses some starts before it rebuilds anything (a key that is
+  missing, an Ollama address or a Qdrant server that is no longer in CohortStudio's list, an Ollama server that
+  does not say where it runs the model): the engine that ran still runs, the page shows it, and the red box adds
+  "The engine that was running still runs, unchanged."
+- **After a start that succeeded.** The page shown at that click kept what it read before the start, above a
+  status that said the engine ready: after a first start, "Not initialised" in the card and "AI engine off" in the
+  sidebar; after a reindex with another chat model, provider or vector database, the earlier ones. This lasted
+  until your next action. The page now shows the engine that runs: its badge, the model that answers, the
+  data-sharing card and the sidebar; the Vector database card describes the index as that start left it.
+- The status of the start stays under the button, folded: opened, it names the last step the start reached. Like
+  the reason of a failure, it is gone at your next action on the page.
+- **After a stop.** The card says why an engine was stopped (a confirmation withdrawn, an address taken off
+  CohortStudio's list), and what to do. It says so until a start begins to rebuild an engine: a start refused
+  before that leaves it, and one that fails after it leaves the card at "Not initialised", with that start's own
+  reason in the red box.
+- Nothing else changes: what a start reads, sends and keeps is as before. A start that is cut short (another page
+  opened, or another control used, while it runs) still ends without a word and leaves no engine running: the
+  handbook now says to stay on the page until the start ends.
+- For developers: the engine's card keeps what a start did in the session (`rag_last_start`, plain values, declared
+  in `ui/keys.py`) and asks for the page again (`st.rerun()`); the next run draws it and drops it
+  (`app_pages.rag_sidebar._start_outcome`). The status and the reason are drawn only while the engine is as that
+  start left it: an engine stopped since then is said by the card's badge alone. `RAGManager.stop_reason` is
+  cleared where a start begins its rebuild; a start refused before it changes nothing.
+
 ### Settings: the document library keeps what you decided
 
 - **A removed document stays removed.** In Settings > AI engine > Document library, the upload box (*Add literature

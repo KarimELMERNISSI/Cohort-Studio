@@ -36,6 +36,12 @@ retrieval. On the Documents page, choose the documents in the sidebar (*Choose D
   before may be selected: check the list before **Initialise / reindex**.
 - **Remove a document** (under the list of documents) deletes a PDF from your library, after a confirmation, and
   the document stays removed. The AI engine keeps its current index until it is initialised again.
+- **When Initialise / reindex fails,** a red box under its status says why, and what became of an engine that
+  ran. A start refused before anything is rebuilt (a key that is missing, an address no longer in CohortStudio's
+  list) leaves that engine running as it was. A start that fails later leaves no engine running: the AI engine
+  card reads "Not initialised" and the sidebar "AI engine off" until **Initialise / reindex** succeeds. Stay on
+  the page until the start ends: opening another page, or using another control on this one, stops the start at
+  its next step, and with it an engine that ran (the card then reads "Not initialised").
 
 ### Choosing the AI provider
 

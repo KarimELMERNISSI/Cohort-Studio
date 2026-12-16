@@ -108,6 +108,33 @@ def test_withdrawing_the_confirmation_stops_a_cloud_engine(monkeypatch, tmp_path
     assert manager.initialized and manager.stop_reason is None
 
 
+def test_a_start_ends_the_reason_of_an_earlier_stop_where_its_rebuild_begins(
+    monkeypatch, tmp_path
+) -> None:
+    """Settings shows why an engine was stopped until one runs again, with what to do ("tick the box again"). A
+    start made after the stop that failed once its rebuild had begun left that reason above its own: the engine
+    is then off for the reason that start gives. A start refused before the rebuild changes nothing, the reason
+    of the stop included."""
+    manager = _engine(monkeypatch, tmp_path, "gemini")
+    assert manager.withdraw_consent() is True
+    stopped = manager.stop_reason
+    assert "confirmation was withdrawn" in (stopped or "")
+
+    ok, message = _start(manager, "gemini")  # not confirmed again: refused before anything is rebuilt
+    assert not ok and "confirmation" in message
+    assert manager.stop_reason == stopped
+
+    manager.confirm("gemini")
+
+    def no_answer(self, texts, dataset_columns=None):
+        raise rm.ProviderError("quota exceeded")
+
+    monkeypatch.setattr(rm.RAGManager, "_analyze_global_context", no_answer)
+    ok, message = _start(manager, "gemini")
+    assert not ok and "did not answer" in message
+    assert not manager.initialized and manager.stop_reason is None
+
+
 def test_a_local_engine_keeps_running(monkeypatch, tmp_path) -> None:
     manager = _engine(monkeypatch, tmp_path, "ollama")
     assert not manager.uses_cloud() and manager.recipients() == set()

@@ -625,6 +625,8 @@ def test_a_start_saves_the_model_selected_in_the_place_of_a_saved_one(
     assert not at.exception
     # the status of a start that succeeded, and no box of a failure after it
     assert [(box.label, box.state) for box in at.status] == [("started", "complete")]
+    # inside it, the bar at its end and no word: this stand-in reports no step
+    assert _progress(at.status[0]) == [100] and not at.status[0].caption
     assert not at.error
     kept = json.loads(_saved(tmp_path, "server_key_user"))
     assert kept["ai_chat_model"] == {"gemini": models[1]} and "ai_embedding_model" not in kept
@@ -739,9 +741,198 @@ def test_a_start_that_fails_says_why_under_its_status(
     assert card is not None
     # its sequel, in the same card
     assert card[[one is status for one in card].index(True) + 1] is error
+    # no engine ran when the click was made: the box holds the reason alone (read above), nothing of an engine
+    assert STOPPED_BY_START not in error.value and KEPT_BY_START not in error.value
+    # the stand-in reported no step: the folded status says so, in the place of an empty bar
+    assert [c.value for c in status.caption] == [NO_STEP] and not _progress(status)
     # said once: gone at the next run of the page
     at.toggle(key="rag_use_existing_db").set_value(False).run()
     assert not at.error and not at.status
+
+
+STOPPED_BY_START = (
+    "This start stopped the engine that was running: the AI engine is off until Initialise / reindex "
+    "succeeds."
+)
+KEPT_BY_START = "The engine that was running still runs, unchanged."
+NO_STEP = "The start ended before its first step."
+
+
+def _badges(part: object) -> list[str]:
+    """The badges a part of the page draws (a badge is Markdown of its own)."""
+    return [md.value for md in part.markdown if "badge[" in md.value]  # type: ignore[attr-defined]
+
+
+def _start_ends(
+    monkeypatch: pytest.MonkeyPatch,
+    answer: tuple[bool, str],
+    *,
+    rebuilds: bool,
+    reaches: tuple[int, str] | None = None,
+) -> None:
+    """A start that reaches no provider and leaves the engine as the engine's own start does: a refusal made
+    before the rebuild leaves it as it was; once the rebuild has begun (``rebuilds``) the engine that ran is
+    dropped, and one runs again only where the start succeeds. ``reaches``: the last step it reports."""
+    from manage.rag_manager import RAGManager
+
+    def start(self: RAGManager, **asked: object) -> tuple[bool, str]:
+        if rebuilds:
+            self._drop_connections()
+            self.stop_reason = None
+            self.provider, self.model_name = str(asked["provider"]), str(asked["model_name"])
+            if reaches:
+                asked["progress_callback"](*reaches)  # type: ignore[operator]
+            if answer[0]:
+                self.llm = SimpleNamespace(config=SimpleNamespace(model_name=asked["model_name"]))
+                self.initialized, self.stop_reason = True, None
+        return answer
+
+    monkeypatch.setattr(RAGManager, "initialize_system", start)
+
+
+def _progress(status: object) -> list[int]:
+    """The values of the progress bars drawn inside a status."""
+    return [bar.proto.value for bar in status.get("progress")]  # type: ignore[attr-defined]
+
+
+def test_the_page_after_a_reindex_that_fails_shows_no_engine_running(
+    signed_in: AppTest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reindex that fails once the rebuild has begun leaves no engine running. The page of that run was drawn
+    before the start: until the next action, its badge read "Active", the data-sharing card "The AI engine runs
+    with ..." over its button, and the sidebar the engine's provider. The start's outcome is kept for one run and
+    the page drawn again: each part says the engine as it is, and the red box, which is announced, adds to the
+    reason what became of the engine that ran."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    from ui.components.text import plain
+
+    reason = "Vector database error (LanceDB): no space left"
+    _start_ends(
+        monkeypatch, (False, reason), rebuilds=True, reaches=(60, "Building the LanceDB index...")
+    )
+    _running_mistral(signed_in, tmp_path)
+    assert any("Active" in badge for badge in _badges(signed_in.main))
+    assert any("AI engine: mistral" in badge for badge in _badges(signed_in.sidebar))
+    assert any("The AI engine runs with Mistral AI" in i.value for i in signed_in.info)
+
+    signed_in.button(key="rag_init_button").click().run()
+    assert not signed_in.exception, [str(e.value)[:300] for e in signed_in.exception]
+    assert not signed_in.session_state["rag_manager"].initialized
+    assert not any("Active" in badge for badge in _badges(signed_in.main))
+    assert any("Not initialised" in badge for badge in _badges(signed_in.main))
+    assert [badge for badge in _badges(signed_in.sidebar) if "AI engine" in badge] == [
+        ":gray-badge[:material/smart_toy: AI engine off]"
+    ]
+    assert not any("The AI engine runs with" in i.value for i in signed_in.info)
+    assert not [button for button in signed_in.button if button.key == "rag_withdraw_stop"]
+    (status,) = signed_in.status
+    assert (status.label, status.state) == ("Initialisation failed", "error")
+    assert status.proto.expanded is False  # folded, as the browser left the one before
+    # the last step the start reached, inside the status, with the bar where it stopped
+    assert [c.value for c in status.caption] == ["Last step: Building the LanceDB index."]
+    assert _progress(status) == [60]
+    # one box, an alert: the reason, then what became of the engine that ran
+    (error,) = signed_in.error
+    assert error.value == plain(reason, limit=500) + "\n\n" + STOPPED_BY_START
+    card = _drawn_with(signed_in.main, status)
+    assert card is not None
+    assert card[[one is status for one in card].index(True) + 1] is error
+
+    # said once: the next run draws the engine's state alone
+    signed_in.toggle(key="rag_use_existing_db").set_value(False).run()
+    assert not signed_in.error and not signed_in.status
+    assert any("Not initialised" in badge for badge in _badges(signed_in.main))
+    assert "rag_last_start" not in signed_in.session_state
+
+
+def test_a_start_refused_before_the_rebuild_leaves_the_engine_shown_as_it_runs(
+    signed_in: AppTest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine refuses some starts before it rebuilds anything (a key that is missing, an address the server
+    no longer offers): the engine that ran still runs, and the page drawn after the start says both."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    from ui.components.text import plain
+
+    refusal = "Mistral API Key is required."
+    _start_ends(monkeypatch, (False, refusal), rebuilds=False)
+    _running_mistral(signed_in, tmp_path)
+    signed_in.button(key="rag_init_button").click().run()
+    assert not signed_in.exception, [str(e.value)[:300] for e in signed_in.exception]
+    assert signed_in.session_state["rag_manager"].initialized
+    assert any("Active" in badge for badge in _badges(signed_in.main))
+    assert any("AI engine: mistral" in badge for badge in _badges(signed_in.sidebar))
+    assert any("The AI engine runs with Mistral AI" in i.value for i in signed_in.info)
+    (status,) = signed_in.status
+    assert (status.label, status.state) == ("Initialisation failed", "error")
+    # it reported no step: the status says so, in the place of an empty bar
+    assert [c.value for c in status.caption] == [NO_STEP] and not _progress(status)
+    (error,) = signed_in.error
+    assert error.value == plain(refusal, limit=500) + "\n\n" + KEPT_BY_START
+    card = _drawn_with(signed_in.main, status)
+    assert card is not None
+    assert card[[one is status for one in card].index(True) + 1] is error
+
+
+def test_the_page_after_a_first_start_shows_the_engine_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """After a first start that succeeded, the page of that run read "Not initialised" above a status that said
+    the engine ready, and the sidebar "AI engine off", until the next action."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    _start_ends(
+        monkeypatch, (True, "started"), rebuilds=True, reaches=(95, "Setting up LLM chains...")
+    )
+    models = _gemini_models()
+    listing.models["gemini"] = [models[1], OTHER]
+    at = _server_key_session(tmp_path, monkeypatch)
+    at.checkbox(key="rag_consent::gemini").check().run()
+    assert any("Not initialised" in badge for badge in _badges(at.main))
+    assert any("AI engine off" in badge for badge in _badges(at.sidebar))
+
+    at.button(key="rag_init_button").click().run()
+    assert not at.exception, [str(e.value)[:300] for e in at.exception]
+    assert not any("Not initialised" in badge for badge in _badges(at.main))
+    assert any("Active" in badge for badge in _badges(at.main))
+    assert any("AI engine: gemini" in badge for badge in _badges(at.sidebar))
+    assert any("The AI engine runs with Google Gemini" in i.value for i in at.info)
+    assert _said(at, f"The engine answers with the chat model `{models[1]}` (Google Gemini).")
+    (status,) = at.status
+    assert (status.label, status.state) == ("started", "complete")
+    assert status.proto.expanded is False
+    # a start that succeeded: the bar at its end, whatever the last step reported
+    assert [c.value for c in status.caption] == ["Last step: Setting up LLM chains."]
+    assert _progress(status) == [100]
+    assert not at.error
+    at.toggle(key="rag_use_existing_db").set_value(False).run()
+    assert not at.status and any("Active" in badge for badge in _badges(at.main))
+
+
+@pytest.mark.parametrize("ok", [True, False], ids=["started", "failed"])
+def test_an_outcome_is_not_said_of_an_engine_that_changed_since(
+    signed_in: AppTest, tmp_path: Path, ok: bool
+) -> None:
+    """The run that follows a start can be cut before the engine's card is drawn (a click made while the page
+    draws), and the outcome then waits for the next run of the page. An engine stopped in between is said by the
+    card's badge: no status of the start is drawn under it, which would say the opposite. A saved model the start
+    replaced is a fact of the preferences file, and is said all the same."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    _visit(signed_in, "settings")
+    replaces = "`one` replaces `other` as your saved chat model."
+    signed_in.session_state["rag_last_start"] = {
+        "ok": ok,
+        "label": "started" if ok else "Initialisation failed",
+        "reason": None if ok else "Mistral API Key is required.",
+        "replaced": [replaces] if ok else [],
+        "percent": 95,
+        "step": "Setting up LLM chains...",
+        "ran": True,
+        "runs": True,  # an engine ran when that start ended; none runs now
+    }
+    signed_in.run()
+    assert not signed_in.exception, [str(e.value)[:300] for e in signed_in.exception]
+    assert not signed_in.status and not signed_in.error
+    assert _said(signed_in, replaces) is ok
+    assert "rag_last_start" not in signed_in.session_state
 
 
 NONE_SELECTED = "No document is selected: select at least one to initialise the engine."
