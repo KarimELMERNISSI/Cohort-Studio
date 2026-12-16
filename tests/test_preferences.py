@@ -15,6 +15,7 @@ from manage.preferences import (
     Preferences,
     load_preferences,
     preferences_path,
+    read_preferences,
     update_preferences,
 )
 
@@ -130,3 +131,139 @@ def test_names_and_maps_are_bounded(scope: UserScope) -> None:
     assert (
         prefs.ai_provider is None and prefs.ai_chat_model == {} and prefs.graph_renderer == "plotly"
     )
+
+
+def test_the_documents_set_aside_are_kept_by_name_and_forgotten(scope: UserScope) -> None:
+    """Settings > Document library keeps the documents deselected under "Documents to index", by their names.
+    An empty list, or None, leaves a file that holds no such field, and the other choices stay."""
+    update_preferences(
+        scope, graph_renderer="plotly", documents_set_aside=("kidney.pdf", "bmi.pdf")
+    )
+    assert load_preferences(scope).documents_set_aside == ("kidney.pdf", "bmi.pdf")
+    text = preferences_path(scope).read_text(encoding="utf-8")
+    assert json.loads(text)["documents_set_aside"] == ["kidney.pdf", "bmi.pdf"]
+    update_preferences(scope, documents_set_aside=["bmi.pdf"])  # a list is read as well
+    assert load_preferences(scope).documents_set_aside == ("bmi.pdf",)
+    for nothing in ((), None):
+        update_preferences(scope, documents_set_aside=("bmi.pdf",))
+        saved = update_preferences(scope, documents_set_aside=nothing)
+        assert saved is not None and saved.documents_set_aside == ()
+        text = preferences_path(scope).read_text(encoding="utf-8")
+        assert "documents_set_aside" not in text and json.loads(text)["graph_renderer"] == "plotly"
+
+
+def test_a_function_changes_what_the_file_holds_now(scope: UserScope) -> None:
+    """Two sessions of one user each set a document aside. A list written whole by the second would lose the
+    first's name. A function is given the list the file holds at that moment and answers the one to keep; what
+    it answers is bounded as any other value, and the other choices stay."""
+    update_preferences(scope, graph_renderer="plotly", documents_set_aside=("bmi.pdf",))
+    given: list[object] = []
+
+    def with_kidney(held: tuple[str, ...]) -> tuple[str, ...]:
+        given.append(held)
+        return (*held, "kidney.pdf")
+
+    saved = update_preferences(scope, documents_set_aside=with_kidney)
+    assert given == [("bmi.pdf",)]
+    assert saved is not None and saved.documents_set_aside == ("bmi.pdf", "kidney.pdf")
+    saved = update_preferences(
+        scope, documents_set_aside=lambda held: tuple(n for n in held if n != "bmi.pdf")
+    )
+    assert saved is not None and load_preferences(scope).documents_set_aside == ("kidney.pdf",)
+    assert load_preferences(scope).graph_renderer == "plotly"
+    # a file that holds no list yet gives the function an empty one
+    update_preferences(scope, documents_set_aside=None)
+    update_preferences(scope, documents_set_aside=with_kidney)
+    assert given[-1] == () and load_preferences(scope).documents_set_aside == ("kidney.pdf",)
+    # what the function answers is not saved when it is no list of names
+    before = preferences_path(scope).read_text(encoding="utf-8")
+    assert update_preferences(scope, documents_set_aside=lambda held: (*held, "")) is None
+    assert preferences_path(scope).read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize(
+    "content",
+    ['{"documents_set_aside": ["bmi.pdf"]', '["bmi.pdf"]', '{"ai_provider": "' + "x" * 70_000],
+    ids=["not-json", "no-map", "too-large"],
+)
+def test_a_file_that_cannot_be_read_names_every_field_as_not_read(
+    scope: UserScope, content: str
+) -> None:
+    """A missing file holds no choice. A file that is there and cannot be read may hold any: the reading says
+    so, where it gave the same empty preferences for both, and a page can then tell its user that a choice
+    kept before may not have been followed."""
+    assert read_preferences(scope) == (Preferences(), frozenset())
+    path = preferences_path(scope)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    assert read_preferences(scope) == (Preferences(), frozenset(Preferences.model_fields))
+    assert load_preferences(scope) == Preferences()
+
+
+def test_a_field_that_is_not_valid_is_named_as_not_read(scope: UserScope) -> None:
+    """One name that is no file's name loses the whole list of the documents set aside: the reading names that
+    field, and only it; the other choices are read, and a name the file holds that is no preference is not one."""
+    path = preferences_path(scope)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    held = {"documents_set_aside": ["bmi.pdf", ""], "graph_renderer": "plotly", "other": 1}
+    path.write_text(json.dumps(held), encoding="utf-8")
+    assert read_preferences(scope) == (
+        Preferences(graph_renderer="plotly"),
+        frozenset({"documents_set_aside"}),
+    )
+    held["documents_set_aside"] = ["bmi.pdf"]
+    path.write_text(json.dumps(held), encoding="utf-8")
+    preferences, not_read = read_preferences(scope)
+    assert preferences.documents_set_aside == ("bmi.pdf",) and not_read == frozenset()
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [[f"d{i}.pdf" for i in range(501)], ["x" * 256], ["bmi.pdf", ""], "bmi.pdf", [1]],
+    ids=["too-many", "a-name-too-long", "an-empty-name", "not-a-list", "not-a-name"],
+)
+def test_the_documents_set_aside_are_bounded(scope: UserScope, wrong: object) -> None:
+    """More than 500 names, a name longer than a file's, an empty one, or what is no list of names: not read
+    (the other choices are), and not saved."""
+    path = preferences_path(scope)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    held = json.dumps({"documents_set_aside": wrong, "graph_renderer": "plotly"})
+    path.write_text(held, encoding="utf-8")
+    prefs = load_preferences(scope)
+    assert prefs.documents_set_aside == () and prefs.graph_renderer == "plotly"
+    assert update_preferences(scope, documents_set_aside=wrong) is None
+    assert path.read_text(encoding="utf-8") == held
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        tuple(f"{i:03d}-PLANTED-" + "n" * 239 + ".pdf" for i in range(500)),
+        # the file is measured in bytes when it is read: in characters, these names are within its size
+        tuple(
+            f"{i:03d}-PLANTED-" + "\N{LATIN SMALL LETTER E WITH ACUTE}" * 239 + ".pdf"
+            for i in range(150)
+        ),
+    ],
+    ids=["many-long-names", "two-byte-letters"],
+)
+def test_a_file_too_large_to_be_read_back_is_not_written(
+    scope: UserScope, caplog: pytest.LogCaptureFixture, names: tuple[str, ...]
+) -> None:
+    """Names of 255 characters are each within their bound, and together make a file larger than the one that is
+    read: written, it would give no preference at the next session, and the next save would start afresh from
+    none. It is not written: the file kept before stays, and the log line holds no name."""
+    update_preferences(scope, graph_renderer="plotly", documents_set_aside=("bmi.pdf",))
+    path = preferences_path(scope)
+    before = path.read_text(encoding="utf-8")
+    assert {len(name) for name in names} == {255}
+    with caplog.at_level(logging.WARNING):
+        assert update_preferences(scope, documents_set_aside=names) is None
+    assert "too large to be read back" in caplog.text and "PLANTED" not in caplog.text
+    assert path.read_text(encoding="utf-8") == before
+    assert [p.name for p in path.parent.iterdir() if p.suffix == ".tmp"] == []
+    prefs = load_preferences(scope)
+    assert prefs.documents_set_aside == ("bmi.pdf",) and prefs.graph_renderer == "plotly"
+    # a list that fits is kept whole
+    assert update_preferences(scope, documents_set_aside=names[:100]) is not None
+    assert load_preferences(scope).documents_set_aside == names[:100]

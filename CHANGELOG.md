@@ -6,6 +6,82 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### Settings: the document library keeps what you decided
+
+- **A removed document stays removed.** In Settings > AI engine > Document library, the upload box (*Add literature
+  (PDF)*) kept showing the files you added until you cleared it or left the page, and the page stored them in
+  your library again at each of its actions. So a PDF removed with **Remove a document** while the box still
+  showed it came back at once: it stayed in your library and in the list, selected if it had been, under the line
+  "Stored 1 document(s)"; the next start indexed it if it was selected. Each upload is now stored once, when it
+  arrives: a document you remove stays removed. The same file added again is a new upload, and is stored.
+- **The upload box is empty again once its files are stored.** A file shown in the box carried a cross. The cross
+  took the file out of the box only: the PDF stayed in your library. The box now shows nothing that is stored: the
+  line under it names the documents stored, the list **Documents to index** shows them, and **Remove a document**
+  takes a PDF out of your library. To add several PDFs, add them together, or add the next one once the box is
+  empty again: a PDF dropped while the box still shows the one before may not be stored. The server also held a
+  copy of each upload in its memory, apart from your library, until you took the file out of the box or your
+  session ended, at least two minutes after you closed the tab; it was used only to store the PDF, and was sent
+  nowhere. That copy is now dropped as soon as the PDF is stored. A PDF dropped too soon, and so not stored, keeps
+  its copy until the session ends, as before.
+- **If, with an earlier version, you took back a PDF you had added**, look at the list of your library: the PDF
+  may still be there, and may have been indexed since. In versions 2.3.0 to 2.4.1, a PDF taken out of the upload
+  box with its cross stayed in your library, and each later session selected it with the others; from version
+  2.4.1, a PDF removed with **Remove a document** while the box still showed it came back at once. Remove it with
+  **Remove a document**, choose the vector database you used then (for a Qdrant server, the same server), select
+  the documents you want and click **Initialise / reindex**: that index is rebuilt from them. What a start sent,
+  to whom, and whether a confirmation was asked first, by version, is in the next section.
+- **A PDF you add is selected.** A PDF added once the list **Documents to index** had been shown was listed and not
+  selected, under the line "Stored 1 document(s). Initialise the engine to index them.": the start that followed
+  left it out. It now joins the selection when it is stored, and the line names it: "Stored `kidney.pdf` and
+  selected it under Documents to index: the next Initialise / reindex indexes it." For several documents the line
+  gives their number and the names of the first three. The line is shown once, after the documents are stored.
+  Deselect a document you added before **Initialise / reindex** if it is not to be indexed,
+  and so not sent to the embedding provider, nor in passages to the chat model: the selection is then yours, and
+  the page does not select it again. A PDF that reaches your library another way (added in another tab, or copied
+  into the folder) is selected the same way the first time the list shows it.
+- **The page says how many documents a start indexes.** The label of the list counts the selection ("Documents
+  to index (2 of 3 in your library)"), and the line above the button, which names the chat model, now ends with
+  "and indexes the 2 documents selected under Document library."
+- **A deselection is kept between sessions.** The documents you deselect under **Documents to index** stay
+  deselected in your next sessions. Before, a deselection did not last. In versions 2.3.0 to 2.4.1, a return to
+  Settings from another page selected every document again. Since the change that keeps the choices of Settings
+  for the whole session (under Usability), a return kept it, but each new session selected every document again.
+  The first **Initialise / reindex** after that indexed them all unless you deselected them again: what it sent,
+  and to whom, is described in the next section. The file names of the documents you deselected are saved with
+  your preferences (`preferences.json`, in your workspace on this server): their names only, nothing of their
+  content. A name leaves the file the next time the list is shown after its document is selected again or leaves
+  your library.
+- **With two tabs open,** each tab saves what you change in it, and the last decision made for a document is the
+  one kept. A tab that shows the list for the first time follows what is saved. A tab that has shown the list
+  keeps its own selection until you reload it, even after you visit other pages, and a line under its list names
+  any document selected there that you deselected in another tab or session. **Initialise / reindex** indexes the
+  documents selected in the tab where you click it.
+- **If the selection cannot be saved,** a line under the list says so, and what to do: the session goes on with
+  it, and the next session starts from the list saved before, so look at the list then, before **Initialise /
+  reindex**. A line also says when your preferences still hold the names of deselected documents that are no
+  longer in your library.
+- **If your preferences cannot be read** (a file edited by hand, or one that cannot be opened), the list cannot
+  follow them: it selects every document, and a line under it says that documents you deselected in earlier
+  sessions may be selected. Check the list before **Initialise / reindex**. The next change of the selection
+  writes the file again, with the deselections of that session only; where the file could not be read at all, it
+  is written without the other choices it held.
+- The help of the upload box and that of the list say what is stored, what is selected and what is kept.
+- For developers:
+  - `manage.preferences.Preferences.documents_set_aside` (at most 500 names of at most 255 characters). The page
+    writes the names a session set aside or selected again, not its whole list: `update_preferences` takes a
+    function for a value, gives it what the file holds under the file's lock, and keeps what it answers.
+    `ui.preferences.stored()` reads the user's file again (the session's copy dates from its sign-in) and answers,
+    with the preferences, the names of the fields that the file may hold and that were not read
+    (`manage.preferences.read_preferences`: every field for a file that is there and cannot be read, a field that
+    is not valid, none for a missing file). `ui.preferences.save` answers whether the file now holds the choices.
+  - A preferences file that would be larger than the 64 KiB that are read back is no longer written: the file
+    kept before stays, and `update_preferences` returns `None`, as for a file that cannot be written.
+    `update_preferences(scope, <name>=None)` forgets any choice, a map of models or the list of documents too.
+  - The upload box stores its files from its `on_change` and is then drawn under another key. `ui.uploads.release`
+    asks Streamlit's store of uploads to drop their copies. This is no public interface of Streamlit: a test holds
+    it to Streamlit's own classes, and where the store cannot be asked, or fails, a log line says so and the
+    copies stay until the session ends, as before.
+
 ### Settings: an empty selection of "Documents to index" no longer indexes the whole library
 
 - **What happened.** In Settings > AI engine > Document library, with every document deselected under **Documents

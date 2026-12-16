@@ -56,8 +56,10 @@ from pathlib import Path
 # score's sentences; explore also by the auditor's three unused methods removed (2026-12-01).
 # ingest to 90 at 92.9, which was at the margin (653 of 703 statements, none to spare under 93), with the tests of
 # the dates the missing-data scan reads without asking (2026-12-04).
+# app_pages to 73 at 75.8, which was at the margin (9,839 of 12,979 statements, 25 to spare under 76), with the tests
+# of the document library on the Settings page (2026-12-16).
 FLOORS: dict[str, float] = {
-    "app_pages": 72.0,
+    "app_pages": 73.0,
     "biostats": 93.0,
     "core": 94.0,
     "enrich": 87.0,

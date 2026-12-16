@@ -4,8 +4,10 @@ The user's preferences in the session (M5b, step 3): the choices of Settings, ke
 ``seed_session()`` runs after sign-in, once per user: it fills the keys the session has not set yet with the choices
 kept in the user's file (manage.preferences); a connector's control seeds itself from them
 (``ui.components.connector_selector``). The Settings page saves a choice from the control's ``on_change`` callback,
-which seeding never fires. A choice that is no longer offered (a model the provider no longer lists, an engine this
-server cannot run) is not used: the page says which, and the file keeps it until the user chooses again.
+which seeding never fires; the documents set aside in the document library are saved as the page runs: the names
+this session set aside or took back since its last save, as a change to the list the file holds then
+(``app_pages.rag_sidebar``). A choice that is no longer offered (a model the provider no longer lists, an engine
+this server cannot run) is not used: the page says which, and the file keeps it until the user chooses again.
 
 The order of a choice is the session's (the control, or the running engine), then the preference, then the server's
 setting, then the default. No key, password or confirmation is ever saved (audit E6).
@@ -18,7 +20,12 @@ from typing import Any
 import streamlit as st
 
 from core.registry import as_code
-from manage.preferences import Preferences, load_preferences, update_preferences
+from manage.preferences import (
+    Preferences,
+    load_preferences,
+    read_preferences,
+    update_preferences,
+)
 from ui.session_scope import get_current_scope
 
 PREFERENCES_KEY = "_preferences"  # the user's preferences, read once per session
@@ -60,14 +67,25 @@ def import_dayfirst() -> bool:
     return bool(st.session_state.get(IMPORT_DAYFIRST, DAYFIRST_DEFAULT))
 
 
-def save(**changes: Any) -> None:
-    """Keep these choices for the next session (an ``on_change`` callback). Never raises: see update_preferences."""
+def stored() -> tuple[Preferences, frozenset[str]]:
+    """The signed-in user's preferences as their file holds them now, and the names of the fields that the file
+    may hold and that could not be read (``manage.preferences.read_preferences``); no preference and no name
+    outside a signed-in session. The session's own copy is read once (``current``): another session of the
+    user, a second tab, may have written since. The session's copy is left as it is."""
+    scope = get_current_scope()
+    return read_preferences(scope) if scope is not None else (Preferences(), frozenset())
+
+
+def save(**changes: Any) -> bool:
+    """Keep these choices for the next session (an ``on_change`` callback); whether the file now holds them.
+    Never raises: see update_preferences."""
     scope = get_current_scope()
     if scope is None:
-        return
+        return False
     saved = update_preferences(scope, **changes)
     if saved is not None:
         st.session_state[PREFERENCES_KEY] = saved
+    return saved is not None
 
 
 def shown(name: str) -> str:
@@ -94,4 +112,5 @@ __all__ = [
     "shown",
     "save_from",
     "seed_session",
+    "stored",
 ]

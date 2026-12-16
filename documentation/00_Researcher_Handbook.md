@@ -36,7 +36,8 @@ work.
 
 Your choices in Settings are kept for your next session, in your workspace on the server (`preferences.json`): the AI
 provider and its models, the provider that embeds your documents for Claude, the vector database, the Ollama address
-and the Qdrant server you chose among those the server offers, the graph engine and the day-first reading of dates.
+and the Qdrant server you chose among those the server offers, the graph engine, the day-first reading of dates, and
+the documents of your library that you deselected under *Documents to index* (their file names only).
 Not kept: API keys and the confirmation that data may leave the server, which you give again in each session. A graph
 engine kept from the last session is used again: the yFiles engine then connects to yworks.com again. A choice this
 server no longer offers (a model its provider stopped listing, an address an administrator removed, say) is not used,

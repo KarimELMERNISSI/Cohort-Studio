@@ -143,7 +143,8 @@ could send data. `tests/test_quality_gates.py` holds this (`test_pages_never_bui
   reads itself until it moves into the analysis specs, and the data root, which `core.workspace` asks of
   `utils.data_paths`.
 - **Preferences** are the non-secret choices made in Settings: the day-first default, the AI provider and its models,
-  the vector database, the Ollama address and the Qdrant server, the graph renderer. `manage/preferences.py` keeps
+  the vector database, the Ollama address and the Qdrant server, the graph renderer, the documents of the library
+  deselected under *Documents to index* (their file names). `manage/preferences.py` keeps
   them per user in `<workspace>/preferences.json` (`load_preferences`, `update_preferences`; written whole and
   atomically), and `ui/preferences.py` seeds the session after sign-in (`seed_session`). A preference never holds a
   key, a password or a confirmation, and an address only as chosen among those the server offers
@@ -1101,8 +1102,24 @@ session after sign-in, once per user, only for the keys the session has not set,
 `on_change` callbacks. A preference never holds a key, a password or a confirmation; it holds the Ollama address and the
 Qdrant server only as chosen among those the server offers (`manage.server_addresses`, never typed: `_PREFERENCES` in
 `app_pages/rag_sidebar.py`); a choice the server no longer offers is not used, and the page names it. The file is read
-only if it is small (64 KiB) and its names short; the lock serialises the writes of one server process (two servers on
-one `DATA_ROOT`: the last write wins).
+only if it is small (64 KiB) and its names short, and a file that would be larger is not written (the one kept before
+stays); the lock serialises the writes of one server process (two servers on one `DATA_ROOT`: the last write wins).
+The document library's card (`_library_card`) keeps there the file names of the documents deselected under *Documents
+to index* (`documents_set_aside`): not from an `on_change` callback, but as the page runs. It reads the file at each
+run (`ui.preferences.stored`: the session's copy dates from its sign-in, and a second tab may have written since), and
+writes the names this session set aside or selected again since it last agreed with the file, as a function that
+`update_preferences` applies under the lock to the list the file holds then: two tabs of one user each change the
+list, and neither replaces the other's. A name whose document left the library leaves the file at that write. A
+document the session's list has not shown yet is selected unless the file holds it as set aside; a tab whose list
+has shown a document keeps its own state for it, whatever page is visited meanwhile (the list's state lasts the
+session), and a line under the list names every document selected there that the file holds as set aside. `stored`
+also answers the names of the fields that the file may hold and that were not read
+(`manage.preferences.read_preferences`: every field for a file that is there and cannot be read, a field that is not
+valid, none for a missing one): a first showing then selects every document, and a line says that documents
+deselected before may be selected. The upload box stores its files from its `on_change`
+(`_uploads_added`) and is then drawn empty under another key; `ui.uploads.release` asks Streamlit's store of uploads
+to drop their copies from the server's memory (no public interface of Streamlit: `tests/ui_layer/test_uploads.py`
+holds it to Streamlit's own classes).
 
 **Which connector is used.** The AI provider, the vector database and the graph engine are chosen with one control,
 `ui.components.connector_selector`, on the kit (`core/registry.py` `ConnectorRegistry.select`): the session's choice

@@ -390,12 +390,20 @@ NODES = [
         "short": "AppState & results",
         "sub": "state · keys · results · services",
         "title": "AppState, results & the session's services",
-        "modules": ["ui.state", "ui.keys", "ui.results", "ui.services", "ui.preferences"],
+        "modules": [
+            "ui.state",
+            "ui.keys",
+            "ui.results",
+            "ui.services",
+            "ui.preferences",
+            "ui.uploads",
+        ],
         "role": (
             "The session's side of the engine. AppState is the only code that changes the data, through "
             "core.session.DataSession. ui.results keeps each analysis result with what it was computed on. "
             "ui.services builds the services once and hands them to the pages. ui.keys declares the session keys "
-            "that one module writes and another reads."
+            "that one module writes and another reads. ui.uploads drops from the server's memory the copy of an "
+            "upload that a page has stored."
         ),
         "rule": "Only AppState writes the dataset and the trace steps; pages never build a service (quality gates).",
         "methods": [

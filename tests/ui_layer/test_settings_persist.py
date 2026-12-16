@@ -10,13 +10,16 @@ one of the engine that runs stops it.
 import contextlib
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from streamlit.testing.v1 import AppTest
+from streamlit.testing.v1.element_tree import FileUploader
 
 import utils.data_paths as dp
+from manage.preferences import update_preferences
 from ui import nav
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -898,6 +901,532 @@ def test_a_library_without_a_pdf_has_no_selection_to_empty(
     at.button(key="rag_init_button").click().run()
     assert not at.exception
     assert [start["selected_files"] for start in asked] == [None]
+
+
+TO_INDEX = "rag_selected_files_multiselect"
+UPLOAD_BOX = "rag_file_uploader_"  # then how many times the box was left for an empty one
+PDF = (b"%PDF-1.4\n", "application/pdf")
+STORED_ONE = (
+    "Stored `kidney.pdf` and selected it under Documents to index: the next Initialise / reindex "
+    "indexes it."
+)
+STORED_MORE = (  # after how many, and which
+    " and selected them under Documents to index: the next Initialise / reindex indexes them."
+)
+NOT_SAVED = (
+    ":orange[:material/warning:] This selection could not be saved for your next session: check "
+    "this list then, before Initialise / reindex."
+)
+NAMES_STAY = (
+    ":orange[:material/warning:] Your preferences still hold the names of deselected documents "
+    "that are no longer in your library: they could not be removed this time."
+)
+NOT_READ = (
+    ":orange[:material/warning:] Your preferences could not be read: documents you deselected in "
+    "earlier sessions may be selected here. Check this list before Initialise / reindex."
+)
+ELSEWHERE = (
+    ":orange[:material/warning:] Deselected in another tab or session, but still selected here: "
+)
+
+
+def _documents(tmp_path: Path, username: str = "persist_user") -> list[str]:
+    folder = tmp_path / "users" / username / "documents"
+    return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
+
+
+def _set_aside(tmp_path: Path, username: str = "persist_user") -> list[str]:
+    """The documents the user's preferences file holds as set aside."""
+    saved = _saved(tmp_path, username)
+    return json.loads(saved).get("documents_set_aside", []) if saved else []
+
+
+def _upload_box(at: AppTest) -> FileUploader:
+    """The document library's upload box: its key changes each time the page has stored its files."""
+    (box,) = [box for box in at.file_uploader if str(box.key).startswith(UPLOAD_BOX)]
+    return box
+
+
+def test_an_upload_is_stored_once_and_its_box_is_left_empty(
+    app: AppTest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The upload box held its files for as long as the page showed it, and the page stored them at each of its
+    runs: a document removed from the library came back at the next run, under the line "Stored 1 document(s)".
+    A file shown in the box also carried a cross, which took it out of the box and left it in the library. An
+    upload is stored once, when it arrives: the box is then drawn empty, the copy Streamlit holds in the
+    server's memory is dropped, and the run that follows says the line. A removed document stays removed; the
+    same file added again is another upload."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    import ui.uploads as uploads
+    from core.workspace import remove_pdf
+
+    released: list[list[str]] = []
+    monkeypatch.setattr(uploads, "release", lambda files: released.append([f.name for f in files]))
+    first = _upload_box(app).key
+    _upload_box(app).upload("kidney.pdf", *PDF).run()
+    assert not app.exception
+    assert _documents(tmp_path) == ["kidney.pdf"]
+    assert [line.value for line in app.success] == [STORED_ONE]
+    assert app.multiselect(key=TO_INDEX).value == ["kidney.pdf"]
+    assert _upload_box(app).key != first and not _upload_box(app).value  # another box, and empty
+    assert released == [["kidney.pdf"]]
+
+    app.run()
+    assert _documents(tmp_path) == ["kidney.pdf"] and not app.success and len(released) == 1
+
+    # what "Remove" does once confirmed
+    remove_pdf(str(tmp_path / "users" / "persist_user" / "documents"), "kidney.pdf")
+    app.run()
+    assert not app.exception
+    assert _documents(tmp_path) == [] and not app.success
+    assert not [box for box in app.multiselect if box.key == TO_INDEX]
+    app.run()
+    assert _documents(tmp_path) == []
+
+    _upload_box(app).upload("kidney.pdf", *PDF).run()
+    assert _documents(tmp_path) == ["kidney.pdf"]
+    assert [line.value for line in app.success] == [STORED_ONE]
+    assert app.multiselect(key=TO_INDEX).value == ["kidney.pdf"]
+    assert released == [["kidney.pdf"], ["kidney.pdf"]] and not _upload_box(app).value
+
+
+def test_an_upload_met_twice_is_stored_once(tmp_path: Path) -> None:
+    """The page knows an upload by the id Streamlit gives it. Met a second time (a box that was left can still
+    send its files), it is not stored again: a document removed in between stays removed. The same file under
+    another id is another upload, and the names stored wait in the session for the list to draw them."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+
+    def script(folder: str) -> None:
+        import os
+        from types import SimpleNamespace
+
+        import streamlit as st
+
+        import app_pages.rag_sidebar as sidebar
+
+        def upload(file_id: str) -> SimpleNamespace:
+            return SimpleNamespace(
+                file_id=file_id, name="kidney.pdf", getbuffer=lambda: b"%PDF-1.4\n"
+            )
+
+        path = os.path.join(folder, "kidney.pdf")
+        seen = [sidebar._store_uploads([upload("first")], folder), os.path.exists(path)]
+        os.remove(path)  # removed from the library
+        seen += [sidebar._store_uploads([upload("first")], folder), os.path.exists(path)]
+        seen += [sidebar._store_uploads([upload("second")], folder), os.path.exists(path)]
+        st.session_state["seen"] = seen
+
+    at = AppTest.from_function(script, kwargs={"folder": str(tmp_path)}, default_timeout=60)
+    at.run()
+    assert not at.exception, [str(e.value)[:300] for e in at.exception]
+    assert at.session_state["seen"] == [True, True, False, False, True, True]
+    assert at.session_state["rag_documents_just_stored"] == ["kidney.pdf"]
+
+
+def test_a_removed_document_leaves_the_selection_and_the_others_stay(
+    app: AppTest, tmp_path: Path
+) -> None:
+    """A selected document that is removed leaves the selection alone: the other documents selected stay so, and
+    the document set aside stays the only one the preferences hold."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    from core.workspace import remove_pdf
+
+    _library(tmp_path, "persist_user", "bmi.pdf", "heart.pdf", "kidney.pdf")
+    app.run()
+    app.multiselect(key=TO_INDEX).set_value(["bmi.pdf", "kidney.pdf"]).run()
+    remove_pdf(str(tmp_path / "users" / "persist_user" / "documents"), "kidney.pdf")
+    app.run()
+    assert not app.exception
+    assert list(app.multiselect(key=TO_INDEX).options) == ["bmi.pdf", "heart.pdf"]
+    assert app.multiselect(key=TO_INDEX).value == ["bmi.pdf"]
+    assert app.session_state[TO_INDEX] == ["bmi.pdf"]
+    assert json.loads(_saved(tmp_path))["documents_set_aside"] == ["heart.pdf"]
+
+
+def test_a_pdf_stored_during_a_session_is_selected_and_its_line_says_so(
+    app: AppTest, tmp_path: Path
+) -> None:
+    """A PDF added once the list of "Documents to index" had been shown was listed and not selected, under a line
+    that read "Initialise the engine to index them": the start that followed left it out. A document just stored
+    joins the selection, the documents deselected stay so, and the line says what was done. The new document
+    is selected once: deselected by the user afterwards, it stays deselected."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    _library(tmp_path, "persist_user", "bmi.pdf", "heart.pdf")
+    app.run()
+    app.multiselect(key=TO_INDEX).set_value(["bmi.pdf"]).run()
+
+    _upload_box(app).upload("kidney.pdf", *PDF).run()
+    assert not app.exception
+    assert app.multiselect(key=TO_INDEX).value == ["bmi.pdf", "kidney.pdf"]
+    assert [line.value for line in app.success] == [STORED_ONE]
+    # the list counts the selection, and the button says how many documents a click indexes: the line of the
+    # store is gone at the next action, and the list is in another card
+    assert app.multiselect(key=TO_INDEX).label == "Documents to index (2 of 3 in your library)"
+    at_the_button = "indexes the 2 documents selected under Document library."
+    assert _said(app, at_the_button)
+
+    app.multiselect(key=TO_INDEX).set_value(["bmi.pdf"]).run()
+    assert app.multiselect(key=TO_INDEX).value == ["bmi.pdf"] and not app.success
+    assert app.multiselect(key=TO_INDEX).label == "Documents to index (1 of 3 in your library)"
+    assert _said(app, "indexes the document selected under Document library.")
+    assert not _said(app, at_the_button)
+    app.run()
+    assert app.multiselect(key=TO_INDEX).value == ["bmi.pdf"]
+    app.multiselect(key=TO_INDEX).set_value([]).run()
+    # nothing is indexed, and nothing starts
+    assert not _said(app, "selected under Document library.")
+    app.multiselect(key=TO_INDEX).set_value(["bmi.pdf"]).run()
+
+    # a deselected document uploaded again is a document just stored; two uploads at once read as two
+    _upload_box(app).set_value([("heart.pdf", *PDF), ("lung.pdf", *PDF)]).run()
+    assert not app.exception
+    assert app.multiselect(key=TO_INDEX).value == ["bmi.pdf", "heart.pdf", "lung.pdf"]
+    assert [line.value for line in app.success] == [
+        "Stored 2 documents (`heart.pdf`, `lung.pdf`)" + STORED_MORE
+    ]
+    assert _documents(tmp_path) == ["bmi.pdf", "heart.pdf", "kidney.pdf", "lung.pdf"]
+
+    # the line names what was stored, the box being empty again: the first three, then how many others
+    four = [(f"{name}.pdf", *PDF) for name in ("skin", "bone", "ear", "eye")]
+    _upload_box(app).set_value(four).run()
+    assert [line.value for line in app.success] == [
+        "Stored 4 documents (`skin.pdf`, `bone.pdf`, `ear.pdf` and 1 other)" + STORED_MORE
+    ]
+    _upload_box(app).set_value([*four, ("nose.pdf", *PDF)]).run()
+    assert not app.exception and [line.value for line in app.success] == [
+        "Stored 5 documents (`skin.pdf`, `bone.pdf`, `ear.pdf` and 2 others)" + STORED_MORE
+    ]
+    assert app.multiselect(key=TO_INDEX).label == "Documents to index (8 of 9 in your library)"
+
+
+def test_the_documents_set_aside_are_kept_for_the_next_session(
+    app: AppTest, tmp_path: Path
+) -> None:
+    """A deselection under "Documents to index" lasted for the session: the next one selected every document
+    again. The names of the documents set aside are kept with the user's preferences. The next session selects
+    every other document, one added in between included, and the name of a document that left the library
+    leaves the file."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    _library(tmp_path, "persist_user", "bmi.pdf", "heart.pdf", "kidney.pdf")
+    app.run()
+    assert app.multiselect(key=TO_INDEX).value == ["bmi.pdf", "heart.pdf", "kidney.pdf"]
+    assert "documents_set_aside" not in _saved(tmp_path)  # nothing is set aside: nothing is written
+
+    app.multiselect(key=TO_INDEX).set_value(["heart.pdf"]).run()
+    assert not app.exception and not _said(app, NOT_SAVED)
+    assert json.loads(_saved(tmp_path))["documents_set_aside"] == ["bmi.pdf", "kidney.pdf"]
+
+    _library(tmp_path, "persist_user", "lung.pdf")
+    (tmp_path / "users" / "persist_user" / "documents" / "kidney.pdf").unlink()
+    later = _new_session()
+    assert list(later.multiselect(key=TO_INDEX).options) == ["bmi.pdf", "heart.pdf", "lung.pdf"]
+    assert later.multiselect(key=TO_INDEX).value == ["heart.pdf", "lung.pdf"]
+    assert json.loads(_saved(tmp_path))["documents_set_aside"] == ["bmi.pdf"]
+
+    later.multiselect(key=TO_INDEX).set_value(["bmi.pdf", "heart.pdf", "lung.pdf"]).run()
+    assert "documents_set_aside" not in _saved(tmp_path)
+
+
+def test_an_empty_library_leaves_no_name_in_the_preferences(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The names of documents set aside, in a library that holds no PDF any more: they leave the file at the
+    page's first run, and the other choices stay."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
+    monkeypatch.setitem(os.environ, "CMP_IAM_PROVIDER", "local")
+    _prefs(tmp_path, '{"documents_set_aside": ["gone.pdf"], "import_dayfirst": false}')
+    at = _new_session()
+    assert not at.exception and not _said(at, NOT_SAVED)
+    assert json.loads(_saved(tmp_path)) == {"import_dayfirst": False, "version": 1}
+
+
+def test_a_selection_that_cannot_be_saved_is_said_and_tried_once(
+    app: AppTest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The preferences cannot be written: the selection stays the session's, a line under the list says that it
+    is not kept for the next one and what to do then, for as long as the session's change is not in the file,
+    and the file is tried once for each change, not at each run of the page."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    import ui.preferences as kept
+
+    _library(tmp_path, "persist_user", "bmi.pdf", "kidney.pdf")
+    app.run()
+    tried: list[object] = []
+
+    def fails(scope: object, **changes: Callable) -> None:
+        assert list(changes) == ["documents_set_aside"]
+        # what the change makes of a file that holds none
+        tried.append(changes["documents_set_aside"](()))
+
+    monkeypatch.setattr(kept, "update_preferences", fails)
+    app.multiselect(key=TO_INDEX).set_value(["bmi.pdf"]).run()
+    assert not app.exception and [c.value for c in app.caption if "saved" in c.value] == [NOT_SAVED]
+    app.run()
+    assert _said(app, NOT_SAVED) and app.multiselect(key=TO_INDEX).value == ["bmi.pdf"]
+    assert tried == [("kidney.pdf",)]
+
+    app.multiselect(key=TO_INDEX).set_value([]).run()
+    assert _said(app, NOT_SAVED)
+    assert tried[1:] == [("bmi.pdf", "kidney.pdf")]
+
+    # the selection the file holds: nothing to save, nothing to say
+    app.multiselect(key=TO_INDEX).set_value(["bmi.pdf", "kidney.pdf"]).run()
+    assert not _said(app, NOT_SAVED) and len(tried) == 2
+    assert _saved(tmp_path) == ""
+
+    # once the file can be written again, the change that failed last is tried again and kept
+    monkeypatch.setattr(kept, "update_preferences", update_preferences)
+    app.multiselect(key=TO_INDEX).set_value([]).run()
+    assert not _said(app, NOT_SAVED) and _set_aside(tmp_path) == ["bmi.pdf", "kidney.pdf"]
+
+
+def test_the_names_that_cannot_leave_the_preferences_are_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file holds the name of a deselected document that left the library, and cannot be written. The
+    selection itself is what the file holds: the line says that names stay in the preferences, in a library
+    that holds a PDF and in one that holds none, and the file is tried once."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    import ui.preferences as kept
+
+    monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
+    monkeypatch.setitem(os.environ, "CMP_IAM_PROVIDER", "local")
+    _prefs(tmp_path, '{"documents_set_aside": ["gone.pdf"]}')
+    _library(tmp_path, "persist_user", "bmi.pdf")
+    tried: list[object] = []
+
+    def fails(scope: object, **changes: Callable) -> None:
+        tried.append(changes["documents_set_aside"](("gone.pdf",)))
+
+    monkeypatch.setattr(kept, "update_preferences", fails)
+    at = _new_session()
+    assert not at.exception and _said(at, NAMES_STAY) and not _said(at, NOT_SAVED)
+    assert at.multiselect(key=TO_INDEX).value == ["bmi.pdf"]
+    at.run()
+    assert _said(at, NAMES_STAY) and tried == [()]
+
+    (tmp_path / "users" / "persist_user" / "documents" / "bmi.pdf").unlink()
+    at.run()
+    assert not at.exception and _said(at, NAMES_STAY) and tried == [()]
+    assert _set_aside(tmp_path) == ["gone.pdf"]
+
+
+def test_a_session_signed_in_before_a_deselection_follows_the_file_at_its_first_showing(
+    signed_in: AppTest, tmp_path: Path
+) -> None:
+    """A session reads its user's preferences once, at sign-in. A tab signed in before the user set a document
+    aside in another tab so held a copy without it: at its first showing of the list it selected the document,
+    and a start there sent it. The list reads the file at each run: the document set aside is not selected, and
+    the file keeps it."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    _library(tmp_path, "persist_user", "bmi.pdf", "kidney.pdf")
+    other = _new_session()  # a second tab of the user, on Settings
+    other.multiselect(key=TO_INDEX).set_value(["kidney.pdf"]).run()
+    assert _set_aside(tmp_path) == ["bmi.pdf"]
+
+    # the first tab, signed in before, shows the list for the first time
+    _visit(signed_in, "settings")
+    assert signed_in.multiselect(key=TO_INDEX).value == ["kidney.pdf"]
+    assert (
+        signed_in.multiselect(key=TO_INDEX).label == "Documents to index (1 of 2 in your library)"
+    )
+    assert _said(signed_in, "indexes the document selected under Document library.")
+    assert _set_aside(tmp_path) == ["bmi.pdf"] and not _said(signed_in, NOT_SAVED)
+
+
+def test_two_tabs_each_keep_what_they_set_aside(app: AppTest, tmp_path: Path) -> None:
+    """Two tabs of one user show the list, and each sets a document aside. The page wrote its whole list: the
+    second tab's replaced the first's, and the next session selected the first tab's document again. A tab
+    writes what it changed: the file holds both, a tab already open keeps its own selection, and the last
+    decision made for a document is the one kept."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    _library(tmp_path, "persist_user", "bmi.pdf", "heart.pdf", "kidney.pdf")
+    app.run()
+    other = _new_session()
+    everything = ["bmi.pdf", "heart.pdf", "kidney.pdf"]
+    assert (
+        app.multiselect(key=TO_INDEX).value == other.multiselect(key=TO_INDEX).value == everything
+    )
+
+    app.multiselect(key=TO_INDEX).set_value(["heart.pdf", "kidney.pdf"]).run()
+    assert _set_aside(tmp_path) == ["bmi.pdf"]
+    other.multiselect(key=TO_INDEX).set_value(["bmi.pdf", "heart.pdf"]).run()
+    assert not other.exception and _set_aside(tmp_path) == ["bmi.pdf", "kidney.pdf"]
+    # each tab keeps its own selection, and says nothing: what it decided is in the file
+    app.run()
+    assert app.multiselect(key=TO_INDEX).value == ["heart.pdf", "kidney.pdf"]
+    assert other.multiselect(key=TO_INDEX).value == ["bmi.pdf", "heart.pdf"]
+    assert not _said(app, NOT_SAVED) and not _said(other, NOT_SAVED)
+    assert _set_aside(tmp_path) == ["bmi.pdf", "kidney.pdf"]
+    assert _new_session().multiselect(key=TO_INDEX).value == ["heart.pdf"]
+
+    # the last decision for a document wins: the second tab deselects, then selects again, the first one's
+    other.multiselect(key=TO_INDEX).set_value(["heart.pdf"]).run()
+    assert _set_aside(tmp_path) == ["bmi.pdf", "kidney.pdf"]
+    other.multiselect(key=TO_INDEX).set_value(["bmi.pdf", "heart.pdf"]).run()
+    assert _set_aside(tmp_path) == ["kidney.pdf"]
+    app.run()
+    assert _set_aside(tmp_path) == ["kidney.pdf"]  # the first tab writes nothing it did not change
+
+    # a document removed in the tab that shows it selected: its name leaves the file at that tab's next run
+    (tmp_path / "users" / "persist_user" / "documents" / "kidney.pdf").unlink()
+    app.run()
+    assert not app.exception and _set_aside(tmp_path) == []
+    assert app.multiselect(key=TO_INDEX).value == ["heart.pdf"]
+
+
+def test_a_document_deselected_in_another_tab_is_named_where_it_stays_selected(
+    app: AppTest, tmp_path: Path
+) -> None:
+    """A tab that has shown the list keeps its selection, on every page, when another tab of the user deselects
+    a document: a start in the first tab indexes it, and nothing on its page said so. A line under the list
+    names the documents selected there that the file holds as deselected, every one of them (the line asks
+    for an act on each), until the tab's selection and the file agree; the file keeps the other tab's decision
+    meanwhile."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    _library(tmp_path, "persist_user", "bmi.pdf", "ear.pdf", "heart.pdf", "kidney.pdf", "lung.pdf")
+    app.run()
+    assert not [c.value for c in app.caption if c.value.startswith(ELSEWHERE)]
+    _visit(app, "documents")  # the tab has shown the list, and is on another page now
+
+    other = _new_session()
+    other.multiselect(key=TO_INDEX).set_value(["heart.pdf"]).run()
+    assert _set_aside(tmp_path) == ["bmi.pdf", "ear.pdf", "kidney.pdf", "lung.pdf"]
+    assert not [c.value for c in other.caption if c.value.startswith(ELSEWHERE)]
+
+    _visit(app, "settings")
+    assert not app.exception
+    everything = ["bmi.pdf", "ear.pdf", "heart.pdf", "kidney.pdf", "lung.pdf"]
+    assert app.multiselect(key=TO_INDEX).value == everything
+    assert [c.value for c in app.caption if c.value.startswith(ELSEWHERE)] == [
+        ELSEWHERE + "`bmi.pdf`, `ear.pdf`, `kidney.pdf`, `lung.pdf`. Deselect them here before "
+        "Initialise / reindex if they are not to be indexed."
+    ]
+    assert _said(app, "indexes the 5 documents selected under Document library.")
+    assert not _said(app, NOT_SAVED) and not _said(app, NOT_READ)
+
+    # another change in this tab leaves the other tab's decisions in the file, and the line names them still
+    app.multiselect(key=TO_INDEX).set_value(["bmi.pdf", "ear.pdf", "kidney.pdf", "lung.pdf"]).run()
+    assert _set_aside(tmp_path) == everything
+    assert len([c.value for c in app.caption if c.value.startswith(ELSEWHERE)]) == 1
+
+    # deselected here too: one document is left to name; selected again here: the file follows, nothing to name
+    app.multiselect(key=TO_INDEX).set_value(["bmi.pdf"]).run()
+    assert [c.value for c in app.caption if c.value.startswith(ELSEWHERE)] == [
+        ELSEWHERE + "`bmi.pdf`. Deselect it here before Initialise / reindex if it is not to be "
+        "indexed."
+    ]
+    assert _set_aside(tmp_path) == everything
+    app.multiselect(key=TO_INDEX).set_value([]).run()
+    assert not [c.value for c in app.caption if c.value.startswith(ELSEWHERE)]
+    app.multiselect(key=TO_INDEX).set_value(["bmi.pdf"]).run()
+    assert not app.exception
+    assert _set_aside(tmp_path) == ["ear.pdf", "heart.pdf", "kidney.pdf", "lung.pdf"]
+    assert not [c.value for c in app.caption if c.value.startswith(ELSEWHERE)]
+
+
+@pytest.mark.parametrize(
+    "held",
+    ['{"documents_set_aside": ["bmi.pdf"]', '{"documents_set_aside": ["bmi.pdf", ""]}'],
+    ids=["a-file-that-cannot-be-read", "a-list-that-is-not-valid"],
+)
+def test_preferences_that_cannot_be_read_are_said_under_the_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    """The file is there, and its list of the documents deselected cannot be read: the list selected every
+    document, as with no file, and said nothing, so that a start indexed a document deselected before. A line
+    under the list says that the preferences could not be read and what to check, until the file is written
+    again; a file that is missing says nothing."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
+    monkeypatch.setitem(os.environ, "CMP_IAM_PROVIDER", "local")
+    _library(tmp_path, "persist_user", "bmi.pdf", "kidney.pdf")
+    at = _new_session()
+    assert not at.exception and not _said(at, NOT_READ)  # no file yet
+
+    _prefs(tmp_path, held)
+    at = _new_session()
+    assert not at.exception and at.multiselect(key=TO_INDEX).value == ["bmi.pdf", "kidney.pdf"]
+    assert [c.value for c in at.caption if "could not be read" in c.value] == [NOT_READ]
+    at.run()
+    assert _said(at, NOT_READ) and _saved(tmp_path) == held  # reading writes nothing
+
+    # a deselection writes the file again: the list it holds is this session's, and can be read
+    at.multiselect(key=TO_INDEX).set_value(["bmi.pdf"]).run()
+    assert not at.exception and _set_aside(tmp_path) == ["kidney.pdf"]
+    at.run()
+    assert not _said(at, NOT_READ)
+
+
+def test_a_document_the_list_has_not_shown_is_selected_unless_the_file_sets_it_aside(
+    app: AppTest, tmp_path: Path
+) -> None:
+    """A PDF that reaches the library without this tab's upload box (stored by another tab, or copied into the
+    folder) was listed and not selected, and the page saved it as set aside: no later session selected it,
+    and nobody had deselected it. A document the tab's list has not shown yet is selected, as a new session
+    selects it, so that only a deselection sets a document aside; one that another tab set aside stays out."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    _library(tmp_path, "persist_user", "bmi.pdf", "heart.pdf")
+    app.run()
+    app.multiselect(key=TO_INDEX).set_value(["heart.pdf"]).run()
+    assert _set_aside(tmp_path) == ["bmi.pdf"]
+
+    _library(tmp_path, "persist_user", "lung.pdf")
+    app.run()
+    assert not app.exception and not app.success  # this tab stored nothing
+    assert app.multiselect(key=TO_INDEX).value == ["heart.pdf", "lung.pdf"]
+    assert _set_aside(tmp_path) == ["bmi.pdf"]
+    app.run()
+    assert app.multiselect(key=TO_INDEX).value == ["heart.pdf", "lung.pdf"]
+    # selected once: deselected afterwards, it stays so
+    app.multiselect(key=TO_INDEX).set_value(["heart.pdf"]).run()
+    app.run()
+    assert app.multiselect(key=TO_INDEX).value == ["heart.pdf"]
+    assert _set_aside(tmp_path) == ["bmi.pdf", "lung.pdf"]
+
+    # another tab stores a PDF and sets it aside before this tab's list shows it
+    _library(tmp_path, "persist_user", "skin.pdf")
+    other = _new_session()
+    assert other.multiselect(key=TO_INDEX).value == ["heart.pdf", "skin.pdf"]
+    other.multiselect(key=TO_INDEX).set_value(["heart.pdf"]).run()
+    assert _set_aside(tmp_path) == ["bmi.pdf", "lung.pdf", "skin.pdf"]
+    app.run()
+    assert not app.exception and app.multiselect(key=TO_INDEX).value == ["heart.pdf"]
+    assert _set_aside(tmp_path) == ["bmi.pdf", "lung.pdf", "skin.pdf"]
+
+
+def test_a_run_cut_after_a_store_still_selects_the_document_and_says_so(
+    app: AppTest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An action of the user can cut the run that stores an upload before the list is drawn. The document was
+    then stored, and the next run neither selected it nor said it. The names just stored stay in the session
+    until the list has drawn them: the next run selects the document and says so, once."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    import streamlit as st
+
+    import app_pages.rag_sidebar as sidebar
+
+    _library(tmp_path, "persist_user", "bmi.pdf", "kidney.pdf")
+    app.run()
+    app.multiselect(key=TO_INDEX).set_value(["bmi.pdf"]).run()
+    assert _set_aside(tmp_path) == ["kidney.pdf"]
+
+    listed = sidebar._library_pdfs
+    # the run ends at the list
+    monkeypatch.setattr(sidebar, "_library_pdfs", lambda folder: st.stop())
+    _upload_box(app).upload("kidney.pdf", *PDF).run()
+    assert not app.exception and not [box for box in app.multiselect if box.key == TO_INDEX]
+    assert _set_aside(tmp_path) == ["kidney.pdf"]
+
+    monkeypatch.setattr(sidebar, "_library_pdfs", listed)
+    app.run()
+    assert not app.exception
+    assert app.multiselect(key=TO_INDEX).value == ["bmi.pdf", "kidney.pdf"]
+    assert [line.value for line in app.success] == [STORED_ONE]
+    assert _set_aside(tmp_path) == []
+    app.run()
+    assert not app.success and app.multiselect(key=TO_INDEX).value == ["bmi.pdf", "kidney.pdf"]
 
 
 def test_a_start_says_nothing_of_a_model_the_file_could_not_keep(

@@ -174,8 +174,9 @@ format ([`ingest/dates.py`](ingest/dates.py)).
 
 **Storage.** What a user makes is kept in their own workspace, under `<DATA_ROOT>/users/<username>/`: the versions
 of their datasets, their traces, the study definition and its revisions, their documents and the vector index built
-from them (an index on a Qdrant server is kept on that server), and the cache of their dataset statistics (Parquet
-files). DuckDB holds the accounts.
+from them (an index on a Qdrant server is kept on that server), the cache of their dataset statistics (Parquet
+files), and their choices in Settings (`preferences.json`: no key or password; the file names of the documents they
+deselected). DuckDB holds the accounts.
 
 The scheme is drawn by [`dev_scripts/make_architecture_diagram.py`](dev_scripts/make_architecture_diagram.py); a
 test fails when it no longer names every package of the layer table, or when its files are not what the script

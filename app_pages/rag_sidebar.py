@@ -72,7 +72,7 @@ from manage.vectorstores.qdrant_index import (
     server_indexes,
     unrecorded_collection,
 )
-from ui import preferences
+from ui import preferences, uploads
 from ui.components import confirm
 from ui.components.connector_selector import connector_selector, explain_choice
 from ui.components.text import plain
@@ -1269,46 +1269,201 @@ def _consent_card(cfg: dict, vector: dict | None = None) -> bool:
         return consent
 
 
+def _library_pdfs(docs_dir: str) -> list[str]:
+    """The PDFs the library's folder holds now, by their names, in the order the page lists them."""
+    if not os.path.exists(docs_dir):
+        return []
+    return sorted(f for f in os.listdir(docs_dir) if f.lower().endswith(".pdf"))
+
+
+def _document_names(names: list[str], *, every: bool = False) -> str:
+    """Documents by their names, for a line of the page: as code (a file's name is its owner's text, and must not
+    become a link or a format), the first three, then how many others; `every` one of them for a line that asks
+    its reader to act on each."""
+    listed = names if every else names[:3]
+    others = len(names) - len(listed)
+    first = ", ".join(preferences.shown(name) for name in listed)
+    return first if others <= 0 else f"{first} and {others} other{'s' if others > 1 else ''}"
+
+
+def _store_uploads(uploaded_files: list | None, docs_dir: str) -> bool:
+    """Store in the library the uploads that this session has not stored yet; whether any was stored. An upload is
+    stored once, known by the id Streamlit gives it: stored each time the page met it in its box, a document removed
+    from the library came back. The same file uploaded again is another upload, and is stored. The names of the
+    documents stored stay in the session until the list has drawn them (``_library_card``): the run that follows
+    the store says them and selects them, and so does the next one when an action of the user cuts it short."""
+    stored = st.session_state.setdefault("rag_stored_uploads", set())
+    names = st.session_state.setdefault("rag_documents_just_stored", [])
+    fresh = False
+    for uploaded_file in uploaded_files or []:
+        if uploaded_file.file_id in stored:
+            continue
+        os.makedirs(docs_dir, exist_ok=True)
+        name = safe_filename(uploaded_file.name)
+        with open(os.path.join(docs_dir, name), "wb") as handle:
+            handle.write(uploaded_file.getbuffer())
+        stored.add(uploaded_file.file_id)
+        fresh = True
+        if name not in names:
+            names.append(name)
+    return fresh
+
+
+def _uploads_added(box: str) -> None:
+    """The upload box's ``on_change``: store its files in the library, then leave the box behind. The run that
+    follows draws an empty box, under another key (Streamlit empties a box in no other way). A file shown in the
+    box after it is stored carries a cross that takes it out of the box only: the document stays in the library,
+    selected. With no cross left to free them, the copies Streamlit holds in the server's memory are dropped here
+    (``ui.uploads.release``). A store that an error cuts does not leave the box: what it stored is known by its
+    id, and is not stored again if the box sends it once more."""
+    uploaded_files = st.session_state.get(box) or []
+    if _store_uploads(uploaded_files, _documents_dir()):
+        uploads.release(uploaded_files)
+        st.session_state["rag_upload_box"] = st.session_state.get("rag_upload_box", 0) + 1
+
+
+def _keep_set_aside(docs_dir: str, all_files: list[str], chosen: list[str], on_file: set[str]) -> str:
+    """Keep the documents deselected under "Documents to index" for the user's next sessions, by their names, in the
+    user's preferences (``manage.preferences``), and say what is not kept: nothing (""), a change of the selection
+    ("selection"), or only the names of documents that left the library, still in the file ("names").
+
+    What is written is this session's change, not its list: the names it set aside and the names it selected again
+    since it last agreed with the file (``rag_documents_shown``), applied under the file's lock to the list the
+    file holds then. Another tab of the user so keeps what it decided for the other documents. A name whose
+    document the library no longer holds leaves the file, whoever set it aside (``on_file``: the file's list as
+    this run read it). A change that cannot be saved is tried once, not at each run of the page."""
+    shown: dict[str, bool] = st.session_state.setdefault("rag_documents_shown", {})
+    library = set(all_files)
+    aside = library - set(chosen)
+    known = {name for name, held in shown.items() if held}  # set aside in the file, as far as this session knows
+    newly, back, left = aside - known, known - aside, on_file - library
+
+    def changed(held: tuple[str, ...]) -> tuple[str, ...]:
+        # under the file's lock: the list another tab may have changed, and the library as it is then
+        return tuple(sorted(((set(held) - back) | newly) & set(_library_pdfs(docs_dir))))
+
+    change = (frozenset(newly), frozenset(back | left))
+    saved = True
+    if get_current_scope() is not None and any(change):  # outside a session, nothing is kept
+        saved = st.session_state.get("rag_set_aside_tried") != change and preferences.save(documents_set_aside=changed)
+    # the change that failed, until the session and the file agree again: the same one is then tried anew
+    st.session_state["rag_set_aside_tried"] = None if saved else change
+    if not saved:
+        return "selection" if newly or back & library else "names"
+    shown.clear()
+    shown.update({name: name in aside for name in all_files})
+    return ""
+
+
 def _library_card() -> list[str] | None:
     """Upload PDFs into the user's document library, choose the ones to index and remove the others (the
-    index is rebuilt from the documents selected at the next initialisation: ``manage.vectorstores.index_matches``)."""
+    index is rebuilt from the documents selected at the next initialisation: ``manage.vectorstores.index_matches``).
+    The library keeps what was decided: an upload is stored once, so that a document removed stays removed; a
+    document just stored joins the selection; the documents deselected stay deselected in the next session. A
+    document that this session's list has not shown yet is selected unless the user's file holds it as set aside:
+    the file is read at each run, since another tab of the user may have written to it after this one signed in.
+    A document the list has shown keeps this tab's own state on every page, until the tab is reloaded: where the
+    file holds as set aside a document selected here, a line names it, and where the file's list could not be
+    read, a line says that documents deselected before may be selected. The upload box is empty again once its
+    files are stored (``_uploads_added``): the list is the library's one face."""
     with st.container(border=True):
         st.subheader("Document library", icon=":material/library_books:", anchor=False)
-        uploaded_files = st.file_uploader(
+        box = f"rag_file_uploader_{st.session_state.setdefault('rag_upload_box', 0)}"
+        st.file_uploader(
             "Add literature (PDF)",
             type=["pdf"],
             accept_multiple_files=True,
-            key="rag_file_uploader",
-            help="PDF files are stored in your workspace and indexed into your knowledge base.",
+            key=box,
+            on_change=_uploads_added,  # stored before the page is drawn, and the box left for an empty one
+            args=(box,),
+            help="A PDF you add is stored in your workspace and selected under Documents to index; the box is then "
+            "empty again. Initialise / reindex indexes the selected documents.",
         )
         docs_dir = _documents_dir()
-        if uploaded_files:
-            os.makedirs(docs_dir, exist_ok=True)
-            for uploaded_file in uploaded_files:
-                with open(os.path.join(docs_dir, safe_filename(uploaded_file.name)), "wb") as handle:
-                    handle.write(uploaded_file.getbuffer())
-            st.success(f"Stored {len(uploaded_files)} document(s). Initialise the engine to index them.", icon=":material/check:")
-        all_files = sorted(f for f in os.listdir(docs_dir) if f.lower().endswith(".pdf")) if os.path.exists(docs_dir) else []
+        added = list(st.session_state.get("rag_documents_just_stored", []))
+        if added:  # said until the list below has drawn them selected: in the run that follows their store
+            # by their names: the box that showed them is empty again, and a file it refused is not among them
+            st.success(
+                f"Stored {_document_names(added)} and selected it under Documents to index: the next Initialise / "
+                "reindex indexes it."
+                if len(added) == 1
+                else f"Stored {len(added)} documents ({_document_names(added)}) and selected them under Documents to "
+                "index: the next Initialise / reindex indexes them.",
+                icon=":material/check:",
+            )
+        all_files = _library_pdfs(docs_dir)
+        # the documents set aside, read in the user's file at each run: the session's copy of the preferences dates
+        # from its sign-in, and another tab of the user may have set a document aside since
+        in_file, unread = preferences.stored()
+        on_file = set(in_file.documents_set_aside)
+        names_stay = (
+            ":orange[:material/warning:] Your preferences still hold the names of deselected documents that are no "
+            "longer in your library: they could not be removed this time."
+        )
         if not all_files:
+            st.session_state["rag_documents_just_stored"] = []
             st.caption("No PDF in your library yet. Indexed papers power the Documents page and the AI suggestions.")
+            # an empty library sets nothing aside: the names kept before leave the preferences
+            if _keep_set_aside(docs_dir, [], [], on_file):
+                st.caption(names_stay)
             return None
         key = "rag_selected_files_multiselect"
-        selected = st.session_state.setdefault(key, all_files)
-        if any(f not in all_files for f in selected):
-            st.session_state[key] = [f for f in selected if f in all_files]  # a removed document leaves the choice
+        shown: dict[str, bool] = st.session_state.setdefault("rag_documents_shown", {})
+        if key not in st.session_state:  # a session's first showing of the list: every document is new to it
+            shown.clear()
+            st.session_state[key] = []
+        selected = st.session_state[key]
+        kept = [f for f in selected if f in all_files]  # a removed document leaves the choice
+        kept += [f for f in added if f in all_files and f not in kept]  # a document just stored joins it, once
+        for name in all_files:
+            if name in shown:
+                continue
+            # a document this session's list has not shown yet is selected, as a new session selects it, unless the
+            # user's file holds it as set aside: so only a deselection sets a document aside
+            shown[name] = name in on_file
+            if name not in on_file and name not in kept:
+                kept.append(name)
+        if kept != selected:
+            st.session_state[key] = kept
         chosen = st.multiselect(
-            f"Documents to index ({len(all_files)} in your library)",
+            f"Documents to index ({len(kept)} of {len(all_files)} in your library)",
             options=all_files,
             key=key,
-            help="Only the selected documents are embedded when the engine is initialised.",
+            help="Only the selected documents are embedded when the engine is initialised. A PDF you add is selected; "
+            "a document you deselect stays deselected in your next sessions.",
             persist_state=PERSIST,
         )
+        st.session_state["rag_documents_just_stored"] = []  # drawn: said above, and selected in the list
         if not chosen:  # an empty selection is a choice: nothing is indexed, so nothing starts (the engine's card)
             # an engine that runs still answers from the documents it indexed: deselecting them takes none out of it
             runs = getattr(st.session_state.get("rag_manager"), "initialized", False)
             st.caption(
                 "No document is selected: select at least one to initialise the engine."
                 + (" The engine that runs keeps its current index until it is initialised again." if runs else "")
+            )
+        # selected in this tab, and deselected since in another tab or session of the user: the tab keeps its own
+        # selection (what it has shown, it does not take from the file again), so it names what a start here indexes
+        # all the same. Not the documents this run selects again: those leave the file below
+        elsewhere = sorted((on_file & set(chosen)) - {name for name, held in shown.items() if held})
+        not_kept = _keep_set_aside(docs_dir, all_files, chosen, on_file)
+        if not_kept == "selection":
+            st.caption(
+                ":orange[:material/warning:] This selection could not be saved for your next session: check this "
+                "list then, before Initialise / reindex."
+            )
+        elif not_kept:
+            st.caption(names_stay)
+        if "documents_set_aside" in unread:  # the file is there, and its list was not read: nothing was followed
+            st.caption(
+                ":orange[:material/warning:] Your preferences could not be read: documents you deselected in earlier "
+                "sessions may be selected here. Check this list before Initialise / reindex."
+            )
+        if elsewhere:  # every one by its name: the line asks for an act on each, and a start here would index each
+            it, is_ = ("it", "it is") if len(elsewhere) == 1 else ("them", "they are")
+            st.caption(
+                ":orange[:material/warning:] Deselected in another tab or session, but still selected here: "
+                f"{_document_names(elsewhere, every=True)}. Deselect {it} here before Initialise / reindex if {is_} "
+                "not to be indexed."
             )
         with st.expander("Remove a document"):
             for name in all_files:
@@ -1553,13 +1708,17 @@ def _engine_card(
         )
         # a library whose documents are all deselected: the engine starts nothing for it (None: no PDF to select yet)
         none_selected = selected_files is not None and not selected_files
-        if cfg.get("model"):  # named at the button: the list is in another card, and its selection can have moved
+        does = []  # what a click does, said at the button: the two lists are in other cards
+        if cfg.get("model"):  # the list's selection can have moved
             through = provider_label(cfg["provider"])
             if cfg["provider"] == "ollama" and (cloud_model(cfg["model"]) or cfg.get("remote_host")):
                 through += f", runs on {host_of(cfg.get('remote_host')) or 'ollama.com'}"  # as the provider's card
-            st.caption(
-                f"Initialise / reindex starts the chat model {preferences.shown(str(cfg['model']))} ({through})."
-            )
+            does.append(f"starts the chat model {preferences.shown(str(cfg['model']))} ({through})")
+        if selected_files:  # how many documents: one added is selected at once, and its line is gone by now
+            count = "the document" if len(selected_files) == 1 else f"the {len(selected_files)} documents"
+            does.append(f"indexes {count} selected under Document library")
+        if does:
+            st.caption(f"Initialise / reindex {' and '.join(does)}.")
         # why the button is greyed, right above it
         if not consent:
             st.caption("Confirm the data-sharing notice to enable initialisation.")

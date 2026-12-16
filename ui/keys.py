@@ -95,6 +95,43 @@ KEYS: tuple[Key, ...] = (
         note="Settings: the Qdrant server's address, seeded from the user's kept choice, else the server's setting",
     ),
     Key(
+        "rag_upload_box",
+        "app_pages.rag_sidebar",
+        "session",
+        note="Settings: how many times the document library's upload box was left once its files were stored: "
+        "the box's key holds it, so that the next run draws an empty box",
+    ),
+    Key(
+        "rag_stored_uploads",
+        "app_pages.rag_sidebar",
+        "session",
+        note="Settings: the uploads of the document library's upload box that were stored, by their ids, so that "
+        "each is stored once: a store cut by an error leaves the box its files, and a document removed from the "
+        "library does not come back with them",
+    ),
+    Key(
+        "rag_documents_just_stored",
+        "app_pages.rag_sidebar",
+        "session",
+        note="Settings: the names of the documents stored from the upload box that the library's list has not "
+        "drawn yet, so that a run cut right after a store still selects them and says so at the next one",
+    ),
+    Key(
+        "rag_documents_shown",
+        "app_pages.rag_sidebar",
+        "session",
+        note="Settings: the documents the library's list has shown in this session, each with whether the user's "
+        "preferences hold it as set aside as far as this session knows: a document not shown yet joins the "
+        "selection, and only the session's own changes are written to the file",
+    ),
+    Key(
+        "rag_set_aside_tried",
+        "app_pages.rag_sidebar",
+        "session",
+        note="Settings: the change of the documents set aside that the page could not keep in the user's "
+        "preferences, so that it is tried once, not at each run of the page",
+    ),
+    Key(
         "config",
         "ui.state",
         "session",

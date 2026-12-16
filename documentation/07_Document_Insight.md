@@ -13,14 +13,29 @@ retrieval. On the Documents page, choose the documents in the sidebar (*Choose D
 - Supported format: `.pdf`
 - Documents are stored per-user for data isolation.
 - Previously uploaded documents can be reused across sessions.
-- **Documents to index** (under *Add literature (PDF)*) lists the PDFs of your library, all selected when a session
-  first shows the list: only the selected ones are indexed, at the next **Initialise / reindex**; until then, an
-  engine that runs answers from the index it has. A PDF added later in the session is not selected by itself:
-  select it in the list before **Initialise / reindex**. With every document deselected, **Initialise / reindex**
-  is greyed, and a line under the list and one above the button say to select at least one. The list decides only
-  what is indexed: Document insight sends the PDFs you choose on the Documents page, indexed or not.
-- **Remove a document** (under the list of documents) deletes a PDF from your library, after a confirmation. The
-  AI engine keeps its current index until it is initialised again.
+- **Add literature (PDF)** stores each PDF you add in your library, then is empty again: a line under it names
+  the documents stored, and the list below shows them. To add several PDFs, add them together, or add the next one
+  once the box is empty again: a PDF dropped while the box still shows the one before may not be stored. The copy
+  the server held in its memory while you added the PDF is dropped once it is stored.
+- **Documents to index** (under *Add literature (PDF)*) lists the PDFs of your library: only the selected ones are
+  indexed, at the next **Initialise / reindex**; until then, an engine that runs answers from the index it has.
+  Every document is selected until you deselect it. A PDF you add is selected when it is stored, and a line says
+  so: deselect it before **Initialise / reindex** if it is not to be indexed. The label of the list counts the
+  selection ("2 of 3 in your library"), and the line above the button says how many documents a click indexes.
+  With every document deselected, **Initialise / reindex** is greyed, and a line under the list and one above the
+  button say to select at least one. The list decides only what is indexed: Document insight sends the PDFs you
+  choose on the Documents page, indexed or not.
+- **A document you deselect stays deselected** in your next sessions: the file names of the documents you
+  deselected are kept with your preferences, in your workspace on the server (their names only), and a name leaves
+  them the next time the list is shown after its document is selected again or removed. With two tabs open, a tab
+  that has shown the list keeps its own selection until you reload it, even after you visit other pages:
+  **Initialise / reindex** indexes the documents selected in the tab where you click it, and a line under the list
+  names any document selected there that you deselected in another tab or session.
+- **If your preferences cannot be saved or read,** a line under the list says so. If they cannot be saved, look at
+  the list in your next session, before **Initialise / reindex**. If they cannot be read, documents you deselected
+  before may be selected: check the list before **Initialise / reindex**.
+- **Remove a document** (under the list of documents) deletes a PDF from your library, after a confirmation, and
+  the document stays removed. The AI engine keeps its current index until it is initialised again.
 
 ### Choosing the AI provider
 
