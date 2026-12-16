@@ -3820,13 +3820,15 @@ _The user's preferences: the choices made in Settings, kept for the next session
 
 A preference is not a setting. A setting is the server's (utils.settings, read from the environment); a preference is
 the user's choice among what the server allows: the day-first reading of dates on import, the AI engine and its
-models, the graph renderer, the vector database, and the Ollama address and the Qdrant server chosen among those the
-server offers (manage.server_addresses: never one a user typed). No key, password or confirmation is ever stored: a cloud
-provider saved here starts nothing until the user confirms again in the session (audit E6), and a kept address that
-the server no longer offers is named and not used.
+models, the graph renderer, the vector database, the Ollama address and the Qdrant server chosen among those the
+server offers (manage.server_addresses: never one a user typed), and the documents of the user's library set aside
+under "Documents to index" (their file names, nothing of their content). No key, password or confirmation is ever
+stored: a cloud provider saved here starts nothing until the user confirms again in the session (audit E6), and a kept
+address that the server no longer offers is named and not used.
 
 The file is ``<workspace>/preferences.json``, read whole and written whole, atomically, under a lock. A missing or
-unreadable file gives no preference; a field that is not valid is left out, and the others are kept._
+unreadable file gives no preference; a field that is not valid is left out, and the others are kept. A file too large
+to be read back is not written: the file kept before stays._
 
 **Imports**:
 `__future__.annotations`, `json`, `logging`, `pathlib.Path`, `typing.Annotated`, `typing.Any`, `pydantic.AfterValidator`, `pydantic.BaseModel`, `pydantic.ConfigDict`, `pydantic.Field`, `pydantic.StringConstraints`, `pydantic.ValidationError`, `core.workspace.UserScope`, `core.workspace.path_lock`, `core.workspace.write_atomic`, `utils.settings.server_address`
@@ -3860,6 +3862,17 @@ No description available.
 
 The fields of ``raw`` that are valid on their own: one wrong field does not lose the others.
 
+### def `read_preferences` (preferences.py)
+
+- **Arguments**: `scope: UserScope`
+
+- **Returns**: `tuple[ComplexType]`
+
+The user's preferences, and the names of the fields that the file may hold and that were not read: every
+field when the file is there and cannot be read (too large, not JSON, no map of preferences), a field that is
+not valid otherwise, none for a missing file. A page whose default would undo a choice the file may hold
+(a document set aside, selected again) can then say so. Logged without the file's content.
+
 ### def `load_preferences` (preferences.py)
 
 - **Arguments**: `scope: UserScope`
@@ -3875,8 +3888,11 @@ The user's preferences; none when the file is missing or unreadable (logged with
 - **Returns**: `ComplexType`
 
 Keep these choices for the next session. ``None`` forgets a choice; for the models, a mapping changes the
-providers it names (``None`` for a provider forgets its model). Never raises for the file: a preference that
-cannot be saved is logged, the session goes on, and None is returned. An unknown name is a programming error.
+providers it names (``None`` for a provider forgets its model). A function is a change to what the file holds:
+it is given the value the file holds now, under the file's lock, and answers the value to keep, so that two
+sessions of one user each change a list and neither replaces the other's. Never raises for the file: a
+preference that cannot be saved is logged, the session goes on, and None is returned (the file kept before
+stays: also when the new one would be too large to be read back). An unknown name is a programming error.
 
 ---
 
