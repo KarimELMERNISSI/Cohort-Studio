@@ -5340,6 +5340,21 @@ No description available.
 
 Choice of the vector database for this machine and library; returns the engine settings.
 
+### def `_start_outcome` (rag_sidebar.py)
+
+- **Arguments**: `manager`
+
+- **Returns**: `None`
+
+What the last start of the engine did, said once, in the run that follows it (``_engine_card`` keeps it and
+draws the page again): the status under its last label, folded, with the last step the start reached; under it,
+in one error box (an alert, so that it is announced whole), the reason of a failure and what became of an engine
+that ran when the click was made; then the saved models the start replaced.
+
+The status and the reason are drawn only while the engine is as that start left it: an engine stopped since
+(a confirmation withdrawn, an address taken off the server's list) is said by the card's badge, and a status
+"ready" under it would say the opposite. The saved models are a fact of the preferences file, said in any case.
+
 ### def `_engine_card` (rag_sidebar.py)
 
 - **Arguments**: `cfg: dict, consent: bool, adherence: float, temperature: float, selected_files: ComplexType, vector: dict`
