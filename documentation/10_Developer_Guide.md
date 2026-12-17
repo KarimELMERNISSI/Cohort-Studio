@@ -459,14 +459,45 @@ RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin)
   or `qdrant`); `auto` follows `manage.vectorstores.recommend()`, which weighs the machine (CPU cores, memory, free
   disk, probed without extra dependencies), the size of the library (from the current index, else estimated from the
   PDF sizes) and whether a Qdrant server is configured, and explains its choice.
-- **Manifest** — every index has a `manifest.json` (engine, embedding model, dimensions, chunks, documents, location,
-  build time). Reusing an index built with another embedding model is refused, because the vectors would not be
-  comparable. Embedding failures are reported after three attempts instead of leaving silent gaps in the index.
-- **Qdrant rebuilds** write a new collection (`<base>_<id>`, recorded in `collection.txt`) and then drop the previous
-  one; embedded Qdrant on Windows can reload a deleted collection's files when the same name is recreated.
+- **Manifest** — every index has a `manifest.json` beside it (engine, embedding model, dimensions, chunks, documents,
+  location, build time; since version 2, `stamps` and `complete`).
+  - **What a start reuses.** A start reuses an index on the word of its manifest (`index_mismatch`): only one built
+    to its end (`complete`) from the documents of that start as they are now (`stamps`: each document's name, size
+    and `modified_ns`, taken before the file is read), and that still holds the number of chunks its build stored
+    (the start has counted the index; Settings, which asks no server, goes by the manifest alone). The number is
+    all that is compared: an index that holds as many chunks, but others, is not told from the one built. A start
+    refuses an index built with another embedding model, whose vectors are not comparable; `embedding_label()` is
+    the one place that writes a model's name, for the engine and for Settings.
+  - **The order of a build.** `DocumentIndex.build` writes the earlier manifest again, emptied
+    (`IndexManifest.emptied()`: no document named, `complete` false), before it empties the index, and names the
+    documents once every chunk is stored. So, for one build of a place at a time, the manifest never says more than
+    the index holds. Nothing keeps two builds of one place apart yet (two tabs of one account that start at once):
+    the last to end writes the manifest.
+  - **Kept, not deleted.** On a Qdrant server the manifest is this workspace's word that it built a collection there
+    (`QdrantIndex` reads it to find an index an earlier version named after the account), and Settings reads its
+    `location` to name a server that is no longer offered. For the same reason none is written before the first
+    index of a place exists: written earlier, it would make the engine take a collection named after the account,
+    perhaps another installation's, for its own, and delete it.
+  - **Stored keys.** The keys are never renamed, nor given another meaning or another kind of value. Each value is
+    read by its kind (a text, a whole number, true or false, a list): a file that holds one of another kind, the
+    text "4" for a number of chunks for example, is read as no manifest (`IndexManifest.load` gives None and does
+    not raise on what a file holds, since Settings reads every place's manifest to draw its page). An earlier
+    version drops the keys it does not know, so a reason not to reuse an index is also written in the keys it
+    reads: an unfinished manifest names no document. A file that names no version is of version 1; below
+    `STAMPS_SINCE` it has no stamps, and its index is rebuilt once. `modified_ns` is `os.stat`'s `st_mtime_ns`: a
+    copy or a restore of a library that does not keep the files' times changes every stamp, and the next start
+    rebuilds the index.
+  - Embedding failures are reported after three attempts instead of leaving silent gaps in the index.
+- **Qdrant rebuilds** write a new collection (on a server `cmp_<32 hexadecimal digits>`, embedded `chunks_<id>`;
+  recorded in `collection.txt`) and then drop the previous one; embedded Qdrant on Windows can reload a deleted
+  collection's files when the same name is recreated.
 - **Adding an engine** — one module implementing `BaseVectorIndex` (`availability`, `exists`, `reset`, `add`, `query`,
-  `count`, optional `optimize`) and one branch in `open_index()`; `tests/test_vectorstores.py` runs the same contract
-  tests on every engine.
+  `count`, optional `optimize`) and one registration in `VECTOR_STORES`; `tests/test_vectorstores.py` runs the same
+  contract tests on every engine. The engine never writes nor deletes the manifest itself (`DocumentIndex` does,
+  through `write_manifest`, which can come before the first `reset`); its `location` names the new index once
+  `reset` returns. Its `count` is exact and sees the build's own writes, since a start compares it with the
+  manifest's: an engine that can answer a count before its last write is applied (a replicated Qdrant cluster
+  may; none was tested) records too few chunks, and the next start rebuilds its index.
 
 ## Authentication & User Management
 

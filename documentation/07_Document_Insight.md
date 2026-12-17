@@ -30,7 +30,9 @@ retrieval. On the Documents page, choose the documents in the sidebar (*Choose D
   them the next time the list is shown after its document is selected again or removed. With two tabs open, a tab
   that has shown the list keeps its own selection until you reload it, even after you visit other pages:
   **Initialise / reindex** indexes the documents selected in the tab where you click it, and a line under the list
-  names any document selected there that you deselected in another tab or session.
+  names any document selected there that you deselected in another tab or session. The tabs share one index: an
+  engine that already runs in another tab then answers from the index that click built, and sends the passages
+  it finds to its own chat model. Run the AI engine in one tab at a time.
 - **If your preferences cannot be saved or read,** a line under the list says so. If they cannot be saved, look at
   the list in your next session, before **Initialise / reindex**. If they cannot be read, documents you deselected
   before may be selected: check the list before **Initialise / reindex**.
@@ -151,12 +153,23 @@ address answered).
 server)** first, then the deployment's server (`CMP_QDRANT_URL`, chosen at first when set), then those an
 administrator adds under **Manage Qdrant servers**, in the Vector database card, written with `https://` or `http://`.
 If your server is not listed, ask a CohortStudio administrator to add its address as the card writes it: an index you
-built there is then used again, without rebuilding. A server you chose that is then removed is replaced by the
-embedded Qdrant, and the card says so; your index stays on that server, nothing more is sent there, and the card names
-it with its collection, for that server's administrator to delete. Type the key of a server that asks for one in
-**Qdrant API key**, in each session; the deployment's key (`CMP_QDRANT_API_KEY`) goes to the deployment's server only.
+built there to its end is then found again, and a start reuses it if its documents are still those selected (one that
+an earlier version built, or that a start left unfinished, is built again). A server you chose that is then removed is
+replaced by the embedded Qdrant, and the card says so; your index stays on that server, nothing more is sent there, and
+the card names it with its collection, for that server's administrator to delete. Type the key of a server that asks
+for one in **Qdrant API key**, in each session; the deployment's key (`CMP_QDRANT_API_KEY`) goes to the deployment's
+server only.
+
 An index that an earlier version built on a server is named after your account and gives the folder of each PDF: it is
-never reused, the card says so, and the next **Initialise / reindex** rebuilds it, which deletes the old one.
+never reused, the card says so, and the next **Initialise / reindex** rebuilds it, which deletes the old one. A
+collection that a start with an earlier version filled may stay on the server all the same (one that the start did not
+finish, for example): no page names it, no start deletes it, and a start cut short may have ended without a word. So
+**if you used a Qdrant server with an earlier version,** ask whoever runs it to delete every collection named `cmp_`,
+your account's name, `_chunks_` and eight characters. Your account's name is written there in lower case, with one `_`
+for each run of characters other than a to z, digits and `_` (for the account `J.Doe`: `cmp_j_doe_chunks_` and eight
+characters; where no one signs in, the name is `local_researcher`). This version never reuses such a collection, so
+deleting them loses nothing it needs; an installation of an earlier version that uses that server under the same
+account name builds its index again at its next start.
 
 ### Choosing the vector database
 
@@ -169,9 +182,29 @@ Settings > AI engine > **Vector database** offers two engines; the app recommend
 | **Qdrant**, embedded | Your library is small to medium (up to about 20 000 chunks) and you prefer Qdrant; every vector is held in memory. |
 | **Qdrant**, server | Several people use the app or the library is very large. Choose the server in the list (an administrator adds one under **Manage Qdrant servers**) and type its API key if it asks for one; each user gets their own collection. |
 
-With *Reuse the existing index* on, the index is reused only when it holds the documents selected: after a
-document is added or removed, **Initialise / reindex** rebuilds it. Changing the engine or the embedding model needs a
-new index too: turn off *Reuse the existing index* and click **Initialise / reindex**. The card shows what the current index holds (chunks, documents, embedding model, date).
+With *Reuse the existing index* on, the index is reused only when it was built, to its end, from the documents
+selected as they are now, and still holds as many passages as that build stored: after a document is added,
+removed or replaced, **Initialise / reindex** rebuilds it. The index keeps the name of each document, its size and
+the time its file was last written, and a document counts as replaced when its size or that time differs. These
+are kept with the index's list of documents in your workspace, on the machine that runs CohortStudio: never on a
+Qdrant server, and sent nowhere. Another file put in a document's place with the same size and the same time (a
+copy made outside CohortStudio that keeps the time of the file it replaces; a PDF you add on the page always gets a
+new time) is not told from the one before: turn off *Reuse the existing index* to rebuild then.
+
+The line above the button says which a click does: "reuses the index of ..." or "indexes ...". It reads your
+workspace alone and asks no server, so "reuses" ends with "(built again if it is gone or has changed by then)": the
+start itself looks at the index, and builds it again if it is gone or holds another number of passages than your
+workspace records. It compares that number alone, and reads no passage.
+
+A start that fails or is cut short while it rebuilds the index leaves it unfinished: the card reads "Index:
+unfinished", no start reuses the index, and the next **Initialise / reindex** builds it again from the documents
+selected. On a Qdrant server, the passages that start stored stay there until a start with that server rebuilds the
+index, or until whoever runs the server deletes the collection; the card says so. One case leaves more: a start that
+cannot delete the earlier collection fails and leaves it on the server beside the new one, and no later start
+deletes it.
+
+Changing the engine or the embedding model needs a new index too: turn off *Reuse the existing index* and click
+**Initialise / reindex**. The card shows what the current index holds (chunks, documents, embedding model, date).
 
 ---
 

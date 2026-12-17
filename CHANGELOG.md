@@ -6,6 +6,98 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### Settings: "Reuse the existing index" reuses only the index of the documents selected
+
+- **After a start that stopped half-way.** In Settings > AI engine, a start that rebuilds the index empties it once
+  its first passages are embedded, and wrote the list of the documents the index holds only at its end. A start
+  that stopped in between (the embedding provider failed, on a rate limit for example; or another control of the
+  page was used, or another page opened, while the engine started, which ends the start) left the first passages
+  of its documents in the index, under the list of the index before it. With **Reuse the existing index** on, as
+  it is by default, the next start read that list: where it named the documents then selected, the index was
+  reused as it stood. So after "I started with the wrong document: I stop, deselect it and start again", the
+  engine answered from passages of the document set aside, these went to the chat model with each question, and
+  the Vector database card still described the earlier index. On a Qdrant server, the passages stayed there.
+  Version 2.4.1 did so; version 2.4.0 reused any index that held passages, whatever its documents.
+- **Now** the list is emptied, and the index marked unfinished, before the index is emptied; it names the
+  documents again only once every passage is stored. No start reuses an unfinished index: the next **Initialise /
+  reindex** builds it again from the documents selected, with or without **Reuse the existing index**, and until
+  then the Vector database card reads "Index: unfinished". A start that fails before its first passages are
+  embedded changes nothing, as before: the earlier index stays whole, and the next start reuses it if its
+  documents are still those selected.
+- **A document replaced under its name.** The index was reused whenever the names of the selected documents were
+  those it was built from. A PDF replaced by another of the same name (a PDF you add takes the place of one of
+  that name in your library) was still answered from the text of the file before it, whose passages stayed in the
+  index, and on a Qdrant server. The index now keeps each document's size and the time its file was last written,
+  and is reused only while every selected document still has both; otherwise it is rebuilt. Both are kept with
+  the index's list of documents in your workspace, on the machine that runs CohortStudio: never on a Qdrant
+  server, and sent nowhere. The limit: another file put in a document's place with the same size and the same
+  time (a copy made outside CohortStudio that keeps the time of the file it replaces; a PDF you add on the page
+  always gets a new time) is not told from the one before; turn off **Reuse the existing index** to rebuild in
+  that case.
+- **An index that holds more or fewer passages than was built.** A start also counts the passages the index
+  holds: when that is not the number its build stored (a collection emptied, cut or added to on its server; a
+  start of an earlier version that stopped half-way after this release built the index, unless it left exactly
+  as many passages), the index is rebuilt. The number is all that is compared: no passage is read.
+- **Your index is rebuilt once.** An index built before this release keeps no size and date, and may be one that
+  a start left half-way: the first **Initialise / reindex** with this release builds it again, even with **Reuse
+  the existing index** on, and its status says why. That start reads and embeds every selected document: an
+  embedding provider outside this server receives their passages, and a Qdrant server keeps them in a new
+  collection, the earlier one being deleted. Before that click:
+  - **Check Documents to index.** Version 2.4.1 and earlier kept no deselection from one session to the next, so
+    your first session with this release selects every document of your library. Deselect again any document
+    that is not to be indexed: otherwise it is embedded, for the first time if the earlier index did not hold it.
+  - **To know what an earlier version indexed,** read the Vector database card first: until that click it
+    describes the last index that version built to its end (how many documents, and when; not a start that
+    stopped half-way after it), the only record of it (see "an empty selection of Documents to index", below).
+    The rebuild replaces that description.
+  - **If a start of yours stopped half-way with an earlier version,** choose the vector database you used then
+    (for a Qdrant server, the same server): its index is rebuilt from the documents selected, and holds no
+    passage of another.
+  - **If you used a Qdrant server with an earlier version,** ask whoever runs it to delete every collection
+    named `cmp_`, your account's name, `_chunks_` and eight characters. Your account's name is written there in
+    lower case, with one `_` for each run of characters other than a to z, digits and `_` (for the account
+    `J.Doe`: `cmp_j_doe_chunks_` and eight characters; where no one signs in, the name is `local_researcher`).
+    This release never reuses such a collection, so deleting them loses nothing it needs. The first **Initialise
+    / reindex** with that server deletes the one your workspace recorded, but one that a start filled and did not
+    finish may stay there: no page names it and no start deletes it, and a start cut short may have ended without
+    a word. An installation of an earlier version that uses that server under the same account name builds its
+    index again at its next start.
+
+  What was already sent stays with each recipient, under its own terms.
+- **The line at the button.** With **Reuse the existing index** on and an index of the selected documents, a
+  click embeds nothing, and the line still said "indexes the 3 documents". It now says "reuses the index of the 3
+  documents selected under Document library (built again if it is gone or has changed by then)" where your
+  workspace says that such an index was built with the embedding model selected, and "indexes" in every other
+  case. The page asks no server whether the index is still there, and a start in another tab can rebuild it in
+  between: a start looks at both.
+- An index on a Qdrant server that a start left unfinished stays named in your workspace, with its server and its
+  collection. The passages it holds stay on that server until a start with that server rebuilds the index, and
+  the Vector database card says so; when that server is no longer in CohortStudio's list, the card names the
+  server and the collection, as it does for an index built to its end.
+- The step a start reports as it rebuilds an index says why it does not reuse it.
+- Not changed by this release:
+  - The tabs of one account share its index in each place (LanceDB, the embedded Qdrant, a Qdrant server). An
+    engine that already runs in another tab reads that index at each question, and sends what it finds to its
+    own chat model: while a start in this tab rebuilds the index, once that start has ended (with other
+    documents, perhaps), and after it stopped half-way, it answers from what the index then holds. Two starts at
+    once, from two tabs, are not kept apart. Run the AI engine in one tab at a time.
+  - On a Qdrant server, a start that cannot delete the earlier collection fails and leaves it there, beside the
+    new one; no later start deletes it, and after the next one no page names it.
+- For developers: the manifest is version 2 (`manage/vectorstores/base.py`): `stamps`, one `DocumentStamp` (name,
+  size, `modified_ns`) per document that gave text, taken before the file is read, and `complete`, false from just
+  before a build empties the index (the earlier manifest is written again through `IndexManifest.emptied()`)
+  until it has stored every chunk (`DocumentIndex._start_over`). These keys are stored and never renamed; a file
+  that names no version is read as version 1. The file is written in one step, and `IndexManifest.load` gives
+  None for a file it cannot read as a manifest, one whose values are of another kind included.
+  `index_mismatch(manifest, documents, held=...)` gives the reason an index is not reused (`Mismatch`: no
+  manifest, unfinished, built by an earlier version, documents changed, another number of chunks than was built)
+  and `index_matches` is its yes or no; both take stamps, no longer names, and so does
+  `DocumentIndex.build(documents=...)`, which looks at them before it embeds anything. `check_compatible` no
+  longer takes on trust an index that no manifest describes, and refuses one whose manifest reads unfinished.
+  `embedding_label()` writes the name a manifest gives an embedding model, for the engine and for Settings.
+  `PDFDocumentLoader.pdf_files()` lists what `load()` reads; without a selection, the engine walks it to stamp
+  each file before reading it.
+
 ### Settings: after a start of the AI engine, the page shows the engine as it is
 
 - **After a reindex that failed.** In Settings > AI engine, a start that fails once the rebuild has begun leaves
@@ -2010,7 +2102,8 @@ with its own form and button, the first columns of the file already chosen. They
     address means the embedded Qdrant, as the field says: the administrator's server was used. An address written
     without a scheme or a port is read as the client reads it (https with a key, port 6333), so the card no longer
     calls such a connection unencrypted, and its spellings share one index. A collection an earlier version left on
-    a server without recording which one is named on the card.
+    a server without recording which one is named on the card, where that version built no Qdrant index of yours
+    to its end; for the other cases, see "Your index is rebuilt once", above.
   - With Claude, the graph extraction uploaded each PDF to Anthropic (whose client has a files API too) and left it
     there. The file API is now used with Gemini only; the other providers receive the document's text.
   - LangChain's tracing service (LangSmith) is switched off at start-up, its four environment switches and its own
