@@ -588,7 +588,7 @@ source documents. Each engine translates that into its own storage and filter la
 Streamlit here (service layer)._
 
 **Imports**:
-`__future__.annotations`, `json`, `abc.ABC`, `abc.abstractmethod`, `collections.abc.Iterable`, `dataclasses.asdict`, `dataclasses.dataclass`, `dataclasses.field`, `datetime.datetime`, `enum.StrEnum`, `pathlib.Path`, `typing.Any`, `typing.ClassVar`, `core.registry.Availability`
+`__future__.annotations`, `json`, `abc.ABC`, `abc.abstractmethod`, `collections.abc.Iterable`, `dataclasses.asdict`, `dataclasses.dataclass`, `dataclasses.field`, `dataclasses.replace`, `datetime.datetime`, `enum.StrEnum`, `pathlib.Path`, `typing.Any`, `typing.ClassVar`, `core.registry.Availability`, `core.workspace.write_atomic`
 
 ### class `VectorEngine` (base.py)
 
@@ -611,9 +611,32 @@ One indexed piece of a document.
 
 A chunk returned by a search; ``score`` is the cosine similarity (1 = identical direction).
 
+### class `DocumentStamp` (base.py)
+
+A document as it was when a start read it: the name of its file, its size in bytes and the time it was last
+written (in nanoseconds, as the file system gives it).
+
+An index is reused only for documents whose stamps are those it was built from, so that a file replaced under
+the same name is read again. The stamp is not a digest of the content: a file put back with the same size and
+the same time is not told from the one before.
+
+**Methods:**
+
+- **of**(`cls, path: Path`) -> `ComplexType`
+  > The stamp of the file at ``path`` as it is now; None when the file cannot be reached.
+
+- **from_dict**(`cls, data: dict[ComplexType]`) -> `DocumentStamp`
+  > The stamp a stored manifest holds: a name that is a text, a size and a time that are whole numbers.
+
 ### class `IndexManifest` (base.py)
 
 What an index holds and how it was built (stored next to it as ``manifest.json``).
+
+A start reuses an index on the word of its manifest (:func:`index_mismatch`). So, for one build of a place at
+a time, the manifest never says more than the index holds: it reads unfinished (``complete`` is False, no
+document named) from just before a build empties the index until that build has stored every chunk. Nothing
+keeps two builds of one place apart yet (two tabs of one account that start at once): the last to end writes
+the manifest.
 
 **Methods:**
 
@@ -621,13 +644,28 @@ What an index holds and how it was built (stored next to it as ``manifest.json``
   > No description available.
 
 - **from_dict**(`cls, data: dict[ComplexType]`) -> `IndexManifest`
-  > No description available.
+  > The manifest a stored file holds. A key this version does not know is dropped (a later version's file is
+  > read by the keys known here). Each value is read by its kind (a text, a whole number, true or false, a
+  > list): one of another kind raises ``TypeError``, and :meth:`load` then takes the file for no manifest,
+  > never for one that says something else (the text "false" under ``complete`` is not a build that reached
+  > its end, and the text "4" is not a number of chunks).
+
+- **emptied**(`self`) -> `IndexManifest`
+  > This manifest as its index is about to be emptied: it names no document and reads unfinished, so that no
+  > start reuses the index on its word. Where the index is stays known (a Qdrant server and its collection).
+  >
+  > It reads as the manifest a build writes once its index is emptied: of the version written now, with no
+  > chunk counted, and dated by the start that empties the index, which is the start Settings then speaks of.
 
 - **save**(`self, directory: Path`) -> `Path`
-  > No description available.
+  > Write the manifest in one step: a crash never leaves a manifest half written beside its index.
 
 - **load**(`cls, directory: Path`) -> `ComplexType`
-  > No description available.
+  > The manifest stored in ``directory``; None when there is none, or when it cannot be read as one.
+
+### class `Mismatch` (base.py)
+
+Why an index does not stand for the documents of a start: it is then rebuilt, never reused.
 
 ### class `BaseVectorIndex` (base.py)
 
@@ -679,14 +717,63 @@ Storage of chunks in one engine, a connector of :data:`manage.vectorstores.VECTO
 - **write_manifest**(`self, manifest: IndexManifest`) -> `None`
   > No description available.
 
+### def `_now` (base.py)
+
+- **Arguments**: ``
+
+- **Returns**: `str`
+
+The moment a manifest is written, to the second, as it is stored.
+
+### def `_whole` (base.py)
+
+- **Arguments**: `value: object`
+
+- **Returns**: `int`
+
+A whole number a stored manifest holds, read by its kind.
+
+A text of digits, a decimal, true or false is another kind of value. Converting one with ``int()`` would make
+a manifest of a file that is none, and fails on JSON's ``Infinity`` with an error that no reader of a manifest
+expects.
+
+### def `embedding_label` (base.py)
+
+- **Arguments**: `provider: str, model: ComplexType`
+
+- **Returns**: `str`
+
+The embedding model as a manifest names it (``IndexManifest.embedding``): "<provider>:<model>".
+
+The one place that writes it: the engine builds and checks an index under this label, and Settings reads it to
+say whether a start would reuse the index, so the two cannot name one model in two ways.
+
+### def `index_mismatch` (base.py)
+
+- **Arguments**: `manifest: ComplexType, documents: Iterable[DocumentStamp]`
+
+- **Returns**: `ComplexType`
+
+Why the index a manifest describes cannot be reused for ``documents`` (each as it is now); None when it can.
+
+An index is reused only when it was built, to its end, from exactly these documents as they are now: the same
+names, sizes and dates. A manifest written before the sizes and dates were kept cannot say so, and its index is
+rebuilt once.
+
+``held`` is the number of chunks the index holds now, where the caller has counted them (a start has; Settings,
+which asks no server, has not). An index that holds another number than its build stored was emptied, cut or
+added to since (on its server, or by a build of an earlier version, which keeps this manifest): the manifest
+no longer describes it. The number is all that is compared: an index that holds as many chunks, but others,
+is not told from the one built.
+
 ### def `index_matches` (base.py)
 
-- **Arguments**: `manifest: ComplexType, documents: Iterable[str]`
+- **Arguments**: `manifest: ComplexType, documents: Iterable[DocumentStamp]`
 
 - **Returns**: `bool`
 
-Whether an index was built from exactly these documents: after a document is added to or removed from the
-library, the index must be rebuilt rather than reused.
+Whether an index was built, to its end, from exactly these documents as they are now: after a document is
+added to the library, removed from it or replaced in it, the index must be rebuilt rather than reused.
 
 ---
 
@@ -1341,7 +1428,7 @@ the path names the user's account and the server's folders. A filter sent to a s
 index built by an earlier version, which stored paths, is matched by path too (the paths stay on this machine)._
 
 **Imports**:
-`__future__.annotations`, `hashlib`, `time`, `collections.abc.Callable`, `collections.abc.Sequence`, `typing.Any`, `numpy`, `langchain_core.callbacks.CallbackManagerForRetrieverRun`, `langchain_core.documents.Document`, `langchain_core.embeddings.Embeddings`, `langchain_core.retrievers.BaseRetriever`, `langchain_core.vectorstores.utils.maximal_marginal_relevance`, `pydantic.ConfigDict`, `core.workspace.file_name_of`, `base.BaseVectorIndex`, `base.ChunkRow`, `base.Hit`, `base.IndexManifest`, `base.VectorStoreError`
+`__future__.annotations`, `hashlib`, `time`, `collections.abc.Callable`, `collections.abc.Sequence`, `typing.Any`, `numpy`, `langchain_core.callbacks.CallbackManagerForRetrieverRun`, `langchain_core.documents.Document`, `langchain_core.embeddings.Embeddings`, `langchain_core.retrievers.BaseRetriever`, `langchain_core.vectorstores.utils.maximal_marginal_relevance`, `pydantic.ConfigDict`, `core.workspace.file_name_of`, `base.BaseVectorIndex`, `base.ChunkRow`, `base.DocumentStamp`, `base.Hit`, `base.IndexManifest`, `base.VectorStoreError`
 
 ### class `DocumentIndex` (document_index.py)
 
@@ -1367,11 +1454,32 @@ Chunks of the user's documents in the selected engine, searched with the selecte
 - **_embed**(`self, texts: list[str], retries: int, first: int`) -> `list[list[float]]`
   > No description available.
 
+- **_start_over**(`self, dim: int, embedding_label: str`) -> `None`
+  > An empty index in place of the earlier one, under a manifest that reads unfinished until the build ends.
+  >
+  > A start reuses an index on the word of its manifest. So the earlier manifest stops naming its documents
+  > before the index is emptied, and the new one names them only once every chunk is stored (:meth:`build`): a
+  > build that fails or is cut short in between leaves an index that no start reuses, whatever it then holds.
+  > This holds for one build of a place at a time: nothing keeps two builds of one place apart yet.
+  >
+  > The manifest is kept, not deleted, because it says where the index is: on a Qdrant server it is this
+  > workspace's word that it built a collection there (``QdrantIndex`` reads it to find an index an earlier
+  > version named after the account), and Settings reads it to name a server that is no longer offered. For
+  > the same reason none is written before the first index of a place exists: written earlier, it would make
+  > the engine take a collection named after the account, perhaps another installation's, for its own, and
+  > delete it.
+
 - **build**(`self, chunks: Sequence[Document]`) -> `IndexManifest`
   > Embed every chunk and replace the index; returns (and stores) the manifest.
+  >
+  > ``documents`` are the documents the chunks come from, each as it was when it was read: the manifest names
+  > them once the last chunk is stored, and reads unfinished until then (:meth:`_start_over`). Without them
+  > the manifest names no document, and no start reuses the index for a selection. A build that fails before
+  > its first chunks are embedded changes nothing: the earlier index and its manifest stay whole.
 
 - **check_compatible**(`self, embedding_label: str`) -> `None`
-  > Refuse to reuse an index built with another embedding model (its vectors are not comparable).
+  > Refuse to reuse an index built with another embedding model (its vectors are not comparable), and one that
+  > no manifest describes or that a build left unfinished: nothing says what such an index holds.
 
 - **similarity_search**(`self, query: str, k: int, sources: ComplexType`) -> `list[Document]`
   > No description available.
@@ -1477,6 +1585,13 @@ objects with complete metadata (source, filename, page, total_pages).
   >
   > Returns:
   >     Aggregated list of Document objects from all discovered PDFs.
+
+- **pdf_files**(`self, recursive: bool`) -> `list[Path]`
+  > The PDF files of the initialized path, in the order they are read: the file itself, or the PDFs of the
+  > directory (and of its subdirectories when ``recursive``), sorted. An empty list when the path does not exist.
+  >
+  > The one list of what ``load`` reads: a caller that needs each file as it reads it (its size and date, for
+  > the index's manifest) walks this list and calls ``load_single_pdf``.
 
 ---
 
@@ -4670,7 +4785,7 @@ The mixin pattern allows splitting a large class into focused modules
 while maintaining a single class interface for existing code._
 
 **Imports**:
-`json`, `logging`, `os`, `re`, `pathlib.Path`, `pandas`, `rapidfuzz.process`, `core.workspace.UserScope`, `manage.ai_payload.OLLAMA`, `manage.ai_payload.column_profile`, `manage.ai_payload.document_name`, `manage.ai_payload.frequent_values`, `manage.ai_payload.provider_label`, `manage.ai_payload.recipient`, `manage.ai_payload.safe_stats`, `manage.ai_payload.server_recipient`, `manage.ai_payload.store_recipient`, `manage.ai_payload.taxonomy_for_prompt`, `manage.rag.providers.AI_PROVIDERS`, `manage.rag.providers.cloud_providers`, `manage.rag.providers.declared`, `manage.rag.providers.default_models`, `manage.rag.providers.default_provider`, `manage.rag.providers.embedding_providers`, `manage.rag.providers.server_key`, `manage.server_addresses.ADDRESS_REMOVED`, `prompts.anomaly_criteria_prompt`, `prompts.context_analysis`, `prompts.refine_taxonomy`, `prompts.wise_enrichment`, `utils.llm_utils.ProviderError`, `utils.llm_utils.StructuredOutputHelper`, `utils.llm_utils.clean_json_response`, `utils.llm_utils.parse_json_safe`, `utils.llm_utils.provider_error`, `utils.logging_config.audit_logger`, `utils.logging_config.redact_secrets`, `utils.logging_config.single_line`, `rag_computed_vars.ComputedVarsMixin`, `rag_documents.DocumentsMixin`, `rag_taxonomy.TaxonomyMixin`
+`json`, `logging`, `os`, `re`, `collections.abc.Iterable`, `collections.abc.Sequence`, `pathlib.Path`, `pandas`, `rapidfuzz.process`, `core.workspace.UserScope`, `manage.ai_payload.OLLAMA`, `manage.ai_payload.column_profile`, `manage.ai_payload.document_name`, `manage.ai_payload.frequent_values`, `manage.ai_payload.provider_label`, `manage.ai_payload.recipient`, `manage.ai_payload.safe_stats`, `manage.ai_payload.server_recipient`, `manage.ai_payload.store_recipient`, `manage.ai_payload.taxonomy_for_prompt`, `manage.rag.providers.AI_PROVIDERS`, `manage.rag.providers.cloud_providers`, `manage.rag.providers.declared`, `manage.rag.providers.default_models`, `manage.rag.providers.default_provider`, `manage.rag.providers.embedding_providers`, `manage.rag.providers.server_key`, `manage.server_addresses.ADDRESS_REMOVED`, `prompts.anomaly_criteria_prompt`, `prompts.context_analysis`, `prompts.refine_taxonomy`, `prompts.wise_enrichment`, `utils.llm_utils.ProviderError`, `utils.llm_utils.StructuredOutputHelper`, `utils.llm_utils.clean_json_response`, `utils.llm_utils.parse_json_safe`, `utils.llm_utils.provider_error`, `utils.logging_config.audit_logger`, `utils.logging_config.redact_secrets`, `utils.logging_config.single_line`, `rag_computed_vars.ComputedVarsMixin`, `rag_documents.DocumentsMixin`, `rag_taxonomy.TaxonomyMixin`
 
 ### class `RAGManager` (rag_manager.py)
 
@@ -4896,6 +5011,39 @@ Server-configured API key for a cloud provider (the setting it declares); used o
 - **Returns**: `bool`
 
 A provider that answers but has no embedding API (Claude): another provider embeds the documents.
+
+### def `_pdfs_to_read` (rag_manager.py)
+
+- **Arguments**: `loader: PDFDocumentLoader, documents_dir: ComplexType, selected_files: ComplexType`
+
+- **Returns**: `list[Path]`
+
+The PDFs a start reads. A selection: each name where the library's folder first holds it (the folder itself
+before its subfolders); a name it holds nowhere is left out. No selection (None): every PDF of the folder and
+of its subfolders.
+
+Settings looks a selected name up in the library's folder itself, where the library lists its PDFs
+(``app_pages.rag_sidebar._reuses``): the file found here first is that one.
+
+### def `_read_pdfs` (rag_manager.py)
+
+- **Arguments**: `loader: PDFDocumentLoader, paths: Iterable[Path]`
+
+- **Returns**: `tuple[ComplexType]`
+
+The pages of these PDFs that hold text, and each PDF that gave some as it was when it was read (its name, size
+and date): the index is reused only for documents that are still those.
+
+A file's stamp is taken before the file is read: one replaced while it is read then differs from its stamp at
+the next start, and is read again. A file that can no longer be reached is left out, as one without text is.
+
+### def `_rebuild_said` (rag_manager.py)
+
+- **Arguments**: `engine: str, existing: bool, renamed: bool, differs: ComplexType`
+
+- **Returns**: `str`
+
+The step a start reports as it builds the index: for an index that exists, why it is not reused.
 
 ---
 
