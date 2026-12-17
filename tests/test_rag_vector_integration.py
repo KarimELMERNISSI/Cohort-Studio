@@ -1,6 +1,8 @@
 """RAGManager end to end on both vector databases: build, chat on one document, reuse, rebuild after a change of
-the library, embedding guard, the selection of the documents to index."""
+the library, embedding guard, the selection of the documents to index, and what a start reuses: an index built to
+its end from the documents of that start as they are now, and no other."""
 
+import json
 import os
 from pathlib import Path
 
@@ -12,8 +14,10 @@ from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
 import manage.rag_manager as rm
 import utils.data_paths as dp
-from manage.vectorstores.qdrant_index import release_clients
-from tests.test_vectorstores import WordHashEmbeddings
+from manage.rag.document_loader import PDFDocumentLoader
+from manage.vectorstores import ChunkRow, DocumentStamp, Mismatch
+from manage.vectorstores.qdrant_index import QdrantIndex, release_clients
+from tests.test_vectorstores import CutShort, WordHashEmbeddings
 
 # the fixture replaces it; one test needs it back
 ANALYSE_CONTEXT = rm.RAGManager._analyze_global_context
@@ -31,20 +35,42 @@ TEXTS = {
 
 
 class FakeLoader:
-    """Stands for PDFDocumentLoader: one Document per page, ``source`` is the file path."""
+    """Stands for PDFDocumentLoader. The library is the PDFs its folder holds, as for the loader itself; what each
+    one says is ``TEXTS`` (one Document per page, ``source`` is the file path), and a file ``TEXTS`` does not name
+    holds no text, as a scan of pages does."""
 
     def __init__(self, directory: str) -> None:
         self.directory = directory
 
-    def load(self, recursive: bool = True) -> list[Document]:
+    def pdf_files(self, recursive: bool = True) -> list[Path]:
+        return sorted(Path(self.directory).glob("**/*.pdf" if recursive else "*.pdf"))
+
+    def load_single_pdf(self, path: str | Path) -> list[Document]:
         return [
-            Document(text, metadata={"source": os.path.join(self.directory, name), "page": page})
-            for name, pages in TEXTS.items()
-            for page, text in enumerate(pages, start=1)
+            Document(text, metadata={"source": str(path), "page": page})
+            for page, text in enumerate(TEXTS.get(Path(path).name, []), start=1)
         ]
 
-    def load_single_pdf(self, path: str) -> list[Document]:
-        return [d for d in self.load() if d.metadata["source"] == path]
+    def load(self, recursive: bool = True) -> list[Document]:
+        return [page for path in self.pdf_files(recursive) for page in self.load_single_pdf(path)]
+
+
+class StockedLoader(FakeLoader):
+    """The stand-in over a folder that holds the library's files: each is written when the folder is first read,
+    and left as it is afterwards. For the tests that start an engine and do not look at its library."""
+
+    def __init__(self, directory: str) -> None:
+        super().__init__(directory)
+        for name in TEXTS:
+            if not (path := Path(directory, name)).exists():
+                path.write_text(f"%PDF {name}", encoding="utf-8")
+
+
+def _put(manager, name: str, content: str = "") -> Path:
+    """A PDF of the library, written now: its bytes stand for the file, ``TEXTS`` for what it says."""
+    path = Path(manager.documents_dir, name)
+    path.write_text(content or f"%PDF {name}", encoding="utf-8")
+    return path
 
 
 @pytest.fixture
@@ -54,6 +80,9 @@ def manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("CMP_QDRANT_URL", raising=False)
     docs = tmp_path / "docs"
     docs.mkdir()
+    # the library's files: the engine reads each one's size and date before its text
+    for name in TEXTS:
+        (docs / name).write_text(f"%PDF {name}", encoding="utf-8")
     embeddings = WordHashEmbeddings()
     monkeypatch.setattr(rm, "PDFDocumentLoader", FakeLoader)
     monkeypatch.setattr(
@@ -84,6 +113,7 @@ def _init(
     reuse: bool,
     embedding: str = "nomic-embed-text:latest",
     files: list[str] | None = None,
+    progress=None,
 ):
     return manager.initialize_system(
         provider="ollama",
@@ -92,6 +122,7 @@ def _init(
         use_existing_db=reuse,
         vector_engine=engine,
         selected_files=files,
+        progress_callback=progress,
     )
 
 
@@ -165,6 +196,7 @@ def test_an_index_is_rebuilt_when_the_library_changes(
     assert ok, message
 
     monkeypatch.setitem(TEXTS, "anaemia.pdf", ["Haemoglobin below 13 g/dL defines anaemia in men"])
+    _put(manager, "anaemia.pdf")
     calls = manager.embeddings_used.calls
     ok, message = _init(manager, engine, reuse=True)  # a document added: rebuilt, not reused
     assert ok, message
@@ -173,22 +205,16 @@ def test_an_index_is_rebuilt_when_the_library_changes(
     assert manager.vector_store.manifest.documents == ("anaemia.pdf", "bmi.pdf", "kidney.pdf")
 
     monkeypatch.delitem(TEXTS, "bmi.pdf")
+    Path(manager.documents_dir, "bmi.pdf").unlink()
     ok, message = _init(manager, engine, reuse=True)  # a document removed: rebuilt without it
     assert ok, message
     assert manager.vector_store.count() == 3
     assert manager.vector_store.manifest.documents == ("anaemia.pdf", "kidney.pdf")
 
 
-def _library(manager) -> None:
-    """The library's files: the engine looks a selected name up in the documents' folder."""
-    for name in TEXTS:
-        Path(manager.documents_dir, name).touch()
-
-
 def test_a_selection_indexes_its_documents_only(manager) -> None:
     """Settings gives the engine the names selected under "Documents to index": these are indexed and no other,
     and a start with another selection rebuilds the index. No selection (None) is the whole library."""
-    _library(manager)
     ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf"])
     assert ok, message
     assert manager.vector_store.manifest.documents == ("kidney.pdf",)
@@ -210,7 +236,6 @@ def test_an_empty_selection_starts_nothing_and_leaves_the_engine_as_it_was(
     selection: it loaded the whole library and had each PDF embedded, the documents the user had set aside
     among them. It starts nothing: no document is read, no server is asked and no connector is built, and the
     engine that runs keeps its index and its connections."""
-    _library(manager)
     ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf"])
     assert ok, message
     running = (manager.vector_store, manager.llm)
@@ -249,9 +274,7 @@ def test_a_selection_without_text_is_told_from_a_library_without_one(
 ) -> None:
     """A start that finds no text to index says which it was: the documents selected (none found, or none that
     holds text), or a library without a PDF. Each sentence names the page's own places, and no folder."""
-    _library(manager)
     monkeypatch.setattr(rm.PDFDocumentLoader, "load_single_pdf", lambda self, path: [])
-    monkeypatch.setattr(rm.PDFDocumentLoader, "load", lambda self, recursive=True: [])
     ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf", "gone.pdf"])
     assert not ok and message.startswith("No text could be read from the selected documents")
     ok, other = _init(manager, "lancedb", reuse=False, files=None)
@@ -259,3 +282,422 @@ def test_a_selection_without_text_is_told_from_a_library_without_one(
     for said in (message, other):
         assert "Document library" in said and "DOCUMENTS" not in said
         assert str(manager.documents_dir) not in said
+
+
+# ---------------------------------------------------------------- what a start reuses
+
+PROTOCOL = [f"Confidential protocol amendment {i}: participant code PX{i:03d}" for i in range(20)]
+ENGINES = pytest.mark.parametrize("engine", ["lancedb", "qdrant"])
+
+
+def _steps(into: list[str]):
+    """A progress callback that keeps the steps a start reports."""
+    return lambda percent, message: into.append(message)
+
+
+def _sources(manager, question: str) -> set[str]:
+    """The documents whose passages the index gives for a question, among all it holds."""
+    hits = manager.vector_store.similarity_search(question, k=50)
+    return {os.path.basename(d.metadata["source"]) for d in hits}
+
+
+def _stops_half_way(manager, engine: str, monkeypatch: pytest.MonkeyPatch, *, cut: bool) -> None:
+    """A start with the protocol and the kidney paper that stores its first batch (16 passages of the protocol),
+    then stops: the embedding provider fails at the second batch, or the run is cut short at the progress bar, as
+    a click on the page does while the engine starts."""
+    monkeypatch.setattr("manage.vectorstores.document_index.time.sleep", lambda seconds: None)
+    files = ["protocol.pdf", "kidney.pdf"]
+    if cut:
+
+        def at_the_bar(percent: int, message: str) -> None:
+            if message.startswith("Embedding chunks"):
+                raise CutShort
+
+        with pytest.raises(CutShort):
+            _init(manager, engine, reuse=True, files=files, progress=at_the_bar)
+    else:
+        embed, done = manager.embeddings_used.embed_documents, manager.embeddings_used.calls
+
+        def limited(texts: list[str]) -> list[list[float]]:
+            # the second batch of this start, and each attempt at it
+            if manager.embeddings_used.calls > done:
+                raise RuntimeError("429 rate limited")
+            return embed(texts)
+
+        with monkeypatch.context() as provider:
+            provider.setattr(manager.embeddings_used, "embed_documents", limited)
+            ok, message = _init(manager, engine, reuse=True, files=files)
+        assert not ok and "Embedding failed for chunks 17-22" in message
+    assert not manager.initialized
+
+
+@ENGINES
+@pytest.mark.parametrize("cut", [False, True], ids=["provider fails", "run cut short"])
+def test_a_start_that_stops_half_way_leaves_nothing_the_next_start_reuses(
+    manager, engine: str, cut: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The index held the kidney paper. A start with the protocol too stopped after its first batch: the index
+    then held passages of the protocol, under the manifest of the index before it. The next start, with the
+    protocol set aside and "Reuse the existing index" on, took that index for the kidney paper's, and answered a
+    question on the kidney paper from the protocol. It is rebuilt: no passage of the protocol is left."""
+    monkeypatch.setitem(TEXTS, "protocol.pdf", PROTOCOL)
+    _put(manager, "protocol.pdf")
+    ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"])
+    assert ok, message
+
+    _stops_half_way(manager, engine, monkeypatch, cut=cut)
+    release_clients()  # as a new session finds the workspace
+    folder = Path(dp.get_vectors_dir()) / engine
+    left = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    assert (left["complete"], left["documents"], left["stamps"]) == (False, [], [])
+
+    steps: list[str] = []
+    calls = manager.embeddings_used.calls
+    ok, message = _init(manager, engine, reuse=True, files=["kidney.pdf"], progress=_steps(steps))
+    assert ok, message
+    assert f"An earlier start left the {engine} index unfinished: rebuilding it..." in steps
+    assert manager.embeddings_used.calls > calls and manager.vector_store.count() == 2
+    assert _sources(manager, "Confidential protocol amendment participant code") == {"kidney.pdf"}
+    built = manager.vector_store.manifest
+    assert built.complete and built.documents == ("kidney.pdf",)
+
+    calls = manager.embeddings_used.calls
+    ok, message = _init(manager, engine, reuse=True, files=["kidney.pdf"])  # whole again: reused
+    assert ok and manager.embeddings_used.calls == calls, message
+
+
+@ENGINES
+def test_a_document_replaced_under_its_name_is_indexed_again(
+    manager, engine: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The index was reused whenever the names of the documents were those it was built from: a PDF replaced by
+    another of the same name (a corrected version, without participant codes) was still answered from the text
+    of the one before. The index keeps each document's size and date, and is rebuilt when one differs."""
+    monkeypatch.setitem(
+        TEXTS, "kidney.pdf", ["Kidney paper, first version: participant code PX007 had stage 3"]
+    )
+    path = _put(manager, "kidney.pdf", "%PDF first version")
+    steps: list[str] = []
+    ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    assert manager.vector_store.manifest.stamps == (DocumentStamp.of(path),)
+
+    calls = manager.embeddings_used.calls
+    ok, message = _init(manager, engine, reuse=True, files=["kidney.pdf"], progress=_steps(steps))
+    # the same file: reused, nothing embedded
+    assert ok and manager.embeddings_used.calls == calls, message
+    assert f"Loading the existing {engine} index..." in steps
+
+    # another file under the same name
+    monkeypatch.setitem(TEXTS, "kidney.pdf", ["Kidney paper, corrected: staging uses eGFR"])
+    _put(manager, "kidney.pdf", "%PDF corrected version, another size")
+    steps.clear()
+    ok, message = _init(manager, engine, reuse=True, files=["kidney.pdf"], progress=_steps(steps))
+    assert ok, message
+    assert f"The documents changed since the {engine} index was built: rebuilding it..." in steps
+    assert manager.embeddings_used.calls > calls
+    stored = manager.vector_store.similarity_search("participant code PX007 stage", k=10)
+    assert [d.page_content for d in stored] == ["Kidney paper, corrected: staging uses eGFR"]
+
+    # the same size, written at another time: read again too
+    calls = manager.embeddings_used.calls
+    stamp = DocumentStamp.of(path)
+    os.utime(path, ns=(stamp.modified_ns + 3_000_000_000, stamp.modified_ns + 3_000_000_000))
+    assert DocumentStamp.of(path).size == stamp.size
+    ok, message = _init(manager, engine, reuse=True, files=["kidney.pdf"])
+    assert ok and manager.embeddings_used.calls > calls, message
+    assert manager.vector_store.manifest.stamps == (DocumentStamp.of(path),)
+
+
+@ENGINES
+def test_an_index_built_by_an_earlier_version_is_rebuilt_once(manager, engine: str) -> None:
+    """An earlier version's manifest names the documents and nothing more: it cannot say that they are still those,
+    and its index may be one that a start left half-way. The first start rebuilds it, and says why; the next
+    reuses the index that start built."""
+    ok, message = _init(manager, engine, reuse=False)
+    assert ok, message
+    release_clients()
+    path = Path(dp.get_vectors_dir()) / engine / "manifest.json"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    earlier = {k: v for k, v in stored.items() if k not in ("stamps", "complete")} | {"version": 1}
+    path.write_text(json.dumps(earlier), encoding="utf-8")
+
+    steps: list[str] = []
+    calls = manager.embeddings_used.calls
+    ok, message = _init(manager, engine, reuse=True, progress=_steps(steps))
+    assert ok, message
+    said = f"The {engine} index was built before each document's size and date were kept: rebuilding it once..."
+    assert said in steps and manager.embeddings_used.calls > calls
+    built = manager.vector_store.manifest
+    assert built.version == 2 and built.complete and len(built.stamps) == 2
+
+    steps.clear()
+    calls = manager.embeddings_used.calls
+    ok, message = _init(manager, engine, reuse=True, progress=_steps(steps))
+    assert ok and manager.embeddings_used.calls == calls, message
+    assert f"Loading the existing {engine} index..." in steps
+
+
+def test_a_document_without_text_is_not_one_the_index_was_built_from(
+    manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A selected PDF that holds no text gives the index nothing: the manifest does not name it, and a start with
+    the same selection reuses the index. Once it holds text, the index is rebuilt with it."""
+    _put(manager, "scan.pdf")
+    # one with text, one without, one the library does not hold
+    files = ["kidney.pdf", "scan.pdf", "gone.pdf"]
+    ok, message = _init(manager, "lancedb", reuse=False, files=files)
+    assert ok, message
+    assert manager.vector_store.manifest.documents == ("kidney.pdf",)
+    calls = manager.embeddings_used.calls
+    ok, message = _init(manager, "lancedb", reuse=True, files=files)
+    assert ok and manager.embeddings_used.calls == calls, message
+
+    monkeypatch.setitem(TEXTS, "scan.pdf", ["The scan, read at last: haemoglobin below 13 g/dL"])
+    ok, message = _init(manager, "lancedb", reuse=True, files=files)
+    assert ok and manager.embeddings_used.calls > calls, message
+    assert manager.vector_store.manifest.documents == ("kidney.pdf", "scan.pdf")
+
+
+def test_a_file_replaced_while_it_is_read_is_read_again_at_the_next_start(
+    manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document's size and date are taken before its text is read. A file replaced in between is then indexed
+    under the stamp of the file before it: the next start finds another file than the manifest names, and reads
+    it. Taken after the read, the stamp would be the new file's, over the old text."""
+    path = Path(manager.documents_dir, "kidney.pdf")
+    before = DocumentStamp.of(path)
+    read = FakeLoader.load_single_pdf
+
+    def replaced_meanwhile(self, file) -> list[Document]:
+        pages = read(self, file)
+        if Path(file).name == "kidney.pdf" and DocumentStamp.of(path) == before:
+            path.write_text(
+                "%PDF another file, put there while the first was read", encoding="utf-8"
+            )
+        return pages
+
+    monkeypatch.setattr(FakeLoader, "load_single_pdf", replaced_meanwhile)
+    ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    assert manager.vector_store.manifest.stamps == (before,) != (DocumentStamp.of(path),)
+    calls = manager.embeddings_used.calls
+    ok, message = _init(manager, "lancedb", reuse=True, files=["kidney.pdf"])
+    assert ok and manager.embeddings_used.calls > calls, message
+    assert manager.vector_store.manifest.stamps == (DocumentStamp.of(path),)
+
+
+def test_a_file_that_cannot_be_reached_is_left_out(
+    manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file whose size and date cannot be read (removed or locked since the folder was listed) is not read: the
+    index is built from the others, and its manifest does not name it."""
+    of, load = DocumentStamp.of, FakeLoader.load_single_pdf
+    read: list[str] = []
+
+    def loaded(self, file) -> list[Document]:
+        read.append(Path(file).name)
+        return load(self, file)
+
+    def unreachable(cls, path: Path) -> DocumentStamp | None:
+        return None if path.name == "bmi.pdf" else of(path)
+
+    monkeypatch.setattr(FakeLoader, "load_single_pdf", loaded)
+    monkeypatch.setattr(DocumentStamp, "of", classmethod(unreachable))
+    ok, message = _init(manager, "lancedb", reuse=False)
+    assert ok, message
+    assert read == ["kidney.pdf"]
+    assert manager.vector_store.manifest.documents == ("kidney.pdf",)
+
+
+@ENGINES
+def test_an_index_whose_manifest_is_gone_is_rebuilt(manager, engine: str) -> None:
+    """Passages under no manifest: nothing says which documents they come from, so no start reuses them."""
+    ok, message = _init(manager, engine, reuse=False)
+    assert ok, message
+    release_clients()
+    (Path(dp.get_vectors_dir()) / engine / "manifest.json").unlink()
+    steps: list[str] = []
+    calls = manager.embeddings_used.calls
+    ok, message = _init(manager, engine, reuse=True, progress=_steps(steps))
+    assert ok, message
+    assert f"Nothing records what the {engine} index holds: rebuilding it..." in steps
+    assert manager.embeddings_used.calls > calls and manager.vector_store.manifest.complete
+
+
+def test_an_index_named_after_the_account_is_rebuilt_whatever_it_holds(
+    manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An earlier version named a server's collection after the account, and stored the paths of the PDFs in it. A
+    start never reuses such an index, even one whose manifest names the documents of that start as they are now:
+    it is rebuilt under a new name, and the step says so. The backend says which index is one: stood for here."""
+    ok, message = _init(manager, "qdrant", reuse=False)
+    assert ok, message
+    monkeypatch.setattr(QdrantIndex, "named_after_account", property(lambda self: True))
+    steps: list[str] = []
+    calls = manager.embeddings_used.calls
+    ok, message = _init(manager, "qdrant", reuse=True, progress=_steps(steps))
+    assert ok, message
+    said = "The index on the server was named after your account: rebuilding it under a new name..."
+    assert said in steps and manager.embeddings_used.calls > calls
+
+
+def test_a_start_says_why_it_builds_the_index() -> None:
+    """One sentence per reason, in the order a start weighs them: nothing to reuse; an index on a server that was
+    named after the account, rebuilt whatever it holds; then what its manifest says."""
+    said = rm._rebuild_said
+    assert said("lancedb", False, False, None) == "Building the lancedb index..."
+    assert said("qdrant", False, True, Mismatch.CHANGED) == "Building the qdrant index..."
+    renamed = (
+        "The index on the server was named after your account: rebuilding it under a new name..."
+    )
+    assert (
+        said("qdrant", True, True, None)
+        == renamed
+        == said("qdrant", True, True, Mismatch.UNFINISHED)
+    )
+    unfinished = "An earlier start left the qdrant index unfinished: rebuilding it..."
+    assert said("qdrant", True, False, Mismatch.UNFINISHED) == unfinished
+    earlier = "The lancedb index was built before each document's size and date were kept: rebuilding it once..."
+    assert said("lancedb", True, False, Mismatch.EARLIER) == earlier
+    missing = "Nothing records what the lancedb index holds: rebuilding it..."
+    assert said("lancedb", True, False, Mismatch.MISSING) == missing
+    changed = "The documents changed since the lancedb index was built: rebuilding it..."
+    assert said("lancedb", True, False, Mismatch.CHANGED) == changed
+    altered = (
+        "The qdrant index no longer holds the number of chunks its build stored: rebuilding it..."
+    )
+    assert said("qdrant", True, False, Mismatch.ALTERED) == altered
+
+
+@ENGINES
+def test_an_index_that_no_longer_holds_what_its_build_stored_is_rebuilt(
+    manager, engine: str
+) -> None:
+    """A manifest counts the chunks its build stored. An index that holds another number was added to, cut or
+    emptied since (a start of an earlier version that stops half-way keeps the manifest it found): the manifest
+    no longer describes it. A start rebuilds it, though each document is still the one the manifest names."""
+    ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    text = "Confidential protocol amendment 1: participant code PX001"
+    stray = ChunkRow(
+        id="a passage no manifest names",
+        text=text,
+        vector=manager.embeddings_used.embed_query(text),
+        source="protocol.pdf",
+        page=1,
+        metadata={"source": "protocol.pdf", "page": 1},
+    )
+    manager.vector_store.backend.add([stray])
+    assert manager.vector_store.count() == 3 and manager.vector_store.manifest.chunks == 2
+    assert "protocol.pdf" in _sources(manager, "Confidential protocol amendment participant code")
+
+    steps: list[str] = []
+    calls = manager.embeddings_used.calls
+    ok, message = _init(manager, engine, reuse=True, files=["kidney.pdf"], progress=_steps(steps))
+    assert ok, message
+    said = f"The {engine} index no longer holds the number of chunks its build stored: rebuilding it..."
+    assert said in steps
+    assert manager.embeddings_used.calls > calls and manager.vector_store.count() == 2
+    assert _sources(manager, "Confidential protocol amendment participant code") == {"kidney.pdf"}
+
+    calls = manager.embeddings_used.calls
+    ok, message = _init(manager, engine, reuse=True, files=["kidney.pdf"])  # whole again: reused
+    assert ok and manager.embeddings_used.calls == calls, message
+
+
+@ENGINES
+def test_a_start_that_does_not_reuse_the_index_builds_it_again(manager, engine: str) -> None:
+    """With "Reuse the existing index" off, a start builds the index again, even one built to its end from the
+    same documents as they are now. It is the way to rebuild that the texts give: after a file was put back with
+    its size and date, and for another embedding model."""
+    ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    built = manager.vector_store.manifest
+
+    steps: list[str] = []
+    calls = manager.embeddings_used.calls
+    ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"], progress=_steps(steps))
+    assert ok, message
+    assert f"Building the {engine} index..." in steps
+    assert f"Loading the existing {engine} index..." not in steps
+    assert manager.embeddings_used.calls > calls and manager.vector_store.count() == 2
+    assert manager.vector_store.manifest.stamps == built.stamps
+
+    # another embedding model: refused over the index as it is, then built under the new name
+    # by a start that does not reuse the index
+    other = "mxbai-embed-large:latest"
+    ok, message = _init(manager, engine, reuse=True, files=["kidney.pdf"], embedding=other)
+    assert not ok and "built with ollama:nomic-embed-text:latest" in message
+    ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"], embedding=other)
+    assert ok, message
+    assert manager.vector_store.manifest.embedding == f"ollama:{other}"
+
+
+def test_a_library_without_a_selection_is_read_with_its_subfolders(
+    manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No selection is the whole library: the PDFs of its folder and of its subfolders, each read once and stamped
+    as it was read."""
+    monkeypatch.setitem(TEXTS, "anaemia.pdf", ["Haemoglobin below 13 g/dL defines anaemia in men"])
+    deeper = Path(manager.documents_dir, "haematology")
+    deeper.mkdir()
+    path = deeper / "anaemia.pdf"
+    path.write_text("%PDF anaemia.pdf", encoding="utf-8")
+    ok, message = _init(manager, "lancedb", reuse=False)
+    assert ok, message
+    built = manager.vector_store.manifest
+    assert built.documents == ("anaemia.pdf", "bmi.pdf", "kidney.pdf") and built.chunks == 5
+    assert DocumentStamp.of(path) in built.stamps and len(built.stamps) == 3
+
+
+def test_a_selected_name_is_read_once_where_the_library_lists_it(
+    manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The library lists the PDFs of its own folder, and Settings looks a selected name up there. A file of the
+    same name in a subfolder is another file: the start reads the listed one, once, and the index is built from it
+    alone, under its stamp."""
+    deeper = Path(manager.documents_dir, "drafts")
+    deeper.mkdir()
+    (deeper / "kidney.pdf").write_text("%PDF an earlier draft, of another size", encoding="utf-8")
+    read: list[Path] = []
+    load = FakeLoader.load_single_pdf
+
+    def loaded(self, file) -> list[Document]:
+        read.append(Path(file))
+        return load(self, file)
+
+    monkeypatch.setattr(FakeLoader, "load_single_pdf", loaded)
+    ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    listed = Path(manager.documents_dir, "kidney.pdf")
+    assert read == [listed]
+    assert manager.vector_store.manifest.stamps == (DocumentStamp.of(listed),)
+    assert manager.vector_store.count() == 2
+
+
+def test_the_loader_lists_the_files_it_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real loader's list is what a start stamps and reads: the PDFs of the folder, with those of its
+    subfolders unless told otherwise, in a fixed order; the file itself for a path that is one; nothing for a
+    path that does not exist. ``load`` reads exactly that list."""
+    library = tmp_path / "library"
+    (library / "sub").mkdir(parents=True)
+    for name in ("b.pdf", "a.pdf", "sub/c.pdf", "notes.txt"):
+        (library / name).write_text("%PDF", encoding="utf-8")
+    loader = PDFDocumentLoader(str(library))
+    assert loader.pdf_files() == [library / "a.pdf", library / "b.pdf", library / "sub" / "c.pdf"]
+    assert loader.pdf_files(recursive=False) == [library / "a.pdf", library / "b.pdf"]
+    assert PDFDocumentLoader(str(library / "a.pdf")).pdf_files() == [library / "a.pdf"]
+    assert PDFDocumentLoader(str(tmp_path / "gone")).pdf_files() == []
+
+    read: list[Path] = []
+    monkeypatch.setattr(
+        PDFDocumentLoader, "load_single_pdf", lambda self, path: read.append(Path(path)) or []
+    )
+    loader.load()
+    assert read == loader.pdf_files()
+    read.clear()
+    loader.load(recursive=False)
+    assert read == loader.pdf_files(recursive=False)

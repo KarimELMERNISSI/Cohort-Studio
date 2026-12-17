@@ -25,7 +25,7 @@ def _fake_connectors(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
     import utils.data_paths as dp
-    from tests.test_rag_vector_integration import FakeLoader
+    from tests.test_rag_vector_integration import StockedLoader
     from tests.test_vectorstores import WordHashEmbeddings
 
     def create(cls, **kwargs):
@@ -33,7 +33,7 @@ def _fake_connectors(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
 
     monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path / "data"))
     monkeypatch.delenv("CMP_VECTOR_STORE", raising=False)
-    monkeypatch.setattr(rm, "PDFDocumentLoader", FakeLoader)
+    monkeypatch.setattr(rm, "PDFDocumentLoader", StockedLoader)  # the library's two documents, in its folder
     monkeypatch.setattr(rm.ConnectorFactory, "create_connectors", classmethod(create))
     monkeypatch.setattr(
         rm.RAGManager,

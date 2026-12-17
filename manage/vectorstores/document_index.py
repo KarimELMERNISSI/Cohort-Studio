@@ -28,7 +28,14 @@ from pydantic import ConfigDict
 
 from core.workspace import file_name_of
 
-from .base import BaseVectorIndex, ChunkRow, Hit, IndexManifest, VectorStoreError
+from .base import (
+    BaseVectorIndex,
+    ChunkRow,
+    DocumentStamp,
+    Hit,
+    IndexManifest,
+    VectorStoreError,
+)
 
 ProgressCallback = Callable[[int, int], None]  # (chunks done, chunks total)
 
@@ -117,18 +124,61 @@ class DocumentIndex:
             f"Embedding failed for chunks {first + 1}-{first + len(texts)} after {retries} attempts: {last}"
         )
 
+    def _start_over(self, dim: int, embedding_label: str) -> None:
+        """
+        An empty index in place of the earlier one, under a manifest that reads unfinished until the build ends.
+
+        A start reuses an index on the word of its manifest. So the earlier manifest stops naming its documents
+        before the index is emptied, and the new one names them only once every chunk is stored (:meth:`build`): a
+        build that fails or is cut short in between leaves an index that no start reuses, whatever it then holds.
+        This holds for one build of a place at a time: nothing keeps two builds of one place apart yet.
+
+        The manifest is kept, not deleted, because it says where the index is: on a Qdrant server it is this
+        workspace's word that it built a collection there (``QdrantIndex`` reads it to find an index an earlier
+        version named after the account), and Settings reads it to name a server that is no longer offered. For
+        the same reason none is written before the first index of a place exists: written earlier, it would make
+        the engine take a collection named after the account, perhaps another installation's, for its own, and
+        delete it.
+        """
+        earlier = self.manifest
+        if earlier is not None:
+            self.backend.write_manifest(earlier.emptied())
+        self.backend.reset(dim)
+        self.backend.write_manifest(
+            IndexManifest(
+                engine=self.engine,
+                embedding=embedding_label,
+                dim=dim,
+                chunks=0,
+                location=self.location,  # after the reset: a Qdrant server's new collection
+                complete=False,
+            )
+        )
+
     def build(
         self,
         chunks: Sequence[Document],
         *,
         embedding_label: str,
-        documents: Sequence[str] = (),
+        documents: Sequence[DocumentStamp] = (),
         batch_size: int = 16,
         pause: float = 0.0,
         retries: int = 3,
         progress: ProgressCallback | None = None,
     ) -> IndexManifest:
-        """Embed every chunk and replace the index; returns (and stores) the manifest."""
+        """
+        Embed every chunk and replace the index; returns (and stores) the manifest.
+
+        ``documents`` are the documents the chunks come from, each as it was when it was read: the manifest names
+        them once the last chunk is stored, and reads unfinished until then (:meth:`_start_over`). Without them
+        the manifest names no document, and no start reuses the index for a selection. A build that fails before
+        its first chunks are embedded changes nothing: the earlier index and its manifest stay whole.
+        """
+        # worked out before the first chunk is embedded: an argument that is not a list of stamps sends nothing
+        stamps = tuple(sorted(documents))
+        if not all(isinstance(stamp, DocumentStamp) for stamp in stamps):
+            raise TypeError("documents: one DocumentStamp per document the chunks come from")
+        names = tuple(sorted({stamp.name for stamp in stamps}))
         total = len(chunks)
         dim: int | None = None
         for start in range(0, total, batch_size):
@@ -136,7 +186,7 @@ class DocumentIndex:
             vectors = self._embed([c.page_content for c in batch], retries, start)
             if dim is None:
                 dim = len(vectors[0])
-                self.backend.reset(dim)
+                self._start_over(dim, embedding_label)
             self.backend.add(
                 [
                     ChunkRow(
@@ -156,25 +206,27 @@ class DocumentIndex:
                 time.sleep(pause)
         if dim is None:  # no text at all: an empty index of the right dimension
             dim = len(self.embeddings.embed_query("dimension probe"))
-            self.backend.reset(dim)
+            self._start_over(dim, embedding_label)
         self.backend.optimize()
         manifest = IndexManifest(
             engine=self.engine,
             embedding=embedding_label,
             dim=dim,
             chunks=self.backend.count(),
-            documents=tuple(sorted(set(documents))),
+            documents=names,
             location=self.location,
+            stamps=stamps,
         )
-        self.backend.write_manifest(manifest)
+        self.backend.write_manifest(manifest)  # complete: every chunk is stored
         return manifest
 
     def check_compatible(self, embedding_label: str) -> None:
-        """Refuse to reuse an index built with another embedding model (its vectors are not comparable)."""
+        """
+        Refuse to reuse an index built with another embedding model (its vectors are not comparable), and one that
+        no manifest describes or that a build left unfinished: nothing says what such an index holds.
+        """
         manifest = self.manifest
-        if manifest is None:
-            if self.backend.exists() and self.count() > 0:
-                return  # built before manifests existed: trust it
+        if manifest is None or not manifest.complete:
             raise VectorStoreError("No index to reuse yet: build it from your documents.")
         if manifest.embedding != embedding_label:
             raise VectorStoreError(

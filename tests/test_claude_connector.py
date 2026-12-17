@@ -253,7 +253,7 @@ def test_rag_manager_passes_the_embedding_provider(
 
     import utils.data_paths as dp
     from manage.vectorstores.qdrant_index import release_clients
-    from tests.test_rag_vector_integration import FakeLoader
+    from tests.test_rag_vector_integration import StockedLoader
     from tests.test_vectorstores import WordHashEmbeddings
 
     monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path / "data"))
@@ -264,7 +264,7 @@ def test_rag_manager_passes_the_embedding_provider(
         calls.append(kwargs)
         return FakeListChatModel(responses=["ok"] * 5), WordHashEmbeddings()
 
-    monkeypatch.setattr(rm, "PDFDocumentLoader", FakeLoader)
+    monkeypatch.setattr(rm, "PDFDocumentLoader", StockedLoader)
     monkeypatch.setattr(rm.ConnectorFactory, "create_connectors", classmethod(fake_create))
     monkeypatch.setattr(
         rm.RAGManager,

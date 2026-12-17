@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 import pandas as pd
@@ -98,6 +99,7 @@ def _chat_only(provider: str) -> bool:
 
 # Try importing RAG dependencies
 try:
+    from langchain_core.documents import Document
     from langchain_core.output_parsers import StrOutputParser
     from langchain_core.prompts import ChatPromptTemplate
     from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -110,10 +112,13 @@ try:
     )
     from manage.vectorstores import (
         DocumentIndex,
+        DocumentStamp,
+        Mismatch,
         VectorEngine,
         VectorStoreError,
         VectorStoreSettings,
-        index_matches,
+        embedding_label,
+        index_mismatch,
         open_index,
         probe_machine,
         recommend,
@@ -126,6 +131,62 @@ except ImportError as e:
     MISSING_LIBS_ERROR = str(e)
 
 
+def _pdfs_to_read(
+    loader: PDFDocumentLoader, documents_dir: str | Path, selected_files: Sequence[str] | None
+) -> list[Path]:
+    """
+    The PDFs a start reads. A selection: each name where the library's folder first holds it (the folder itself
+    before its subfolders); a name it holds nowhere is left out. No selection (None): every PDF of the folder and
+    of its subfolders.
+
+    Settings looks a selected name up in the library's folder itself, where the library lists its PDFs
+    (``app_pages.rag_sidebar._reuses``): the file found here first is that one.
+    """
+    if selected_files is None:
+        return list(loader.pdf_files(recursive=True))
+    found: list[Path] = []
+    for file_name in selected_files:
+        for root, _dirs, files in os.walk(documents_dir):
+            if file_name in files:
+                found.append(Path(root, file_name))
+                break
+    return found
+
+
+def _read_pdfs(loader: PDFDocumentLoader, paths: Iterable[Path]) -> tuple[list[Document], list[DocumentStamp]]:
+    """
+    The pages of these PDFs that hold text, and each PDF that gave some as it was when it was read (its name, size
+    and date): the index is reused only for documents that are still those.
+
+    A file's stamp is taken before the file is read: one replaced while it is read then differs from its stamp at
+    the next start, and is read again. A file that can no longer be reached is left out, as one without text is.
+    """
+    pages: list[Document] = []
+    read: list[DocumentStamp] = []
+    for path in paths:
+        stamp = DocumentStamp.of(path)
+        found = loader.load_single_pdf(path) if stamp is not None else []
+        if stamp is not None and found:
+            pages.extend(found)
+            read.append(stamp)
+    return pages, read
+
+
+def _rebuild_said(engine: str, existing: bool, renamed: bool, differs: Mismatch | None) -> str:
+    """The step a start reports as it builds the index: for an index that exists, why it is not reused."""
+    if not existing:  # none yet, an empty one, or "Reuse the existing index" turned off
+        return f"Building the {engine} index..."
+    if renamed:
+        return "The index on the server was named after your account: rebuilding it under a new name..."
+    if differs == Mismatch.UNFINISHED:
+        return f"An earlier start left the {engine} index unfinished: rebuilding it..."
+    if differs == Mismatch.EARLIER:
+        return f"The {engine} index was built before each document's size and date were kept: rebuilding it once..."
+    if differs == Mismatch.MISSING:
+        return f"Nothing records what the {engine} index holds: rebuilding it..."
+    if differs == Mismatch.ALTERED:
+        return f"The {engine} index no longer holds the number of chunks its build stored: rebuilding it..."
+    return f"The documents changed since the {engine} index was built: rebuilding it..."
 
 
 class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
@@ -639,19 +700,10 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
                 return False, f"Documents directory '{self.documents_dir}' created. Please add PDF files."
 
             loader = PDFDocumentLoader(self.documents_dir)
-            if selected_files is not None:  # the selection alone, whatever it holds
-                documents = []
-                for file_name in selected_files:
-                    file_path = None
-                    for root, dirs, files in os.walk(self.documents_dir):
-                        if file_name in files:
-                            file_path = os.path.join(root, file_name)
-                            break
-                    if file_path:
-                        documents.extend(loader.load_single_pdf(file_path))
-            else:
-                documents = loader.load(recursive=True)
-            
+            # the selection alone, whatever it holds; without one, the whole library. ``read`` is each document
+            # that gave text, as it was when it was read: what the index is built from, and reused for
+            documents, read = _read_pdfs(loader, _pdfs_to_read(loader, self.documents_dir, selected_files))
+
             if not documents:
                 if selected_files is not None:  # none of them was found, or none holds text (a scan of its pages)
                     return False, (
@@ -687,7 +739,7 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
             )
             
             # 4. Vector database (engine-agnostic: manage.vectorstores), chosen above
-            embedding_label = f"{embed_provider}:{embedding_model}"
+            label = embedding_label(embed_provider, embedding_model)
             try:
                 backend = open_index(
                     engine,
@@ -697,26 +749,25 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
                     qdrant_api_key=store_key,
                 )
                 index = DocumentIndex(backend, embeddings)
-                # the documents of this initialisation; an index built from other ones (a document added to or
-                # removed from the library, another selection) is rebuilt instead of reused
-                library = sorted({os.path.basename(str(t.metadata.get("source", ""))) for t in texts})
-                existing = use_existing_db and backend.exists() and index.count() > 0
+                # the chunks the index holds now, counted only where a start may reuse it: None where it may not
+                # ("Reuse the existing index" turned off) or where there is no index, and the start then builds one
+                held = index.count() if use_existing_db and backend.exists() else None
+                existing = bool(held)
                 # an index an earlier version built on a server under the account's name, with the paths of the PDFs:
                 # never reused, and its rebuild deletes it
                 renamed = bool(getattr(backend, "named_after_account", False))
-                if existing and not renamed and index_matches(index.manifest, library):
+                # an index is reused only when it was built, to its end, from the documents of this start as they
+                # are now (their names, sizes and dates), and still holds as many chunks as that build stored. Any other
+                # is rebuilt: a document added, removed or replaced, another selection, an index that an earlier
+                # start left half-way (its chunks may be those of a document set aside since), one built before
+                # the sizes and dates were kept, one emptied, cut or added to since
+                differs = index_mismatch(index.manifest, read, held=held)
+                if existing and not renamed and differs is None:
                     if progress_callback: progress_callback(60, f"Loading the existing {engine} index...")
-                    index.check_compatible(embedding_label)
+                    index.check_compatible(label)
                 else:
                     if progress_callback:
-                        changed = (
-                            "The index on the server was named after your account: rebuilding it under a new name"
-                            if existing and renamed
-                            else "The documents changed since the index was built: rebuilding"
-                            if existing
-                            else "Building"
-                        )
-                        progress_callback(60, f"{changed} the {engine} index...")
+                        progress_callback(60, _rebuild_said(engine, existing, renamed, differs))
                     cloud = embed_provider in cloud_providers()  # cloud embedding APIs rate-limit bursts
 
                     def _embedding_progress(done, total):
@@ -725,8 +776,8 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
 
                     index.build(
                         texts,
-                        embedding_label=embedding_label,
-                        documents=library,
+                        embedding_label=label,
+                        documents=read,
                         batch_size=8 if cloud else 16,
                         pause=0.5 if cloud else 0.0,  # cloud embedding APIs rate-limit bursts
                         progress=_embedding_progress,

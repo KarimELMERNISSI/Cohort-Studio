@@ -1,8 +1,11 @@
 """Vector-database connector: LanceDB and Qdrant behave the same behind DocumentIndex; engine recommendation."""
 
 import hashlib
+import json
 import math
+import os
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -12,13 +15,18 @@ from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 
 from manage.vectorstores import (
+    ChunkRow,
     DocumentIndex,
+    DocumentStamp,
     IndexManifest,
     MachineProfile,
+    Mismatch,
     VectorEngine,
     VectorStoreError,
+    embedding_label,
     estimate_chunks,
     index_matches,
+    index_mismatch,
     open_index,
     qdrant_embedded_warnings,
     recommend,
@@ -26,6 +34,11 @@ from manage.vectorstores import (
 from manage.vectorstores.qdrant_index import release_clients
 
 DIM = 64
+
+
+def _stamps(*names: str) -> list[DocumentStamp]:
+    """Documents as a start read them: the same stamp for the same name at each call."""
+    return [DocumentStamp(name, 1_000 + len(name), 1_765_000_000_000_000_000) for name in names]
 
 
 class WordHashEmbeddings(Embeddings):
@@ -84,10 +97,11 @@ def index(request, tmp_path: Path):
 
 def test_build_count_and_manifest(index: DocumentIndex) -> None:
     progress: list[tuple[int, int]] = []
+    documents = _stamps("bmi.pdf", "kidney.pdf", "it's bp.pdf")
     manifest = index.build(
         CHUNKS,
         embedding_label="fake:words",
-        documents=["bmi.pdf", "kidney.pdf", "it's bp.pdf"],
+        documents=documents,
         batch_size=4,
         progress=lambda done, total: progress.append((done, total)),
     )
@@ -95,6 +109,11 @@ def test_build_count_and_manifest(index: DocumentIndex) -> None:
     assert manifest.dim == DIM and manifest.engine == index.engine
     assert progress == [(4, 6), (6, 6)]
     assert index.manifest == manifest  # stored next to the index
+    # built to its end: it names its documents, each as it was read, and is reused for these
+    assert manifest.complete and manifest.version == 2
+    assert manifest.documents == ("bmi.pdf", "it's bp.pdf", "kidney.pdf")
+    assert manifest.stamps == tuple(sorted(documents))
+    assert index_matches(index.manifest, documents)
 
 
 def test_search_finds_the_nearest_chunks(index: DocumentIndex) -> None:
@@ -208,12 +227,308 @@ def test_recommendation_follows_machine_and_library() -> None:
     assert estimate_chunks([2_500_000]) == 1_000
 
 
-def test_an_index_is_reused_only_when_it_holds_the_same_documents() -> None:
-    manifest = IndexManifest(engine="lancedb", embedding="ollama:x", dim=4, chunks=2, documents=("a.pdf", "b.pdf"))
-    assert index_matches(manifest, ["b.pdf", "a.pdf"])
-    assert not index_matches(manifest, ["a.pdf"])  # a document was removed from the library
-    assert not index_matches(manifest, ["a.pdf", "b.pdf", "c.pdf"])  # one was added
-    assert not index_matches(None, ["a.pdf"])  # no index yet
+def test_an_index_is_reused_only_for_the_documents_it_was_built_from() -> None:
+    """Reused when it was built, to its end, from exactly these documents as they are now: their names, their
+    sizes and their dates. Each other case has its own reason, which the start says as it rebuilds."""
+    a, b, c = (DocumentStamp(name, 10 * i, 1_000 * i) for i, name in enumerate(("a.pdf", "b.pdf", "c.pdf"), 1))
+    manifest = IndexManifest(
+        engine="lancedb", embedding="ollama:x", dim=4, chunks=2, documents=("a.pdf", "b.pdf"), stamps=(a, b),
+        built_at="2026-12-01T09:00:00",
+    )  # fmt: skip
+    assert index_matches(manifest, [b, a]) and index_mismatch(manifest, [b, a]) is None
+    assert index_mismatch(manifest, [a]) is Mismatch.CHANGED  # a document was removed from the library
+    assert index_mismatch(manifest, [a, b, c]) is Mismatch.CHANGED  # one was added
+    # one was replaced under its name: another size, or the same size written at another time
+    assert index_mismatch(manifest, [a, replace(b, size=21)]) is Mismatch.CHANGED
+    assert index_mismatch(manifest, [a, replace(b, modified_ns=2_001)]) is Mismatch.CHANGED
+    assert index_mismatch(None, [a]) is Mismatch.MISSING and not index_matches(None, [a])  # no index yet
+    # a build emptied the index and did not reach its end: reused for nothing, not even for no document
+    emptied = manifest.emptied()
+    assert (emptied.documents, emptied.stamps, emptied.complete, emptied.chunks) == ((), (), False, 0)
+    assert emptied.location == manifest.location and emptied.engine == manifest.engine
+    # its date is that of the start that empties the index: the start Settings then speaks of
+    assert emptied.built_at > manifest.built_at == "2026-12-01T09:00:00"
+    assert index_mismatch(emptied, [a, b]) is Mismatch.UNFINISHED
+    assert index_mismatch(emptied, []) is Mismatch.UNFINISHED and not index_matches(emptied, [])
+    # a start has counted the index: one that holds another number of chunks than its build stored was emptied,
+    # cut or added to since, and is not reused; the page, which counts nothing, goes by the manifest alone
+    assert index_mismatch(manifest, [a, b], held=2) is None
+    assert index_mismatch(manifest, [a, b], held=3) is index_mismatch(manifest, [a, b], held=1) is Mismatch.ALTERED
+    assert index_mismatch(manifest, [a], held=3) is Mismatch.CHANGED  # the documents are weighed first
+    assert index_mismatch(emptied, [a, b], held=0) is Mismatch.UNFINISHED
+
+
+def test_an_index_built_before_sizes_and_dates_were_kept_is_not_reused() -> None:
+    """An earlier version's manifest names its documents alone: it cannot say that they are still those, so its
+    index is rebuilt once. A manifest that names no version is of the first."""
+    stored = {"engine": "lancedb", "embedding": "ollama:x", "dim": 4, "chunks": 2, "documents": ["a.pdf"]}
+    for earlier in (IndexManifest.from_dict({**stored, "version": 1}), IndexManifest.from_dict(stored)):
+        assert earlier.version == 1 and earlier.complete and earlier.stamps == ()
+        assert earlier.documents == ("a.pdf",)  # still read: the card counts them
+        assert index_mismatch(earlier, _stamps("a.pdf")) is Mismatch.EARLIER
+        assert not index_matches(earlier, [])
+        # emptied by a build of this version, it is written as this version writes an unfinished one
+        left = earlier.emptied()
+        assert (left.version, left.complete, left.chunks) == (2, False, 0)
+        assert index_mismatch(left, _stamps("a.pdf")) is Mismatch.UNFINISHED
+
+
+def test_a_manifest_is_read_by_the_keys_and_the_kinds_of_value_it_stores() -> None:
+    """The keys are stored: each keeps its kind of value. A later version's key is dropped, and a build reached its
+    end only where the file says so: a file of version 2 or later that lacks ``complete`` reads unfinished. A text
+    of digits is not a whole number: the file that holds one is no manifest."""
+    stored = {"engine": "lancedb", "embedding": "ollama:x", "dim": 4, "chunks": 2, "version": 2, "complete": True}
+    for key in ("dim", "chunks", "version"):
+        with pytest.raises(TypeError):
+            IndexManifest.from_dict(stored | {key: str(stored[key])})
+    manifest = IndexManifest.from_dict(stored)
+    assert (manifest.dim, manifest.chunks, manifest.version, manifest.complete) == (4, 2, 2, True)
+    lacking = IndexManifest.from_dict({key: value for key, value in stored.items() if key != "complete"})
+    assert not lacking.complete and index_mismatch(lacking, []) is Mismatch.UNFINISHED
+    later = IndexManifest.from_dict(stored | {"version": 3, "digests": ["0f"]})
+    assert later.version == 3 and later.complete and index_mismatch(later, []) is None
+
+
+def test_the_embedding_model_is_named_in_one_place() -> None:
+    """The engine builds an index under this name and Settings reads it there: "<provider>:<model>"."""
+    assert embedding_label("ollama", "nomic-embed-text:latest") == "ollama:nomic-embed-text:latest"
+    assert embedding_label("gemini", "models/gemini-embedding-2") == "gemini:models/gemini-embedding-2"
+
+
+def test_a_manifest_keeps_each_document_as_it_was_read(tmp_path: Path) -> None:
+    file = tmp_path / "kidney.pdf"
+    file.write_bytes(b"%PDF-1.7 one")
+    stamp = DocumentStamp.of(file)
+    assert stamp == DocumentStamp("kidney.pdf", 12, file.stat().st_mtime_ns)
+    assert DocumentStamp.of(tmp_path / "gone.pdf") is None  # a file that cannot be reached has none
+    manifest = IndexManifest(
+        engine="lancedb", embedding="ollama:x", dim=4, chunks=2, documents=("kidney.pdf",), stamps=(stamp,)
+    )
+    manifest.save(tmp_path / "index")
+    assert IndexManifest.load(tmp_path / "index") == manifest
+    stored = json.loads((tmp_path / "index" / "manifest.json").read_text(encoding="utf-8"))
+    assert stored["stamps"] == [{"name": "kidney.pdf", "size": 12, "modified_ns": stamp.modified_ns}]
+    assert stored["complete"] is True and stored["version"] == 2
+    # written in one step: nothing is left beside it
+    assert [p.name for p in (tmp_path / "index").iterdir()] == ["manifest.json"]
+    # the file written again, with the same bytes: another date, another stamp
+    os.utime(file, ns=(stamp.modified_ns + 5_000_000_000, stamp.modified_ns + 5_000_000_000))
+    assert index_mismatch(manifest, [DocumentStamp.of(file)]) is Mismatch.CHANGED
+
+
+# a manifest that is whole but for its stamps, which the test below completes
+_WITH_STAMPS = '{"engine": "lancedb", "embedding": "e", "dim": 4, "chunks": 1, "stamps": '
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[]",
+        "{",
+        '{"engine": "lancedb"}',
+        '{"engine": "lancedb", "embedding": "e", "dim": 4, "chunks": 1, "stamps": [{"name": "a.pdf"}]}',
+        '{"engine": "lancedb", "embedding": "e", "dim": 4, "chunks": 1, "stamps": ["a.pdf"]}',
+        # a value of another kind than its key's
+        '{"engine": "lancedb", "embedding": "e", "dim": 4, "chunks": 1, "version": null}',
+        '{"engine": "lancedb", "embedding": "e", "dim": 4, "chunks": "many"}',
+        '{"engine": "lancedb", "embedding": "e", "dim": 4, "chunks": 1, "version": 2, "complete": "false"}',
+        '{"engine": "lancedb", "embedding": "e", "dim": 4, "chunks": 1, "complete": null}',
+        '{"engine": "lancedb", "embedding": "e", "dim": 4, "chunks": 1, "documents": "a.pdf"}',
+        '{"engine": "lancedb", "embedding": "e", "dim": 4, "chunks": 1, "documents": [1]}',
+        '{"engine": "lancedb", "embedding": "e", "dim": 4, "chunks": 1, "built_at": 5}',
+        '{"engine": "lancedb", "embedding": ["e"], "dim": 4, "chunks": 1}',
+        # a whole number is one by its kind: not a text of digits, a decimal, a yes or no
+        '{"engine": "lancedb", "embedding": "e", "dim": "4", "chunks": 1}',
+        '{"engine": "lancedb", "embedding": "e", "dim": 4, "chunks": 1.0}',
+        '{"engine": "lancedb", "embedding": "e", "dim": 4, "chunks": true}',
+        '{"engine": "lancedb", "embedding": "e", "dim": 4, "chunks": 1, "version": 2.0}',
+        # numbers that Python's JSON reader accepts and that are no whole number
+        '{"engine": "lancedb", "embedding": "e", "dim": 4, "chunks": Infinity}',
+        '{"engine": "lancedb", "embedding": "e", "dim": 4, "chunks": 1, "version": 1e999}',
+        # a list is one by its kind too: an object would be read by its keys
+        '{"engine": "lancedb", "embedding": "e", "dim": 4, "chunks": 1, "documents": {"a.pdf": 1}}',
+        '{"engine": "lancedb", "embedding": "e", "dim": 4, "chunks": 1, "stamps": {"name": "a.pdf"}}',
+        _WITH_STAMPS + '[{"name": 5, "size": 1, "modified_ns": 1}]}',
+        _WITH_STAMPS + '[{"name": "a.pdf", "size": "1", "modified_ns": 1}]}',
+        _WITH_STAMPS + '[{"name": "a.pdf", "size": 1, "modified_ns": 1.5}]}',
+        # nested deeper than the JSON reader goes (named here: the text is too long for a test's name)
+        pytest.param("[" * 100_000 + "]" * 100_000, id="nested too deep"),
+    ],
+)
+def test_a_manifest_that_cannot_be_read_is_no_manifest(tmp_path: Path, text: str) -> None:
+    """A file that is not a manifest describes no index: nothing is reused on its word, and reading it raises
+    nothing (Settings reads every place's manifest to draw its page). The text "false" under ``complete`` is one:
+    read as a yes or no, it would say that the build reached its end."""
+    (tmp_path / "manifest.json").write_text(text, encoding="utf-8")
+    assert IndexManifest.load(tmp_path) is None
+    assert index_mismatch(IndexManifest.load(tmp_path), []) is Mismatch.MISSING
+
+
+def test_a_manifest_is_replaced_in_one_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A start reuses an index on the word of its manifest, and on a Qdrant server the manifest says where the index
+    is: a write that stops half-way leaves the earlier file whole, never a cut one."""
+    a = DocumentStamp("a.pdf", 10, 1_000)
+    earlier = IndexManifest(engine="lancedb", embedding="ollama:x", dim=4, chunks=2, documents=("a.pdf",), stamps=(a,))
+    earlier.save(tmp_path)
+
+    def fails(source, target) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as disk:
+        disk.setattr("core.workspace.os.replace", fails)
+        with pytest.raises(OSError, match="disk full"):
+            earlier.emptied().save(tmp_path)
+    assert IndexManifest.load(tmp_path) == earlier
+    assert [p.name for p in tmp_path.iterdir()] == ["manifest.json"]  # the part written is not left beside it
+
+
+PROTOCOL = [
+    Document(
+        f"Confidential protocol amendment {i}: participant code PX{i:03d}",
+        metadata={"source": "protocol.pdf", "page": i},
+    )
+    for i in range(1, 7)
+]
+KIDNEY = CHUNKS[2:4]
+
+
+class FailsFrom(WordHashEmbeddings):
+    """Embeds its first batches, then fails at each attempt, as a provider that limits the rate does."""
+
+    def __init__(self, batches: int) -> None:
+        super().__init__()
+        self.batches = batches
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        if self.calls >= self.batches:
+            raise RuntimeError("rate limited")
+        return super().embed_documents(texts)
+
+
+class CutShort(BaseException):
+    """Stands for the end Streamlit gives a run at a click: not an Exception, so nothing on its way catches it."""
+
+
+def _cut(done: int, total: int) -> None:
+    raise CutShort
+
+
+def _half_built(index: DocumentIndex, *, cut: bool) -> None:
+    """A build of the protocol and the kidney paper that stores its first batch (four passages of the protocol),
+    then stops: the provider fails at the second batch, or the run is cut short at the progress bar."""
+    documents = _stamps("kidney.pdf", "protocol.pdf")
+    if cut:
+        with pytest.raises(CutShort):
+            index.build(
+                PROTOCOL + KIDNEY, embedding_label="fake:words", documents=documents, batch_size=4, progress=_cut
+            )
+    else:
+        failing = DocumentIndex(index.backend, FailsFrom(1))
+        with pytest.raises(VectorStoreError, match="Embedding failed for chunks 5-8 after 2 attempts"):
+            failing.build(
+                PROTOCOL + KIDNEY, embedding_label="fake:words", documents=documents, batch_size=4, retries=2
+            )
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["provider fails", "run cut short"])
+def test_a_build_left_half_way_is_reused_by_no_start(
+    index: DocumentIndex, monkeypatch: pytest.MonkeyPatch, cut: bool
+) -> None:
+    """A rebuild empties the index once its first batch is embedded, and wrote the manifest at its end alone: one
+    that stopped in between left the passages of its first batch under the manifest of the index before it, which a
+    start with "Reuse the existing index" then took for that index. The manifest reads unfinished from the moment
+    the index is emptied: no document is named, and nothing reuses it."""
+    monkeypatch.setattr("manage.vectorstores.document_index.time.sleep", lambda seconds: None)
+    kidney = _stamps("kidney.pdf")
+    index.build(KIDNEY, embedding_label="fake:words", documents=kidney)
+    assert index_matches(index.manifest, kidney)
+
+    _half_built(index, cut=cut)
+    left = index.manifest
+    assert left is not None and (left.complete, left.documents, left.stamps, left.chunks) == (False, (), (), 0)
+    assert left.embedding == "fake:words" and left.location == index.location
+    assert index.count() == 4  # the first batch of the build that stopped
+    stored = index.similarity_search("protocol amendment participant code", k=10)
+    assert {d.metadata["source"] for d in stored} == {"protocol.pdf"}
+    assert index_mismatch(left, kidney) is Mismatch.UNFINISHED
+    with pytest.raises(VectorStoreError, match="No index to reuse yet"):
+        index.check_compatible("fake:words")
+
+    again = index.build(KIDNEY, embedding_label="fake:words", documents=kidney)  # the next build is whole again
+    assert again.complete and index.manifest == again and index_matches(index.manifest, kidney)
+    assert index.count() == 2
+    assert {d.metadata["source"] for d in index.similarity_search("protocol amendment", k=10)} == {"kidney.pdf"}
+
+
+def test_a_build_that_fails_before_its_first_chunks_changes_nothing(
+    index: DocumentIndex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The index is emptied once the first batch is embedded: a provider that fails before that leaves the earlier
+    index whole under its manifest, and a start reuses it as before."""
+    monkeypatch.setattr("manage.vectorstores.document_index.time.sleep", lambda seconds: None)
+    kidney = _stamps("kidney.pdf")
+    built = index.build(KIDNEY, embedding_label="fake:words", documents=kidney)
+    failing = DocumentIndex(index.backend, FailsFrom(0))
+    with pytest.raises(VectorStoreError, match="Embedding failed for chunks 1-4"):
+        failing.build(PROTOCOL, embedding_label="fake:words", documents=_stamps("protocol.pdf"), batch_size=4)
+    assert index.manifest == built and index.count() == 2
+    assert index_matches(index.manifest, kidney)
+    index.check_compatible("fake:words")
+
+
+def test_the_list_of_documents_is_emptied_before_the_index(
+    index: DocumentIndex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The manifest stops naming its documents before the index is emptied: a run cut short between the two leaves a
+    whole index that reads unfinished, and is rebuilt; never an emptied index under the list of what it held."""
+    kidney = _stamps("kidney.pdf")
+    built = replace(
+        index.build(KIDNEY, embedding_label="fake:words", documents=kidney), built_at="2026-12-01T09:00:00"
+    )
+    index.backend.write_manifest(built)  # as an index built on an earlier day
+    seen: list[IndexManifest | None] = []
+
+    def cut_at_the_reset(dim: int) -> None:
+        seen.append(index.manifest)
+        raise CutShort
+
+    monkeypatch.setattr(index.backend, "reset", cut_at_the_reset)
+    with pytest.raises(CutShort):
+        index.build(PROTOCOL, embedding_label="fake:words", documents=_stamps("protocol.pdf"), batch_size=4)
+    left = index.manifest
+    assert seen == [left]  # written before the reset, and nothing after it
+    assert left == replace(built.emptied(), built_at=left.built_at)
+    assert left.built_at > built.built_at  # the moment of the start that was cut, not of the index before it
+    assert left.location == built.location and index.count() == 2  # the index itself was not reached
+    assert index_mismatch(left, kidney) is Mismatch.UNFINISHED
+
+
+def test_a_build_given_names_for_its_documents_sends_nothing(index: DocumentIndex) -> None:
+    """The documents of a build are stamps. What it is given is looked at before the first chunk is embedded: a
+    caller's mistake reaches no embedding provider, and leaves the earlier index and its manifest as they were."""
+    kidney = _stamps("kidney.pdf")
+    built = index.build(KIDNEY, embedding_label="fake:words", documents=kidney)
+    embeddings = WordHashEmbeddings()
+    with pytest.raises(TypeError, match="one DocumentStamp per document"):
+        DocumentIndex(index.backend, embeddings).build(
+            PROTOCOL, embedding_label="fake:words", documents=["protocol.pdf"]  # type: ignore[list-item]
+        )
+    assert embeddings.calls == 0
+    assert index.manifest == built and index.count() == 2
+
+
+def test_an_index_that_no_manifest_describes_is_not_reused(index: DocumentIndex) -> None:
+    """Chunks under no manifest (an earlier version's first build that stopped half-way left some): nothing says
+    what they are, and the engine no longer takes them on trust."""
+    index.backend.reset(DIM)
+    index.backend.add(
+        [
+            ChunkRow(id="left", text="left by a build", vector=WordHashEmbeddings().embed_query("left"), source="x.pdf")
+        ]
+    )
+    assert index.count() == 1 and index.manifest is None
+    with pytest.raises(VectorStoreError, match="No index to reuse yet"):
+        index.check_compatible("fake:words")
 
 
 def test_a_server_is_sent_document_names_only(index: DocumentIndex, monkeypatch) -> None:
@@ -254,9 +569,113 @@ def test_each_place_keeps_its_own_manifest(tmp_path: Path, monkeypatch) -> None:
     directory = tmp_path / "vectors" / "qdrant"
     server = "https://a.example.org:6333"
     on_server = DocumentIndex(qi.QdrantIndex.open(directory, username="alice", url=server), WordHashEmbeddings())
-    on_server.build(CHUNKS[:2], embedding_label="fake:A", documents=["bmi.pdf"])
+    on_server.build(CHUNKS[:2], embedding_label="fake:A", documents=_stamps("bmi.pdf"))
     embedded = DocumentIndex(qi.QdrantIndex.open(directory, username="alice"), WordHashEmbeddings())
-    embedded.build(CHUNKS, embedding_label="fake:B", documents=["bmi.pdf", "kidney.pdf", "it's bp.pdf"])
+    embedded.build(CHUNKS, embedding_label="fake:B", documents=_stamps("bmi.pdf", "kidney.pdf", "it's bp.pdf"))
     again = qi.QdrantIndex.open(directory, username="alice", url=server)
     assert (again.manifest().embedding, again.manifest().chunks) == ("fake:A", 2)
     assert (embedded.manifest.embedding, embedded.manifest.chunks) == ("fake:B", len(CHUNKS))
+
+
+SERVER = "https://a.example.org:6333"
+
+
+@pytest.fixture
+def on_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A Qdrant server, stood for by a client in memory: the engine's folder in the workspace, the client, and a
+    way to open the user's index on that server."""
+    from qdrant_client import QdrantClient
+
+    from manage.vectorstores import qdrant_index as qi
+
+    client = QdrantClient(location=":memory:")
+    monkeypatch.setattr(qi, "_client", lambda *, path=None, url=None, api_key=None: client)
+    monkeypatch.setattr("manage.vectorstores.document_index.time.sleep", lambda seconds: None)
+    directory = tmp_path / "vectors" / "qdrant"
+
+    def opened(embeddings: Embeddings | None = None) -> DocumentIndex:
+        backend = qi.QdrantIndex.open(directory, username="alice", url=SERVER)
+        return DocumentIndex(backend, embeddings or WordHashEmbeddings())
+
+    yield directory, client, opened
+    client.close()
+
+
+def _collections(client) -> set[str]:
+    return {c.name for c in client.get_collections().collections}
+
+
+def test_a_first_build_on_a_server_leaves_a_collection_it_did_not_build(on_server) -> None:
+    """Two installations can share a server and a user name. A manifest in the workspace is this installation's
+    word that it built an index there: one written before the first collection exists would make the engine take
+    the collection named after the account for its own, and delete it. None is written before: the other
+    installation's collection stays, whether the build ends or stops half-way."""
+    from qdrant_client import models
+
+    from manage.vectorstores.qdrant_index import server_folder, user_collection
+
+    directory, client, opened = on_server
+    theirs = user_collection("alice")
+    client.create_collection(theirs, vectors_config=models.VectorParams(size=DIM, distance=models.Distance.COSINE))
+    index = opened()
+    _half_built(index, cut=False)
+    assert theirs in _collections(client) and not index.backend.named_after_account
+    left = IndexManifest.load(server_folder(directory, SERVER))
+    assert left is not None and not left.complete  # written once this installation's own collection existed
+    opened().build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))
+    assert theirs in _collections(client) and len(_collections(client)) == 2
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["provider fails", "run cut short"])
+def test_a_build_left_half_way_on_a_server_stays_named_in_the_workspace(on_server, cut: bool) -> None:
+    """A Qdrant server keeps the passages a build stored before it stopped. The workspace still says where: the
+    manifest is kept, unfinished, with the server and the collection that build wrote, so that Settings can name
+    them once the server is no longer offered; the collection of the index before it is deleted, as by any
+    rebuild."""
+    from manage.vectorstores.qdrant_index import server_indexes
+
+    directory, client, opened = on_server
+    kidney = _stamps("kidney.pdf")
+    opened().build(KIDNEY, embedding_label="fake:words", documents=kidney)
+    (before,) = _collections(client)
+    assert [(url, name, m.complete) for url, name, m in server_indexes(directory)] == [(SERVER, before, True)]
+
+    _half_built(opened(), cut=cut)
+    (now,) = _collections(client)  # the collection of the index before is gone
+    assert now != before
+    ((url, name, left),) = server_indexes(directory)
+    assert (url, name) == (SERVER, now) and not left.complete and left.documents == ()
+    index = opened()
+    assert index.count() == 4 and index_mismatch(index.manifest, kidney) is Mismatch.UNFINISHED
+    assert not index.backend.named_after_account
+
+
+def test_an_index_named_after_the_account_is_still_deleted_by_a_build_that_stops(on_server) -> None:
+    """An earlier version named a server's collection after the account, and only its manifest says that this
+    workspace built it (it has no pointer): the manifest is still there when the rebuild empties the index, so the
+    collection is found and deleted, even by a build that then stops half-way. One that fails before its first
+    chunks are embedded leaves it, known as before."""
+    from qdrant_client import models
+
+    from manage.vectorstores.qdrant_index import server_folder, user_collection
+
+    directory, client, opened = on_server
+    earliest = user_collection("alice")
+    client.create_collection(earliest, vectors_config=models.VectorParams(size=DIM, distance=models.Distance.COSINE))
+    folder = server_folder(directory, SERVER)
+    folder.mkdir(parents=True)
+    stored = {
+        "engine": "qdrant", "embedding": "fake:words", "dim": DIM, "chunks": 2, "documents": ["kidney.pdf"],
+        "location": f"{SERVER} ({earliest})", "built_at": "2026-05-04T10:00:00", "version": 1,
+    }  # fmt: skip
+    (folder / "manifest.json").write_text(json.dumps(stored), encoding="utf-8")
+    assert opened().backend.named_after_account
+
+    with pytest.raises(VectorStoreError, match="Embedding failed for chunks 1-4"):
+        opened(FailsFrom(0)).build(PROTOCOL, embedding_label="fake:words", batch_size=4, retries=2)
+    assert _collections(client) == {earliest} and opened().backend.named_after_account
+    assert IndexManifest.load(folder) == IndexManifest.from_dict(stored)  # nothing was touched
+
+    _half_built(opened(), cut=False)
+    assert earliest not in _collections(client) and len(_collections(client)) == 1
+    assert not opened().backend.named_after_account and not IndexManifest.load(folder).complete

@@ -92,15 +92,23 @@ class PDFDocumentLoader:
             logger.warning("The documents folder does not exist: %s", self.path.name)  # its name, not its path
             return []
 
-        if self.path.is_file():
-            return self.load_single_pdf(self.path)
-
         documents: list[Document] = []
-        pattern = "**/*.pdf" if recursive else "*.pdf"
-        pdf_files = sorted(self.path.glob(pattern))
-
-        for pdf_file in pdf_files:
+        for pdf_file in self.pdf_files(recursive):
             file_docs = self.load_single_pdf(pdf_file)
             documents.extend(file_docs)
 
         return documents
+
+    def pdf_files(self, recursive: bool = True) -> list[Path]:
+        """
+        The PDF files of the initialized path, in the order they are read: the file itself, or the PDFs of the
+        directory (and of its subdirectories when ``recursive``), sorted. An empty list when the path does not exist.
+
+        The one list of what ``load`` reads: a caller that needs each file as it reads it (its size and date, for
+        the index's manifest) walks this list and calls ``load_single_pdf``.
+        """
+        if not self.path.exists():
+            return []
+        if self.path.is_file():
+            return [self.path]
+        return sorted(self.path.glob("**/*.pdf" if recursive else "*.pdf"))
