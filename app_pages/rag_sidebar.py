@@ -55,11 +55,14 @@ from manage.server_addresses import (
 )
 from manage.vectorstores import (
     VECTOR_STORES,
+    DocumentStamp,
     IndexManifest,
     MachineProfile,
     VectorEngine,
     VectorStoreSettings,
+    embedding_label,
     estimate_chunks,
+    index_matches,
     probe_machine,
     qdrant_embedded_warnings,
     recommend,
@@ -1536,7 +1539,8 @@ def _vector_card(selected_files: list[str] | None) -> dict:
     adopt_earlier_index(base_dir / "qdrant")  # an earlier version's server index, to its server's folder
     docs_dir = Path(_documents_dir())
     sizes = [(docs_dir / f).stat().st_size for f in (selected_files or []) if (docs_dir / f).exists()]
-    built = [m for m in (IndexManifest.load(base_dir / name) for name in VECTOR_STORES.names()) if m is not None]
+    # the indexes built to their end: one that a start left unfinished says nothing of the library's size
+    built = [m for m in (IndexManifest.load(base_dir / name) for name in VECTOR_STORES.names()) if m is not None and m.complete]
     chunks = max([m.chunks for m in built], default=0) or estimate_chunks(sizes)
     dim = built[0].dim if built else 768
     machine = _machine(str(base_dir))
@@ -1631,16 +1635,24 @@ def _vector_card(selected_files: list[str] | None) -> dict:
         for warning in advice.warnings:
             st.warning(warning, icon=":material/storage:")
         stranded = [
-            (url, collection, built)
-            for url, collection, built in server_indexes(base_dir / "qdrant")
+            (url, collection, left)
+            for url, collection, left in server_indexes(base_dir / "qdrant")
             if not QDRANT_ADDRESSES.offered(url)  # removed by an administrator, or never listed: nothing is sent there
         ]
-        for url, collection, built in stranded:
+        for url, collection, left in stranded:
+            # one that a start left unfinished can hold passages too: it is named like the other, with what it is
+            what, again = (
+                (f"Your index ({left.chunks:,} chunks, built {_day(left.built_at)})", "use it again")
+                if left.complete
+                else (
+                    f"An index that a start of {_day(left.built_at)} left unfinished, with the passages it holds,",
+                    "build it again there",
+                )
+            )
             st.caption(
-                f"Your index ({built.chunks:,} chunks, built {_day(built.built_at)}) is on {_shown(url)}, which this "
-                "list does not offer. To use it again, ask a CohortStudio administrator to add that address, as "
-                f"written here; if it should go instead, ask whoever runs that server to delete the collection "
-                f"{_shown(collection)}."
+                f"{what} is on {_shown(url)}, which this list does not offer. To {again}, ask a CohortStudio "
+                "administrator to add that address, as written here; if it should go instead, ask whoever runs that "
+                f"server to delete the collection {_shown(collection)}."
             )
         if leftover := unrecorded_collection(base_dir / "qdrant"):
             st.caption(
@@ -1651,7 +1663,16 @@ def _vector_card(selected_files: list[str] | None) -> dict:
         # the index of the place in use: a Qdrant server's is kept in a folder of its own
         on_server = engine == VectorEngine.QDRANT and qdrant_url
         manifest = IndexManifest.load(server_folder(base_dir / engine, qdrant_url) if on_server else base_dir / engine)
-        if manifest is not None:
+        if manifest is not None and not manifest.complete:
+            # a build emptied the index and did not reach its end: what it holds is not what a start asks for. On a
+            # server, what it holds stays there until a build with that server replaces its collection
+            kept = " Until then, the passages it holds stay on the Qdrant server." if on_server else ""
+            st.caption(
+                f":material/inventory_2: Index: unfinished. A start of {_day(manifest.built_at)} failed or was cut "
+                "short before the index was complete. It is not reused: Initialise / reindex builds it again from "
+                f"the documents selected.{kept}"
+            )
+        elif manifest is not None:
             st.caption(
                 f":material/inventory_2: Index: {manifest.chunks:,} chunks from {len(manifest.documents)} document(s), "
                 f"embedded with {manifest.embedding} ({manifest.dim} dimensions), built {manifest.built_at[:16].replace('T', ' ')}."
@@ -1663,7 +1684,27 @@ def _vector_card(selected_files: list[str] | None) -> dict:
             )
         else:
             st.caption(":material/inventory_2: No index for this engine yet: initialise the engine to build it.")
-    return {"vector_engine": engine, "qdrant_url": qdrant_url, "qdrant_api_key": qdrant_key}
+    # "index": the manifest of the place in use, as the workspace holds it (the line at the button reads it)
+    return {"vector_engine": engine, "qdrant_url": qdrant_url, "qdrant_api_key": qdrant_key, "index": manifest}
+
+
+def _reuses(index: IndexManifest | None, selected_files: list[str], cfg: dict) -> bool:
+    """
+    Whether a start would find, in the place in use, an index built to its end from the selected documents as
+    they are now (their names, sizes and dates) with the embedding model selected: the index it reuses when
+    "Reuse the existing index" is on. Read from the workspace alone (the manifest, each file's size and date): no
+    request is made, so the page does not know whether the index is still where it was built.
+
+    Where the page cannot tell, it says no, and the line at the button says "indexes": it never says that less is
+    sent than is. So a selected PDF without text counts here, though the engine leaves it out of the index, and a
+    selection that names no embedding model, or no provider at all, matches no index, whatever the engine would
+    then choose.
+    """
+    embedder = str(cfg.get("embedding_provider") or cfg.get("provider") or "").lower()
+    if index is None or index.embedding != embedding_label(embedder, cfg.get("embedding")):
+        return False
+    folder = Path(_documents_dir())
+    return index_matches(index, [stamp for name in selected_files if (stamp := DocumentStamp.of(folder / name))])
 
 
 STOPPED_BY_START = "This start stopped the engine that was running: the AI engine is off until Initialise / reindex succeeds."
@@ -1739,8 +1780,9 @@ def _engine_card(
             value=True,
             key="rag_use_existing_db",
             help="Uses the index already built with the selected vector database and embedding model (faster), when "
-            "it holds the selected documents: after a document is added or removed, the index is rebuilt. Turn it "
-            "off after changing the embedding model.",
+            "it was built from the selected documents as they are now: after a document is added, removed or "
+            "replaced, the index is rebuilt, and so is one that a start left unfinished. Turn it off after changing "
+            "the embedding model.",
             persist_state=PERSIST,
         )
         # a library whose documents are all deselected: the engine starts nothing for it (None: no PDF to select yet)
@@ -1753,7 +1795,15 @@ def _engine_card(
             does.append(f"starts the chat model {preferences.shown(str(cfg['model']))} ({through})")
         if selected_files:  # how many documents: one added is selected at once, and its line is gone by now
             count = "the document" if len(selected_files) == 1 else f"the {len(selected_files)} documents"
-            does.append(f"indexes {count} selected under Document library")
+            if use_existing_db and _reuses(vector.get("index"), selected_files, cfg):
+                # the workspace says so now; whether the index is still there, and still that one (a start in
+                # another tab rebuilds it), is known at the click alone
+                does.append(
+                    f"reuses the index of {count} selected under Document library (built again if it is gone or has "
+                    "changed by then)"
+                )
+            else:
+                does.append(f"indexes {count} selected under Document library")
         if does:
             st.caption(f"Initialise / reindex {' and '.join(does)}.")
         # why the button is greyed, right above it

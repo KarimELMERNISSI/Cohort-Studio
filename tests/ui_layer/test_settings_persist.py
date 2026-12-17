@@ -2637,3 +2637,194 @@ def test_a_silent_ollama_server_is_never_drawn_as_local(
         for c in signed_in.caption
     ), [c.value for c in signed_in.caption][-6:]
     sidebar._runs_at.clear()
+
+
+def _index_built(
+    tmp_path: Path,
+    embedding: str,
+    *names: str,
+    complete: bool = True,
+    folder: Path | None = None,
+    location: str = "",
+) -> None:
+    """The manifest of an index in the user's workspace, built from these documents of the library as they are
+    now, or left unfinished by a start that named none: the LanceDB index's, or that of the Qdrant index kept in
+    ``folder`` (for a server's, ``location`` names the server and its collection)."""
+    from manage.vectorstores import DocumentStamp, IndexManifest
+
+    user = tmp_path / "users" / "persist_user"
+    stamps = [stamp for name in names if (stamp := DocumentStamp.of(user / "documents" / name))]
+    assert len(stamps) == len(names)
+    IndexManifest(
+        engine="qdrant" if folder else "lancedb",
+        embedding=embedding,
+        dim=8,
+        chunks=4 if complete else 0,
+        documents=tuple(sorted(names)),
+        location=location,
+        built_at="2026-12-09T10:32:00",
+        stamps=tuple(sorted(stamps)),
+        complete=complete,
+    ).save(folder or user / "vectors" / "lancedb")
+
+
+def test_the_button_says_when_a_start_reuses_the_index(
+    signed_in: AppTest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With "Reuse the existing index" on and an index built from the selected documents, a click embeds nothing,
+    and the line at the button said "indexes the 2 documents". It says "reuses" where the workspace says that the
+    index was built, to its end, from these documents as they are now with the embedding model selected, and
+    "indexes" in every other case: it never says that less is sent than is."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    import app_pages.rag_sidebar as sidebar
+    import manage.rag.providers.ollama_server as server
+
+    monkeypatch.setattr(sidebar, "_discover_ollama_models", lambda base_url: ["llama-example:3b"])
+    monkeypatch.setattr(server, "runs_at", lambda base_url, model: None)
+    monkeypatch.setattr(server, "remote_models", lambda base_url: {})
+    sidebar._runs_at.clear()
+    sidebar._remote_models.clear()
+    _library(tmp_path, "persist_user", "bmi.pdf", "kidney.pdf")
+    at = signed_in
+    _visit(at, "settings")
+    at.selectbox(key="rag_provider_select").select("ollama").run()
+    at.segmented_control(key="rag_vector_engine").set_value("lancedb").run()
+    embedding = f"ollama:{at.selectbox(key='rag_ollama_embed_select').value}"
+    indexes = "indexes the 2 documents selected under Document library."
+    reuses = (
+        "reuses the index of the 2 documents selected under Document library (built again if it is gone or has "
+        "changed by then)."
+    )
+    assert _said(at, indexes) and not _said(at, "reuses the index")
+    assert _said(at, "No index for this engine yet")
+
+    _index_built(tmp_path, embedding, "bmi.pdf", "kidney.pdf")
+    at.run()
+    assert not at.exception, [str(e.value)[:300] for e in at.exception]
+    assert _said(at, reuses) and not _said(at, indexes)
+    assert _said(at, "Index: 4 chunks from 2 document(s), embedded with " + embedding)
+    assert _said(at, "library: ~4 chunks (current index).")
+    assert "as they are now" in at.toggle(key="rag_use_existing_db").help
+
+    # the toggle off: the index is rebuilt whatever it holds
+    at.toggle(key="rag_use_existing_db").set_value(False).run()
+    assert _said(at, indexes) and not _said(at, "reuses the index")
+    at.toggle(key="rag_use_existing_db").set_value(True).run()
+    assert _said(at, reuses)
+
+    at.multiselect(key=TO_INDEX).set_value(["bmi.pdf"]).run()  # another selection than the index's
+    assert _said(at, "indexes the document selected under Document library.")
+    assert not _said(at, "reuses the index")
+    _index_built(tmp_path, embedding, "bmi.pdf")
+    at.run()
+    assert _said(
+        at,
+        "reuses the index of the document selected under Document library (built again if it is gone or has "
+        "changed by then).",
+    )
+    at.multiselect(key=TO_INDEX).set_value(["bmi.pdf", "kidney.pdf"]).run()
+    _index_built(tmp_path, embedding, "bmi.pdf", "kidney.pdf")
+    at.run()
+    assert _said(at, reuses)
+
+    # a document replaced under its name since the index was built
+    (tmp_path / "users" / "persist_user" / "documents" / "kidney.pdf").write_bytes(
+        b"%PDF-1.4 another\n"
+    )
+    at.run()
+    assert _said(at, indexes) and not _said(at, "reuses the index")
+
+    _index_built(tmp_path, "ollama:another-embedding-model", "bmi.pdf", "kidney.pdf")
+    at.run()  # built with another embedding model: a start would not reuse it
+    assert _said(at, indexes) and not _said(at, "reuses the index")
+
+    # a start that stopped half-way: the card says so, and nothing is reused
+    _index_built(tmp_path, embedding, complete=False)
+    at.run()
+    assert not at.exception, [str(e.value)[:300] for e in at.exception]
+    assert _said(at, indexes) and not _said(at, "reuses the index")
+    day = chr(0xA0).join(("9", "Dec", "2026"))
+    assert _said(
+        at,
+        f"Index: unfinished. A start of {day} failed or was cut short before the index was complete. It is not "
+        "reused: Initialise / reindex builds it again from the documents selected.",
+    )
+    assert not _said(at, "chunks from") and not _said(at, "No index for this engine yet")
+    assert not _said(at, "stay on the Qdrant server")  # said of a server's index alone
+    # an unfinished index says nothing of the library's size: the machine's line estimates it again
+    assert _said(at, "(rough estimate from the PDF sizes).") and not _said(at, "(current index)")
+    sidebar._runs_at.clear()
+    sidebar._remote_models.clear()
+
+
+def test_the_button_goes_by_the_index_of_the_place_in_use(
+    signed_in: AppTest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Qdrant server's index is kept apart from the embedded one, in a folder of its own in the workspace. With a
+    server in use, the line at the button goes by that folder: an index of the selected documents in the embedded
+    Qdrant is not one a start with the server reuses. The line then says "indexes": such a start embeds every
+    passage again and sends it to the server."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    pytest.importorskip("qdrant_client", reason="the Qdrant engine is in the optional 'ai' extra")
+    import app_pages.rag_sidebar as sidebar
+    import manage.rag.providers.ollama_server as server
+    from core.workspace import UserScope
+    from manage.server_addresses import QDRANT_ADDRESSES
+    from manage.vectorstores import qdrant_index
+
+    address = "https://qdrant.example.org:6333"
+    monkeypatch.setattr(
+        qdrant_index, "_client", lambda **kwargs: pytest.fail("Settings asked a Qdrant server")
+    )
+    monkeypatch.setattr(sidebar, "_discover_ollama_models", lambda base_url: ["llama-example:3b"])
+    monkeypatch.setattr(server, "runs_at", lambda base_url, model: None)
+    monkeypatch.setattr(server, "remote_models", lambda base_url: {})
+    sidebar._runs_at.clear()
+    sidebar._remote_models.clear()
+    QDRANT_ADDRESSES.add(address, by=UserScope.for_user("an_admin", "admin"))
+    _library(tmp_path, "persist_user", "bmi.pdf", "kidney.pdf")
+    at = signed_in
+    _visit(at, "settings")
+    at.selectbox(key="rag_provider_select").select("ollama").run()
+    at.segmented_control(key="rag_vector_engine").set_value("qdrant").run()
+    at.selectbox(key="rag_qdrant_url").select("").run()  # the embedded Qdrant
+    embedding = f"ollama:{at.selectbox(key='rag_ollama_embed_select').value}"
+    indexes = "indexes the 2 documents selected under Document library."
+    reuses = (
+        "reuses the index of the 2 documents selected under Document library (built again if it is gone or has "
+        "changed by then)."
+    )
+    embedded = tmp_path / "users" / "persist_user" / "vectors" / "qdrant"
+    _index_built(tmp_path, embedding, "bmi.pdf", "kidney.pdf", folder=embedded)
+    at.run()
+    assert not at.exception, [str(e.value)[:300] for e in at.exception]
+    assert _said(at, reuses) and not _said(at, indexes)
+
+    # the server in use: the embedded index is not its index
+    at.selectbox(key="rag_qdrant_url").select(address).run()
+    assert not at.exception, [str(e.value)[:300] for e in at.exception]
+    assert _said(at, indexes) and not _said(at, "reuses the index")
+    assert _said(at, "No index for this engine yet") and not _said(at, "chunks from")
+
+    # an index of these documents built with that server
+    on_server = {
+        "folder": qdrant_index.server_folder(embedded, address),
+        "location": f"{address} (cmp_0123abcd)",
+    }
+    _index_built(tmp_path, embedding, "bmi.pdf", "kidney.pdf", **on_server)
+    at.run()
+    assert not at.exception, [str(e.value)[:300] for e in at.exception]
+    assert _said(at, reuses) and not _said(at, indexes)
+    assert _said(at, "Index: 4 chunks from 2 document(s), embedded with " + embedding)
+
+    # that index unfinished, the embedded one whole: nothing is reused with the server
+    _index_built(tmp_path, embedding, complete=False, **on_server)
+    at.run()
+    assert _said(at, indexes) and not _said(at, "reuses the index")
+    assert _said(at, "Until then, the passages it holds stay on the Qdrant server.")
+    at.selectbox(key="rag_qdrant_url").select(
+        ""
+    ).run()  # back to the embedded Qdrant, and to its index
+    assert _said(at, reuses) and not _said(at, indexes)
+    sidebar._runs_at.clear()
+    sidebar._remote_models.clear()

@@ -701,3 +701,23 @@ def test_the_loader_lists_the_files_it_reads(
     read.clear()
     loader.load(recursive=False)
     assert read == loader.pdf_files(recursive=False)
+
+
+def test_the_page_takes_for_reused_the_index_a_start_built(
+    manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The line at the button reads the workspace as the engine wrote it: the embedding model under the same name,
+    each document under the same stamp. After a start it says "reuses" for the documents of that start with that
+    embedding model, and for no other."""
+    import app_pages.rag_sidebar as sidebar
+
+    monkeypatch.setattr(sidebar, "_documents_dir", lambda: manager.documents_dir)
+    ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    built = manager.vector_store.manifest
+    cfg = {"provider": "ollama", "embedding": "nomic-embed-text:latest"}
+    assert sidebar._reuses(built, ["kidney.pdf"], cfg)
+    assert not sidebar._reuses(built, ["kidney.pdf", "bmi.pdf"], cfg)
+    assert not sidebar._reuses(built, ["kidney.pdf"], cfg | {"embedding": "another-model"})
+    assert not sidebar._reuses(built, ["kidney.pdf"], cfg | {"embedding_provider": "gemini"})
+    assert not sidebar._reuses(None, ["kidney.pdf"], cfg)

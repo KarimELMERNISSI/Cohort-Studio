@@ -150,6 +150,76 @@ def test_an_index_left_on_a_removed_server_is_named_with_its_collection(tmp_path
     )
 
 
+def test_an_unfinished_index_left_on_a_removed_server_is_named_as_what_it_is(
+    tmp_path: Path,
+) -> None:
+    """A start that stopped half-way left passages on the server too. The workspace keeps where (the manifest,
+    unfinished): the line names the server and the collection for whoever runs it, and does not call it an index
+    to use again."""
+    from manage.vectorstores.base import IndexManifest
+    from manage.vectorstores.qdrant_index import server_folder
+
+    directory = tmp_path / "users" / "researcher_user" / "vectors" / "qdrant"
+    IndexManifest(
+        engine="qdrant",
+        embedding="ollama:e",
+        dim=8,
+        chunks=0,
+        location=f"{SERVER} (cmp_0123abcd)",
+        built_at="2026-12-09T10:32:00",
+        complete=False,
+    ).save(server_folder(directory, SERVER))
+    shown = _texts(_vector_card("researcher"))
+    day = chr(0xA0).join(("9", "Dec", "2026"))  # a date is never broken across two lines
+    assert (
+        f"An index that a start of {day} left unfinished, with the passages it holds, is on `{SERVER}`, which this "
+        "list does not offer. To build it again there, ask a CohortStudio administrator to add that address, as "
+        "written here; if it should go instead, ask whoever runs that server to delete the collection "
+        "`cmp_0123abcd`." in shown
+    )
+    assert "Your index (" not in shown and "To use it again" not in shown
+
+
+def test_an_unfinished_index_on_the_server_in_use_says_that_its_passages_stay_there(
+    tmp_path: Path,
+) -> None:
+    """A start that stopped half-way stored passages on the server, and they stay there until the next build
+    with that server: the card says so of the server in use, and not of an index in the workspace, which holds
+    them itself."""
+    from dataclasses import replace
+
+    from core.workspace import UserScope
+    from manage.server_addresses import QDRANT_ADDRESSES
+    from manage.vectorstores.base import IndexManifest
+    from manage.vectorstores.qdrant_index import server_folder
+
+    QDRANT_ADDRESSES.add(SERVER, by=UserScope.for_user("an_admin", "admin"))
+    directory = tmp_path / "users" / "researcher_user" / "vectors" / "qdrant"
+    unfinished = IndexManifest(
+        engine="qdrant",
+        embedding="ollama:e",
+        dim=8,
+        chunks=0,
+        location=f"{SERVER} (cmp_0123abcd)",
+        built_at="2026-12-09T10:32:00",
+        complete=False,
+    )
+    unfinished.save(server_folder(directory, SERVER))
+    replace(unfinished, location="").save(directory)  # the embedded index, unfinished too
+    at = _vector_card("researcher")
+    day = chr(0xA0).join(("9", "Dec", "2026"))
+    line = (
+        f"Index: unfinished. A start of {day} failed or was cut short before the index was complete. It is not "
+        "reused: Initialise / reindex builds it again from the documents selected."
+    )
+    stays = " Until then, the passages it holds stay on the Qdrant server."
+    embedded = _texts(at)
+    assert line in embedded and stays not in embedded
+    at.selectbox(key=KEY).select(SERVER).run()
+    _ok(at)
+    assert line + stays in _texts(at)
+
+
 def test_removing_a_server_says_its_indexes_stay_there() -> None:
     at = _vector_card("admin")
     at.text_input(key=f"{KEY}_new").input(SERVER)

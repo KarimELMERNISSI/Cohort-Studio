@@ -291,3 +291,16 @@ def test_rag_manager_passes_the_embedding_provider(
     assert calls[0]["api_key"] == "sk-test" and calls[0]["embedding_api_key"] is None
     assert manager.vector_store.manifest.embedding == "ollama:nomic-embed-text:latest"
     assert manager.embedding_provider == "ollama"
+
+    # Settings reads the index under the same name: the embedding provider it selects beside Claude, never Claude
+    import app_pages.rag_sidebar as sidebar
+
+    monkeypatch.setattr(sidebar, "_documents_dir", lambda: str(docs))
+    built, library = manager.vector_store.manifest, ["bmi.pdf", "kidney.pdf"]
+    cfg = {
+        "provider": "anthropic",
+        "embedding_provider": "ollama",
+        "embedding": "nomic-embed-text:latest",
+    }
+    assert sidebar._reuses(built, library, cfg)
+    assert not sidebar._reuses(built, library, cfg | {"embedding_provider": None})
