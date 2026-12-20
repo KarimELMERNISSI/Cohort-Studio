@@ -4933,6 +4933,14 @@ Computed Variable Methods (from ComputedVarsMixin):
   > it) stops before anything more is sent there; returns whether it stopped. The session's pages call it once per
   > run (ui.services).
 
+- **stop_if_index_changed**(`self`) -> `bool`
+  > An engine whose index a start in another tab or session has changed since this engine started (rebuilt,
+  > being rebuilt, or left half-way: one index per place and user) stops before it answers from it, and returns
+  > whether it stopped. What the index holds is then no longer what this engine was started on, and a search
+  > sends what it finds to this engine's chat model. Read in the workspace, from the manifest that every start
+  > writes before it empties the index: no request is made. The session's pages call it once per run
+  > (ui.services), as they call ``stop_if_address_withdrawn``.
+
 - **withdraw_consent**(`self`) -> `bool`
   > The user withdraws the confirmation of ``recipients`` (all of them when none is named): every confirmation
   > that names one of them goes, and the server log keeps a line for each (the account, the recipients and the
