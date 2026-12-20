@@ -4,6 +4,7 @@ its end from the documents of that start as they are now, and no other."""
 
 import json
 import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -15,8 +16,16 @@ from langchain_core.language_models.fake_chat_models import FakeListChatModel
 import manage.rag_manager as rm
 import utils.data_paths as dp
 from manage.rag.document_loader import PDFDocumentLoader
-from manage.vectorstores import ChunkRow, DocumentStamp, Mismatch
-from manage.vectorstores.qdrant_index import QdrantIndex, release_clients
+from manage.vectorstores import (
+    INDEX_BUSY,
+    ChunkRow,
+    DocumentStamp,
+    IndexManifest,
+    Mismatch,
+    being_built,
+    build_lock,
+)
+from manage.vectorstores.qdrant_index import QdrantIndex, release_clients, server_folder
 from tests.test_vectorstores import CutShort, WordHashEmbeddings
 
 # the fixture replaces it; one test needs it back
@@ -114,6 +123,7 @@ def _init(
     embedding: str = "nomic-embed-text:latest",
     files: list[str] | None = None,
     progress=None,
+    url: str | None = None,
 ):
     return manager.initialize_system(
         provider="ollama",
@@ -123,6 +133,7 @@ def _init(
         vector_engine=engine,
         selected_files=files,
         progress_callback=progress,
+        qdrant_url=url,
     )
 
 
@@ -632,6 +643,197 @@ def test_a_start_that_does_not_reuse_the_index_builds_it_again(manager, engine: 
     ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"], embedding=other)
     assert ok, message
     assert manager.vector_store.manifest.embedding == f"ollama:{other}"
+
+
+@ENGINES
+@pytest.mark.parametrize("reuse", [True, False], ids=["reusing", "rebuilding"])
+def test_a_start_of_an_index_another_start_is_building_is_refused_and_changes_nothing(
+    manager, engine: str, reuse: bool
+) -> None:
+    """Two starts of one index at once, from two tabs, were not kept apart: the last to end wrote its manifest over
+    an index that held both starts' passages. While another start holds the index, a start is refused before it
+    touches anything: the engine that runs in its tab, the index and its manifest stay as they were."""
+    ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    built, calls = manager.vector_store.manifest, manager.embeddings_used.calls
+    place = Path(dp.get_vectors_dir()) / engine
+
+    with build_lock(place):  # another tab's start, between its decision and the end of its build
+        assert being_built(place)
+        ok, message = _init(manager, engine, reuse=reuse, files=["kidney.pdf", "bmi.pdf"])
+    assert (ok, message) == (False, INDEX_BUSY)
+    assert (
+        manager.initialized and manager.vector_store.manifest == built
+    )  # the tab's engine still runs
+    assert manager.embeddings_used.calls == calls and not being_built(place)
+
+    ok, message = _init(
+        manager, engine, reuse=True, files=["kidney.pdf"]
+    )  # once it has ended: reused
+    assert ok and manager.embeddings_used.calls == calls, message
+
+
+@ENGINES
+@pytest.mark.parametrize(
+    ("reuse", "files"),
+    [(False, ["kidney.pdf", "bmi.pdf"]), (True, ["kidney.pdf"])],
+    ids=["rebuilding", "reusing"],
+)
+def test_a_start_that_finds_the_index_taken_at_its_decision_is_refused_there(
+    manager, engine: str, reuse: bool, files: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another start can take the index between a start's first look and its decision: the lock is taken at the
+    decision, so this start is refused there too, a start that would reuse the index as well (the index it would
+    reuse may be the one the other start is emptying). Its engine is off by then (a start drops it before it reads
+    the documents), but nothing is embedded and the index and its manifest stay as they were."""
+    ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    built, calls = manager.vector_store.manifest, manager.embeddings_used.calls
+    place = Path(dp.get_vectors_dir()) / engine
+    monkeypatch.setattr(rm, "being_built", lambda folder: False)  # the first look found it free
+
+    with build_lock(place):
+        ok, message = _init(manager, engine, reuse=reuse, files=files)
+    assert (ok, message) == (False, INDEX_BUSY)
+    assert not manager.initialized and manager.embeddings_used.calls == calls
+    assert IndexManifest.load(place) == built and not being_built(place)
+
+
+@ENGINES
+def test_a_start_decides_to_reuse_the_index_while_it_holds_it(
+    manager, engine: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The decision to reuse the index is made while the start holds it. Another tab's start that runs right after
+    this start has decided is refused, and this start reuses the index it decided on. Decided before the hold, a
+    start reused the index that the other start had rebuilt in between from other documents, and its engine then
+    answered from them."""
+    monkeypatch.setitem(TEXTS, "protocol.pdf", PROTOCOL)
+    _put(manager, "protocol.pdf")
+    ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    other = rm.RAGManager(documents_dir=manager.documents_dir, provider="ollama")
+    decide, fired = rm.index_mismatch, []
+
+    def then_another_tab(manifest, documents, *, held=None):
+        found = decide(manifest, documents, held=held)
+        if not fired:  # marked first: the other start decides too
+            fired.append(None)
+            fired[0] = _init(other, engine, reuse=False, files=["kidney.pdf", "protocol.pdf"])
+        return found
+
+    monkeypatch.setattr(rm, "index_mismatch", then_another_tab)
+    ok, message = _init(manager, engine, reuse=True, files=["kidney.pdf"])
+    assert ok, message
+    assert fired == [(False, INDEX_BUSY)]
+    assert manager.vector_store.manifest.documents == ("kidney.pdf",)
+    assert _sources(manager, "Confidential protocol amendment participant code") == {"kidney.pdf"}
+
+
+@ENGINES
+@pytest.mark.parametrize(
+    "cut", [None, False, True], ids=["built", "provider fails", "run cut short"]
+)
+def test_a_start_lets_the_index_go_however_it_ends(
+    manager, engine: str, cut: bool | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A start holds the index from its decision to the end of its build, and lets it go when it ends: built, failed
+    half-way, or cut short by Streamlit (not an Exception). Held after one of them, no start of that place could run
+    again before the server's restart."""
+    monkeypatch.setitem(TEXTS, "protocol.pdf", PROTOCOL)
+    _put(manager, "protocol.pdf")
+    place = Path(dp.get_vectors_dir()) / engine
+    if cut is None:
+        ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"])
+        assert ok, message
+    else:
+        _stops_half_way(manager, engine, monkeypatch, cut=cut)
+    assert not being_built(place)
+    ok, message = _init(manager, engine, reuse=True, files=["kidney.pdf"])
+    assert ok, message
+
+
+def test_the_index_of_one_place_does_not_hold_another(manager) -> None:
+    """Each place has its index and its lock: a start of LanceDB runs while another start builds the embedded Qdrant
+    index of the same workspace."""
+    with build_lock(Path(dp.get_vectors_dir()) / "qdrant"):
+        ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf"])
+    assert ok, message
+
+
+# a Qdrant server of the private network, which needs no confirmation
+SERVER = "http://10.0.0.7:6333"
+
+
+@pytest.fixture
+def on_server(manager, monkeypatch: pytest.MonkeyPatch):
+    """A Qdrant server that CohortStudio's list offers, stood for by a client in memory; gives the place of its
+    index in the workspace."""
+    from qdrant_client import QdrantClient
+
+    from manage.vectorstores import qdrant_index as qi
+
+    client = QdrantClient(location=":memory:")
+    monkeypatch.setattr(qi, "_client", lambda *, path=None, url=None, api_key=None: client)
+    monkeypatch.setattr(rm.RAGManager, "_qdrant_off_list", staticmethod(lambda url: False))
+    yield server_folder(Path(dp.get_vectors_dir()) / "qdrant", SERVER)
+    client.close()
+
+
+def test_a_start_looks_at_the_place_it_would_build(manager, on_server: Path) -> None:
+    """A start looks at the place it would build before it stops the engine that runs: on a Qdrant server, the
+    server's place in the workspace, not the embedded index's. While another tab builds the server's index, a start
+    with that server is refused and the engine of this tab runs on; while the embedded index is built, it goes
+    ahead."""
+    ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    with build_lock(on_server):  # another tab builds the server's index
+        ok, message = _init(manager, "qdrant", reuse=False, files=["kidney.pdf"], url=SERVER)
+    assert (ok, message) == (False, INDEX_BUSY)
+    assert manager.initialized and manager.vector_engine == "lancedb"
+    with build_lock(Path(dp.get_vectors_dir()) / "qdrant"):  # another tab builds the embedded index
+        ok, message = _init(manager, "qdrant", reuse=False, files=["kidney.pdf"], url=SERVER)
+    assert ok and manager.qdrant_url == SERVER, message
+
+
+@ENGINES
+def test_two_tabs_starting_one_index_at_once_leave_the_index_of_the_first(
+    manager, engine: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two tabs of one user, each its own engine, start the same index at once: the first, with both papers, is
+    embedding its passages when the second, with the kidney paper alone, is clicked. The second is refused and its
+    engine keeps running; the first ends, and its manifest names the index it built."""
+    ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    other = rm.RAGManager(documents_dir=manager.documents_dir, provider="ollama")
+    embedding, go_on = threading.Event(), threading.Event()
+    embed = manager.embeddings_used.embed_documents
+
+    def held_in_the_other_tab(texts: list[str]) -> list[list[float]]:
+        if threading.current_thread() is not threading.main_thread():
+            embedding.set()
+            assert go_on.wait(timeout=30), "the test did not let the first start go on"
+        return embed(texts)
+
+    monkeypatch.setattr(manager.embeddings_used, "embed_documents", held_in_the_other_tab)
+    ended: list[tuple[bool, str]] = []
+    first = threading.Thread(
+        target=lambda: ended.append(
+            _init(other, engine, reuse=False, files=["kidney.pdf", "bmi.pdf"])
+        )
+    )
+    first.start()
+    try:
+        assert embedding.wait(timeout=30), "the first start did not reach its embedding"
+        ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"])
+        assert (ok, message) == (False, INDEX_BUSY)
+        assert manager.initialized
+    finally:
+        go_on.set()
+        first.join(timeout=60)
+    assert ended and ended[0][0], ended
+    built = other.vector_store.manifest
+    assert built.complete and built.documents == ("bmi.pdf", "kidney.pdf")
+    assert other.vector_store.count() == built.chunks == 4
 
 
 def test_a_library_without_a_selection_is_read_with_its_subfolders(

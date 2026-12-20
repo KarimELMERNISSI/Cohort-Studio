@@ -10,6 +10,8 @@ Streamlit here (service layer).
 from __future__ import annotations
 
 import json
+import os
+import threading
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, replace
@@ -19,7 +21,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from core.registry import Availability
-from core.workspace import write_atomic
+from core.workspace import path_lock, write_atomic
 
 MANIFEST_NAME = "manifest.json"
 # The manifest's keys are stored: never renamed, nor given another meaning or another type. A version reads the
@@ -68,6 +70,17 @@ class VectorEngine(StrEnum):
 
 class VectorStoreError(RuntimeError):
     """An engine is unavailable, unreachable or holds an incompatible index."""
+
+
+class IndexBusy(VectorStoreError):
+    """Another start is building the index of the same place: this start is refused, and changes nothing."""
+
+
+# what a start refused for that reason says: before it touches the engine that runs, or at its decision
+INDEX_BUSY = (
+    "Another start of yours, in another tab or session, is building this index: wait until it ends, then "
+    "Initialise / reindex."
+)
 
 
 @dataclass(frozen=True)
@@ -137,9 +150,9 @@ class IndexManifest:
 
     A start reuses an index on the word of its manifest (:func:`index_mismatch`). So, for one build of a place at
     a time, the manifest never says more than the index holds: it reads unfinished (``complete`` is False, no
-    document named) from just before a build empties the index until that build has stored every chunk. Nothing
-    keeps two builds of one place apart yet (two tabs of one account that start at once): the last to end writes
-    the manifest.
+    document named) from just before a build empties the index until that build has stored every chunk. Two builds
+    of one place are kept apart within one server process (:func:`build_lock`), where every session of a
+    Streamlit server runs; two servers over one data root are not, and there the last build to end writes it.
     """
 
     engine: str
@@ -275,6 +288,29 @@ def index_matches(manifest: IndexManifest | None, documents: Iterable[DocumentSt
     return index_mismatch(manifest, documents) is None
 
 
+def build_lock(place: Path) -> threading.Lock:
+    """
+    The lock of one place's index: its folder, an engine's in the workspace or a Qdrant server's. A start holds it
+    from its decision to reuse the index until its build ends (``DocumentIndex.building``).
+
+    The lock is shared by the sessions of this process, and Streamlit runs every tab of every user in one process:
+    two starts of one place at once, from two tabs, are kept apart. Two server processes over one data root are
+    not; that would need a lock of the file system.
+    """
+    # one key per folder, however it was written: a relative path and its absolute form are one place, and so are
+    # two spellings of a Windows folder that differ in the case of their letters (normcase: unchanged elsewhere).
+    # The key is the folder itself, never a file of it: path_lock's other users lock a file to read it and write it
+    # again, and a build that held the lock of its own manifest would wait on itself, were the manifest ever written
+    # under that lock
+    return path_lock(Path(os.path.normcase(os.path.abspath(place))))
+
+
+def being_built(place: Path) -> bool:
+    """Whether a start holds the lock of this place's index now; the lock is read, never taken (a start's first
+    look)."""
+    return build_lock(place).locked()
+
+
 class BaseVectorIndex(ABC):
     """Storage of chunks in one engine, a connector of :data:`manage.vectorstores.VECTOR_STORES`. Implementations:
     :mod:`.lancedb_index`, :mod:`.qdrant_index`."""
@@ -350,15 +386,19 @@ class BaseVectorIndex(ABC):
 
 
 __all__ = [
+    "INDEX_BUSY",
     "MANIFEST_NAME",
     "BaseVectorIndex",
     "ChunkRow",
     "DocumentStamp",
     "Hit",
+    "IndexBusy",
     "IndexManifest",
     "Mismatch",
     "VectorEngine",
     "VectorStoreError",
+    "being_built",
+    "build_lock",
     "embedding_label",
     "index_matches",
     "index_mismatch",

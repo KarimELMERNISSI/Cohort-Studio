@@ -369,7 +369,9 @@ _locks_guard = threading.Lock()
 
 
 def path_lock(path: Path) -> threading.Lock:
-    """The lock of one file, shared by the sessions of this process: hold it to read a file and write it again."""
+    """The lock of one file or folder, keyed by its path as given (a caller for which two spellings of one path are
+    one place normalises it first), shared by the sessions of this process: hold it to read a file and write it
+    again, or while a folder's content is rebuilt."""
     with _locks_guard:
         return _locks.setdefault(str(path), threading.Lock())
 

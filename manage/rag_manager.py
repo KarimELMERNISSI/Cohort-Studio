@@ -111,12 +111,14 @@ try:
         ProviderType,
     )
     from manage.vectorstores import (
+        INDEX_BUSY,
         DocumentIndex,
         DocumentStamp,
         Mismatch,
         VectorEngine,
         VectorStoreError,
         VectorStoreSettings,
+        being_built,
         embedding_label,
         index_mismatch,
         open_index,
@@ -678,6 +680,23 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
             return False, f"{provider_clean.capitalize()} API Key is required."
         if separate_embeddings and embed_provider in cloud_providers() and not embed_key:
             return False, f"{embed_provider.capitalize()} API Key is required for the embeddings."
+        # the index's place, opened without a request (no connection is made, no file of the index is read): a start
+        # of a place that another start is building is refused here, and leaves the engine that runs as it is. The
+        # lock itself is taken at the decision, below: a start that takes it in between refuses this one there
+        try:
+            backend = open_index(
+                engine,
+                base_dir=base_dir,
+                username=scope.username if scope else None,
+                qdrant_url=store_url,
+                qdrant_api_key=store_key,
+            )
+        except VectorStoreError as e:
+            return False, redact_secrets(str(e))
+        except Exception as e:  # a provider's error can quote the key it refused
+            return False, redact_secrets(f"Vector database error ({engine}): {e}")
+        if being_built(backend.manifest_dir):
+            return False, INDEX_BUSY
 
         # The engine is rebuilt from here. The previous connections go first, and a failure or an interruption keeps
         # none (Streamlit's rerun is a BaseException): connections are held only by an engine that runs, under the
@@ -738,50 +757,48 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
                 embedding_base_url=embedding_base_url if separate_embeddings else None,
             )
             
-            # 4. Vector database (engine-agnostic: manage.vectorstores), chosen above
+            # 4. Vector database (engine-agnostic: manage.vectorstores), chosen and opened above
             label = embedding_label(embed_provider, embedding_model)
             try:
-                backend = open_index(
-                    engine,
-                    base_dir=base_dir,
-                    username=scope.username if scope else None,
-                    qdrant_url=store_url,
-                    qdrant_api_key=store_key,
-                )
                 index = DocumentIndex(backend, embeddings)
-                # the chunks the index holds now, counted only where a start may reuse it: None where it may not
-                # ("Reuse the existing index" turned off) or where there is no index, and the start then builds one
-                held = index.count() if use_existing_db and backend.exists() else None
-                existing = bool(held)
-                # an index an earlier version built on a server under the account's name, with the paths of the PDFs:
-                # never reused, and its rebuild deletes it
-                renamed = bool(getattr(backend, "named_after_account", False))
-                # an index is reused only when it was built, to its end, from the documents of this start as they
-                # are now (their names, sizes and dates), and still holds as many chunks as that build stored. Any other
-                # is rebuilt: a document added, removed or replaced, another selection, an index that an earlier
-                # start left half-way (its chunks may be those of a document set aside since), one built before
-                # the sizes and dates were kept, one emptied, cut or added to since
-                differs = index_mismatch(index.manifest, read, held=held)
-                if existing and not renamed and differs is None:
-                    if progress_callback: progress_callback(60, f"Loading the existing {engine} index...")
-                    index.check_compatible(label)
-                else:
-                    if progress_callback:
-                        progress_callback(60, _rebuild_said(engine, existing, renamed, differs))
-                    cloud = embed_provider in cloud_providers()  # cloud embedding APIs rate-limit bursts
-
-                    def _embedding_progress(done, total):
+                # one start of a place at a time, from its decision to the end of its build: a start of the same
+                # place in another tab is refused (IndexBusy, a VectorStoreError) and changes nothing
+                with index.building():
+                    # the chunks the index holds now, counted only where a start may reuse it: None where it may not
+                    # ("Reuse the existing index" turned off) or where there is no index, and the start then builds
+                    held = index.count() if use_existing_db and backend.exists() else None
+                    existing = bool(held)
+                    # an index an earlier version built on a server under the account's name, with the paths of the
+                    # PDFs: never reused, and its rebuild deletes it
+                    renamed = bool(getattr(backend, "named_after_account", False))
+                    # an index is reused only when it was built, to its end, from the documents of this start as they
+                    # are now (their names, sizes and dates), and still holds as many chunks as that build stored. Any
+                    # other is rebuilt: a document added, removed or replaced, another selection, an index that an
+                    # earlier start left half-way (its chunks may be those of a document set aside since), one built
+                    # before the sizes and dates were kept, one emptied, cut or added to since
+                    differs = index_mismatch(index.manifest, read, held=held)
+                    if existing and not renamed and differs is None:
+                        if progress_callback: progress_callback(60, f"Loading the existing {engine} index...")
+                        index.check_compatible(label)
+                    else:
                         if progress_callback:
-                            progress_callback(60 + int(30 * done / max(total, 1)), f"Embedding chunks {done}/{total}...")
+                            progress_callback(60, _rebuild_said(engine, existing, renamed, differs))
+                        cloud = embed_provider in cloud_providers()  # cloud embedding APIs rate-limit bursts
 
-                    index.build(
-                        texts,
-                        embedding_label=label,
-                        documents=read,
-                        batch_size=8 if cloud else 16,
-                        pause=0.5 if cloud else 0.0,  # cloud embedding APIs rate-limit bursts
-                        progress=_embedding_progress,
-                    )
+                        def _embedding_progress(done, total):
+                            if progress_callback:
+                                progress_callback(
+                                    60 + int(30 * done / max(total, 1)), f"Embedding chunks {done}/{total}..."
+                                )
+
+                        index.build(
+                            texts,
+                            embedding_label=label,
+                            documents=read,
+                            batch_size=8 if cloud else 16,
+                            pause=0.5 if cloud else 0.0,  # cloud embedding APIs rate-limit bursts
+                            progress=_embedding_progress,
+                        )
             except VectorStoreError as e:
                 return False, redact_secrets(str(e))
             except Exception as e:  # a provider's error can quote the key it refused

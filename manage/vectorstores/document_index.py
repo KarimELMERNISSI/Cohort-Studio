@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import hashlib
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from typing import Any
 
 import numpy as np
@@ -29,12 +30,15 @@ from pydantic import ConfigDict
 from core.workspace import file_name_of
 
 from .base import (
+    INDEX_BUSY,
     BaseVectorIndex,
     ChunkRow,
     DocumentStamp,
     Hit,
+    IndexBusy,
     IndexManifest,
     VectorStoreError,
+    build_lock,
 )
 
 ProgressCallback = Callable[[int, int], None]  # (chunks done, chunks total)
@@ -107,6 +111,24 @@ class DocumentIndex:
 
     # ------------------------------------------------------------------ building
 
+    @contextmanager
+    def building(self) -> Iterator[None]:
+        """
+        Hold this place's index for one start, from its decision to reuse the index to the end of its build
+        (:func:`~manage.vectorstores.base.build_lock`). While another start holds it, this one is refused at once
+        with :class:`~manage.vectorstores.base.IndexBusy`, and changes neither the index nor its manifest.
+
+        The decision is held too: read while another start empties the index, a manifest still whole would be
+        reused. The lock is let go however the start ends, a failure or Streamlit stopping the run included.
+        """
+        lock = build_lock(self.backend.manifest_dir)
+        if not lock.acquire(blocking=False):
+            raise IndexBusy(INDEX_BUSY)
+        try:
+            yield
+        finally:
+            lock.release()
+
     def _embed(self, texts: list[str], retries: int, first: int) -> list[list[float]]:
         last: Exception | None = None
         for attempt in range(1, retries + 1):
@@ -131,7 +153,7 @@ class DocumentIndex:
         A start reuses an index on the word of its manifest. So the earlier manifest stops naming its documents
         before the index is emptied, and the new one names them only once every chunk is stored (:meth:`build`): a
         build that fails or is cut short in between leaves an index that no start reuses, whatever it then holds.
-        This holds for one build of a place at a time: nothing keeps two builds of one place apart yet.
+        This holds for one build of a place at a time, which :meth:`building` keeps within one server process.
 
         The manifest is kept, not deleted, because it says where the index is: on a Qdrant server it is this
         workspace's word that it built a collection there (``QdrantIndex`` reads it to find an index an earlier
@@ -220,10 +242,11 @@ class DocumentIndex:
         self.backend.write_manifest(manifest)  # complete: every chunk is stored
         return manifest
 
-    def check_compatible(self, embedding_label: str) -> None:
+    def check_compatible(self, embedding_label: str) -> IndexManifest:
         """
         Refuse to reuse an index built with another embedding model (its vectors are not comparable), and one that
-        no manifest describes or that a build left unfinished: nothing says what such an index holds.
+        no manifest describes or that a build left unfinished: nothing says what such an index holds. Returns the
+        manifest of the index it lets a start reuse.
         """
         manifest = self.manifest
         if manifest is None or not manifest.complete:
@@ -234,6 +257,7 @@ class DocumentIndex:
                 f"({manifest.dim} dimensions); the selected embedding model is {embedding_label}. "
                 "Rebuild the index (turn off 'Reuse the existing index')."
             )
+        return manifest
 
     # ------------------------------------------------------------------ searching
 
