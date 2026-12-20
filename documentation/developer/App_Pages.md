@@ -4766,7 +4766,7 @@ provider and models, data sharing and document library on the left; retrieval, t
 because other pages read them from the session._
 
 **Imports**:
-`os`, `collections.abc.Callable`, `dataclasses.dataclass`, `datetime.datetime`, `pathlib.Path`, `urllib.parse.urlparse`, `streamlit`, `core.registry.Selection`, `core.registry.as_code`, `core.workspace.remove_pdf`, `core.workspace.safe_filename`, `manage.ai_payload.cloud_model`, `manage.ai_payload.host_of`, `manage.ai_payload.on_this_machine`, `manage.ai_payload.outside_private_network`, `manage.ai_payload.provider_label`, `manage.ai_payload.recipient`, `manage.ai_payload.server_recipient`, `manage.ai_payload.store_recipient`, `manage.iam.authz.is_admin_role`, `manage.rag.ConnectorFactory`, `manage.rag.ProviderConfig`, `manage.rag.ProviderType`, `manage.rag.providers.AI_PROVIDERS`, `manage.rag.providers.declared`, `manage.rag.providers.default_provider`, `manage.rag.providers.embedding_providers`, `manage.rag.providers.file_readers`, `manage.rag.providers.offered_models`, `manage.rag.providers.provider_setting`, `manage.rag.providers.server_key`, `manage.server_addresses.ADDRESS_REMOVED`, `manage.server_addresses.NAME_MAX_LENGTH`, `manage.server_addresses.OLLAMA_ADDRESSES`, `manage.server_addresses.QDRANT_ADDRESSES`, `manage.server_addresses.Added`, `manage.server_addresses.AddressList`, `manage.server_addresses.NotAllowed`, `manage.server_addresses.address_name`, `manage.vectorstores.INDEX_CHANGED`, `manage.vectorstores.VECTOR_STORES`, `manage.vectorstores.DocumentStamp`, `manage.vectorstores.IndexManifest`, `manage.vectorstores.MachineProfile`, `manage.vectorstores.VectorEngine`, `manage.vectorstores.VectorStoreSettings`, `manage.vectorstores.being_built`, `manage.vectorstores.embedding_label`, `manage.vectorstores.estimate_chunks`, `manage.vectorstores.index_matches`, `manage.vectorstores.probe_machine`, `manage.vectorstores.qdrant_embedded_warnings`, `manage.vectorstores.recommend`, `manage.vectorstores.qdrant_index.QdrantIndex`, `manage.vectorstores.qdrant_index.adopt_earlier_index`, `manage.vectorstores.qdrant_index.explicit_address`, `manage.vectorstores.qdrant_index.server_folder`, `manage.vectorstores.qdrant_index.server_indexes`, `manage.vectorstores.qdrant_index.unrecorded_collection`, `ui.preferences`, `ui.uploads`, `ui.components.confirm`, `ui.components.connector_selector.connector_selector`, `ui.components.connector_selector.explain_choice`, `ui.components.text.plain`, `ui.services.ai_engine`, `ui.session_scope.get_current_scope`, `utils.data_paths.get_vectors_dir`, `utils.settings.ADDRESS_MAX_LENGTH`
+`os`, `collections.abc.Callable`, `dataclasses.dataclass`, `datetime.datetime`, `pathlib.Path`, `urllib.parse.urlparse`, `streamlit`, `core.registry.Selection`, `core.registry.as_code`, `core.workspace.library_pdfs`, `core.workspace.remove_pdf`, `core.workspace.safe_filename`, `manage.ai_payload.cloud_model`, `manage.ai_payload.host_of`, `manage.ai_payload.on_this_machine`, `manage.ai_payload.outside_private_network`, `manage.ai_payload.provider_label`, `manage.ai_payload.recipient`, `manage.ai_payload.server_recipient`, `manage.ai_payload.store_recipient`, `manage.iam.authz.is_admin_role`, `manage.rag.ConnectorFactory`, `manage.rag.ProviderConfig`, `manage.rag.ProviderType`, `manage.rag.providers.AI_PROVIDERS`, `manage.rag.providers.declared`, `manage.rag.providers.default_provider`, `manage.rag.providers.embedding_providers`, `manage.rag.providers.file_readers`, `manage.rag.providers.offered_models`, `manage.rag.providers.provider_setting`, `manage.rag.providers.server_key`, `manage.server_addresses.ADDRESS_REMOVED`, `manage.server_addresses.NAME_MAX_LENGTH`, `manage.server_addresses.OLLAMA_ADDRESSES`, `manage.server_addresses.QDRANT_ADDRESSES`, `manage.server_addresses.Added`, `manage.server_addresses.AddressList`, `manage.server_addresses.NotAllowed`, `manage.server_addresses.address_name`, `manage.vectorstores.INDEX_CHANGED`, `manage.vectorstores.VECTOR_STORES`, `manage.vectorstores.DocumentStamp`, `manage.vectorstores.IndexManifest`, `manage.vectorstores.MachineProfile`, `manage.vectorstores.VectorEngine`, `manage.vectorstores.VectorStoreSettings`, `manage.vectorstores.being_built`, `manage.vectorstores.embedding_label`, `manage.vectorstores.estimate_chunks`, `manage.vectorstores.index_matches`, `manage.vectorstores.probe_machine`, `manage.vectorstores.qdrant_embedded_warnings`, `manage.vectorstores.recommend`, `manage.vectorstores.qdrant_index.QdrantIndex`, `manage.vectorstores.qdrant_index.adopt_earlier_index`, `manage.vectorstores.qdrant_index.explicit_address`, `manage.vectorstores.qdrant_index.server_folder`, `manage.vectorstores.qdrant_index.server_indexes`, `manage.vectorstores.qdrant_index.unrecorded_collection`, `ui.preferences`, `ui.uploads`, `ui.components.confirm`, `ui.components.connector_selector.connector_selector`, `ui.components.connector_selector.explain_choice`, `ui.components.text.plain`, `ui.services.ai_engine`, `ui.session_scope.get_current_scope`, `utils.data_paths.get_vectors_dir`, `utils.settings.ADDRESS_MAX_LENGTH`
 
 ### class `_NoList` (rag_sidebar.py)
 
@@ -5238,7 +5238,8 @@ sends data to one of them.
 
 - **Returns**: `list[str]`
 
-The PDFs the library's folder holds now, by their names, in the order the page lists them.
+The PDFs the library's folder holds now, by their names, in the order the page lists them: its own files,
+never a subfolder's (the list the AI engine reads from, ``core.workspace.library_pdfs``).
 
 ### def `_document_names` (rag_sidebar.py)
 
@@ -5295,7 +5296,7 @@ this run read it). A change that cannot be saved is tried once, not at each run 
 
 - **Arguments**: ``
 
-- **Returns**: `ComplexType`
+- **Returns**: `list[str]`
 
 Upload PDFs into the user's document library, choose the ones to index and remove the others (the
 index is rebuilt from the documents selected at the next initialisation: ``manage.vectorstores.index_matches``).
@@ -5307,6 +5308,9 @@ A document the list has shown keeps this tab's own state on every page, until th
 file holds as set aside a document selected here, a line names it, and where the file's list could not be
 read, a line says that documents deselected before may be selected. The upload box is empty again once its
 files are stored (``_uploads_added``): the list is the library's one face.
+
+Returns the documents selected, none when the library's folder holds no PDF: a start then indexes nothing. A
+PDF in a subfolder, which the list never shows, is never indexed: the engine reads from this list alone.
 
 ### def `_retrieval_card` (rag_sidebar.py)
 
@@ -5334,7 +5338,7 @@ No description available.
 
 ### def `_vector_card` (rag_sidebar.py)
 
-- **Arguments**: `selected_files: ComplexType`
+- **Arguments**: `selected_files: list[str]`
 
 - **Returns**: `dict`
 
@@ -5381,7 +5385,7 @@ The status and the reason are drawn only while the engine is as that start left 
 
 ### def `_engine_card` (rag_sidebar.py)
 
-- **Arguments**: `cfg: dict, consent: bool, adherence: float, temperature: float, selected_files: ComplexType, vector: dict`
+- **Arguments**: `cfg: dict, consent: bool, adherence: float, temperature: float, selected_files: list[str], vector: dict`
 
 - **Returns**: `None`
 

@@ -4820,7 +4820,7 @@ The mixin pattern allows splitting a large class into focused modules
 while maintaining a single class interface for existing code._
 
 **Imports**:
-`json`, `logging`, `os`, `re`, `collections.abc.Iterable`, `collections.abc.Sequence`, `pathlib.Path`, `pandas`, `rapidfuzz.process`, `core.workspace.UserScope`, `manage.ai_payload.OLLAMA`, `manage.ai_payload.column_profile`, `manage.ai_payload.document_name`, `manage.ai_payload.frequent_values`, `manage.ai_payload.provider_label`, `manage.ai_payload.recipient`, `manage.ai_payload.safe_stats`, `manage.ai_payload.server_recipient`, `manage.ai_payload.store_recipient`, `manage.ai_payload.taxonomy_for_prompt`, `manage.rag.providers.AI_PROVIDERS`, `manage.rag.providers.cloud_providers`, `manage.rag.providers.declared`, `manage.rag.providers.default_models`, `manage.rag.providers.default_provider`, `manage.rag.providers.embedding_providers`, `manage.rag.providers.server_key`, `manage.server_addresses.ADDRESS_REMOVED`, `prompts.anomaly_criteria_prompt`, `prompts.context_analysis`, `prompts.refine_taxonomy`, `prompts.wise_enrichment`, `utils.llm_utils.ProviderError`, `utils.llm_utils.StructuredOutputHelper`, `utils.llm_utils.clean_json_response`, `utils.llm_utils.parse_json_safe`, `utils.llm_utils.provider_error`, `utils.logging_config.audit_logger`, `utils.logging_config.redact_secrets`, `utils.logging_config.single_line`, `rag_computed_vars.ComputedVarsMixin`, `rag_documents.DocumentsMixin`, `rag_taxonomy.TaxonomyMixin`
+`json`, `logging`, `os`, `re`, `collections.abc.Iterable`, `collections.abc.Sequence`, `pathlib.Path`, `pandas`, `rapidfuzz.process`, `core.workspace.UserScope`, `core.workspace.library_pdfs`, `manage.ai_payload.OLLAMA`, `manage.ai_payload.column_profile`, `manage.ai_payload.document_name`, `manage.ai_payload.frequent_values`, `manage.ai_payload.provider_label`, `manage.ai_payload.recipient`, `manage.ai_payload.safe_stats`, `manage.ai_payload.server_recipient`, `manage.ai_payload.store_recipient`, `manage.ai_payload.taxonomy_for_prompt`, `manage.rag.providers.AI_PROVIDERS`, `manage.rag.providers.cloud_providers`, `manage.rag.providers.declared`, `manage.rag.providers.default_models`, `manage.rag.providers.default_provider`, `manage.rag.providers.embedding_providers`, `manage.rag.providers.server_key`, `manage.server_addresses.ADDRESS_REMOVED`, `prompts.anomaly_criteria_prompt`, `prompts.context_analysis`, `prompts.refine_taxonomy`, `prompts.wise_enrichment`, `utils.llm_utils.ProviderError`, `utils.llm_utils.StructuredOutputHelper`, `utils.llm_utils.clean_json_response`, `utils.llm_utils.parse_json_safe`, `utils.llm_utils.provider_error`, `utils.logging_config.audit_logger`, `utils.logging_config.redact_secrets`, `utils.logging_config.single_line`, `rag_computed_vars.ComputedVarsMixin`, `rag_documents.DocumentsMixin`, `rag_taxonomy.TaxonomyMixin`
 
 ### class `RAGManager` (rag_manager.py)
 
@@ -5001,8 +5001,9 @@ Computed Variable Methods (from ComputedVarsMixin):
   > permission, and the line of the start says that data could then be sent.
   >
   > ``selected_files`` names the PDFs of the library that this start indexes: only these are read, split and
-  > embedded. ``None`` is no selection: every PDF of the library's folder and of its subfolders is indexed. A
-  > selection that names no document starts nothing, and leaves the engine that runs as it is.
+  > embedded, each from the library's folder itself. ``None`` is no selection: every PDF of the library's folder
+  > is indexed, as Settings lists them (a PDF in a subfolder never is). A selection that names no document starts
+  > nothing, and leaves the engine that runs as it is.
 
 - **update_adherence_score**(`self, adherence_score`) -> `None`
   > Updates the adherence score and rebuilds the chain without full re-initialization.
@@ -5057,16 +5058,15 @@ A provider that answers but has no embedding API (Claude): another provider embe
 
 ### def `_pdfs_to_read` (rag_manager.py)
 
-- **Arguments**: `loader: PDFDocumentLoader, documents_dir: ComplexType, selected_files: ComplexType`
+- **Arguments**: `documents_dir: ComplexType, selected_files: ComplexType`
 
 - **Returns**: `list[Path]`
 
-The PDFs a start reads. A selection: each name where the library's folder first holds it (the folder itself
-before its subfolders); a name it holds nowhere is left out. No selection (None): every PDF of the folder and
-of its subfolders.
-
-Settings looks a selected name up in the library's folder itself, where the library lists its PDFs
-(``app_pages.rag_sidebar._reuses``): the file found here first is that one.
+The PDFs a start reads, from the library's own list (``core.workspace.library_pdfs``: the files of its folder,
+as Settings shows them). A selection: each name the list holds, once, in the selection's order; a name it does
+not hold is left out, and never looked for in a subfolder (a file there of that name is another file), nor read
+as a path (a name holding a separator, ``..`` or a drive is no name of the list). No selection (None): every
+PDF the list holds. A PDF in a subfolder is never read.
 
 ### def `_read_pdfs` (rag_manager.py)
 
