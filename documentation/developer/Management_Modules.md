@@ -799,7 +799,7 @@ not; that would need a lock of the file system.
 - **Returns**: `bool`
 
 Whether a start holds the lock of this place's index now; the lock is read, never taken (a start's first
-look).
+look; Settings).
 
 ---
 
