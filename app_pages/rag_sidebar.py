@@ -54,6 +54,7 @@ from manage.server_addresses import (
     address_name,
 )
 from manage.vectorstores import (
+    INDEX_CHANGED,
     VECTOR_STORES,
     DocumentStamp,
     IndexManifest,
@@ -1725,6 +1726,24 @@ def _reuses(index: IndexManifest | None, selected_files: list[str], cfg: dict) -
     return index_matches(index, [stamp for name in selected_files if (stamp := DocumentStamp.of(folder / name))])
 
 
+def _stopped_said(reason: str) -> str:
+    """What the AI engine card says of an engine that stopped, by its reason: what to do next differs with it."""
+    if ADDRESS_REMOVED in reason:  # an administrator took the address off the server's list
+        return (
+            f"The engine stopped because {reason}: nothing more is sent there. Choose another one above, then "
+            "Initialise / reindex."
+        )
+    if reason == INDEX_CHANGED:  # its confirmation still holds: only the index it answered from has changed
+        return (
+            f"The engine stopped because {reason}: it no longer answers. Initialise / reindex starts it again on the "
+            "documents selected here."
+        )
+    return (  # a confirmation withdrawn
+        f"The engine stopped because {reason}: nothing more is sent from this tab. To resume, tick the box again, "
+        "then Initialise / reindex."
+    )
+
+
 STOPPED_BY_START = "This start stopped the engine that was running: the AI engine is off until Initialise / reindex succeeds."
 KEPT_BY_START = "The engine that was running still runs, unchanged."
 NO_STEP = "The start ended before its first step."
@@ -1784,13 +1803,7 @@ def _engine_card(
                 )
         elif getattr(manager, "stop_reason", None):
             st.badge("Stopped", icon=":material/block:", color="red")
-            st.caption(
-                f"The engine stopped because {manager.stop_reason}: nothing more is sent there. Choose another one "
-                "above, then Initialise / reindex."
-                if ADDRESS_REMOVED in str(manager.stop_reason)
-                else f"The engine stopped because {manager.stop_reason}: nothing more is sent from this tab. To resume, "
-                "tick the box again, then Initialise / reindex."
-            )
+            st.caption(_stopped_said(str(manager.stop_reason)))
         else:
             st.badge("Not initialised", icon=":material/radio_button_unchecked:", color="gray")
         use_existing_db = st.toggle(

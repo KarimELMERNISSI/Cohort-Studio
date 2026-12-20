@@ -31,7 +31,7 @@ from manage.workers.pool import BUSY
 from ui import nav, shell
 from ui.auth import LOGO, require_login
 from ui.preferences import seed_session
-from ui.services import stop_engine_off_list
+from ui.services import stop_engine_index_changed, stop_engine_off_list
 from ui.state import get_state
 from ui.theme import APP_NAME, apply_theme, show_logo
 from ui.waiting import computing
@@ -90,8 +90,10 @@ def main() -> None:
     if not require_login():
         st.stop()
     seed_session()  # once per user: the choices of Settings kept from the last session
-    # an AI engine on an Ollama address an administrator has removed stops before the page can use it
+    # an AI engine on an Ollama address an administrator has removed stops before the page can use it, and so does
+    # one whose index a start in another tab has changed since
     stop_engine_off_list()
+    stop_engine_index_changed()
 
     state = get_state()
     is_admin = is_admin_role(st.session_state.get("user_role"))  # privileges come from the stored role

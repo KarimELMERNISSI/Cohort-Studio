@@ -5,6 +5,7 @@ its end from the documents of that start as they are now, and no other."""
 import json
 import os
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ import utils.data_paths as dp
 from manage.rag.document_loader import PDFDocumentLoader
 from manage.vectorstores import (
     INDEX_BUSY,
+    INDEX_CHANGED,
     ChunkRow,
     DocumentStamp,
     IndexManifest,
@@ -25,6 +27,7 @@ from manage.vectorstores import (
     being_built,
     build_lock,
 )
+from manage.vectorstores.base import MANIFEST_NAME
 from manage.vectorstores.qdrant_index import QdrantIndex, release_clients, server_folder
 from tests.test_vectorstores import CutShort, WordHashEmbeddings
 
@@ -834,6 +837,169 @@ def test_two_tabs_starting_one_index_at_once_leave_the_index_of_the_first(
     built = other.vector_store.manifest
     assert built.complete and built.documents == ("bmi.pdf", "kidney.pdf")
     assert other.vector_store.count() == built.chunks == 4
+    # this tab's engine, on the kidney paper alone, stops once the other start has built the index
+    assert manager.stop_if_index_changed()
+
+
+@ENGINES
+@pytest.mark.parametrize("ends", ["built", "stopped half-way"])
+def test_an_engine_whose_index_another_tab_changed_stops(
+    manager, engine: str, ends: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An engine running in one tab answered from whatever a start in another tab built, or left half-way, in the
+    one index of the place, and sent what it found to its own chat model. At its next run it stops, and says why.
+    An index the other tab only reused, or a start there that was refused, leaves it running."""
+    monkeypatch.setitem(TEXTS, "protocol.pdf", PROTOCOL)
+    _put(manager, "protocol.pdf")
+    ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    other = rm.RAGManager(documents_dir=manager.documents_dir, provider="ollama")
+    other.embeddings_used = manager.embeddings_used
+
+    # a start that reuses the index writes nothing, nor does one refused
+    ok, message = _init(other, engine, reuse=True, files=["kidney.pdf"])
+    assert ok, message
+    both = ["kidney.pdf", "protocol.pdf"]
+    with build_lock(Path(dp.get_vectors_dir()) / engine):
+        assert _init(other, engine, reuse=False, files=both) == (False, INDEX_BUSY)
+    assert not manager.stop_if_index_changed() and manager.initialized
+
+    if ends == "built":
+        ok, message = _init(other, engine, reuse=False, files=both)
+        assert ok, message
+    else:
+        _stops_half_way(other, engine, monkeypatch, cut=False)
+    assert manager.stop_if_index_changed()
+    assert not manager.initialized and manager.stop_reason == INDEX_CHANGED
+    assert not manager.holds_connections()  # nothing more is sent to its chat model
+    assert not manager.stop_if_index_changed()  # stopped once
+    if ends == "built":  # the tab whose start built the index runs on it
+        assert not other.stop_if_index_changed() and other.initialized
+
+    ok, message = _init(manager, engine, reuse=True, files=["kidney.pdf"])  # started again here
+    assert ok and not manager.stop_if_index_changed(), message
+
+
+@ENGINES
+@pytest.mark.parametrize("when", ["the place is let go", "the chat model reads the documents"])
+def test_an_engine_keeps_the_manifest_its_own_start_left(
+    manager, engine: str, when: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine keeps the manifest its own start left, read before another start can take the place. Read later
+    (once the place is let go, or once the chat model has read the documents, which can take minutes), it would be
+    the manifest of a start in another tab that rebuilt the index in between from other documents: this engine
+    would answer from them, and its check would never stop it."""
+    monkeypatch.setitem(TEXTS, "protocol.pdf", PROTOCOL)
+    _put(manager, "protocol.pdf")
+    other = rm.RAGManager(documents_dir=manager.documents_dir, provider="ollama")
+    fired: list[tuple[bool, str] | None] = []
+
+    def another_tab() -> None:
+        if not fired:  # marked first: the other start goes through here too
+            fired.append(None)
+            fired[0] = _init(other, engine, reuse=False, files=["kidney.pdf", "protocol.pdf"])
+
+    if when == "the place is let go":
+        building = rm.DocumentIndex.building
+
+        @contextmanager
+        def then_another_tab(index):
+            with building(index):
+                yield
+            another_tab()
+
+        monkeypatch.setattr(rm.DocumentIndex, "building", then_another_tab)
+    else:
+
+        def read_by_the_chat_model(self, texts, dataset_columns=None):
+            another_tab()
+            return {"domain": "Nephrology", "roles": {}}
+
+        monkeypatch.setattr(rm.RAGManager, "_analyze_global_context", read_by_the_chat_model)
+    ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    assert fired and fired[0] and fired[0][0], fired
+    assert manager.index_manifest is not None
+    assert manager.index_manifest.documents == ("kidney.pdf",)
+    assert manager.stop_if_index_changed() and manager.stop_reason == INDEX_CHANGED
+
+
+@ENGINES
+def test_an_engine_stops_when_its_documents_are_embedded_again_with_another_model(
+    manager, engine: str
+) -> None:
+    """The same documents embedded with another model are another index: the questions of this engine, embedded
+    with its own model, no longer match what the index holds. The check compares the whole manifest, not the
+    documents alone, and stops it."""
+    ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    other = rm.RAGManager(documents_dir=manager.documents_dir, provider="ollama")
+    other_model = "mxbai-embed-large:latest"
+    ok, message = _init(other, engine, reuse=False, files=["kidney.pdf"], embedding=other_model)
+    assert ok, message
+    assert manager.stop_if_index_changed() and manager.stop_reason == INDEX_CHANGED
+
+
+@ENGINES
+@pytest.mark.parametrize("left", ["gone", "unreadable"])
+def test_an_engine_whose_index_is_no_longer_described_stops(
+    manager, engine: str, left: str
+) -> None:
+    """An index whose description is gone, or no longer reads, is not known to be the one this engine was started
+    on: the engine stops."""
+    ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    described = Path(dp.get_vectors_dir()) / engine / MANIFEST_NAME
+    if left == "gone":
+        described.unlink()
+    else:
+        described.write_text("{", encoding="utf-8")
+    assert manager.stop_if_index_changed() and manager.stop_reason == INDEX_CHANGED
+
+
+def test_an_engine_keeps_the_manifest_its_build_wrote_when_it_cannot_be_read_back(
+    manager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A manifest that cannot be read back as the start ends (a passing failure to read the file) leaves the engine
+    with the one its build wrote, the same as the file holds: kept as none, no check would ever stop the engine."""
+    read, failing = rm.DocumentIndex.manifest.fget, []
+
+    def manifest(index):
+        if failing:  # once, the read right after the last chunk is stored
+            failing.clear()
+            return None
+        return read(index)
+
+    monkeypatch.setattr(rm.DocumentIndex, "manifest", property(manifest))
+
+    def at_the_bar(percent: int, message: str) -> None:
+        if message == "Embedding chunks 2/2...":
+            failing.append(True)
+
+    ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf"], progress=at_the_bar)
+    assert ok, message
+    assert manager.index_manifest is not None
+    assert manager.index_manifest == IndexManifest.load(Path(dp.get_vectors_dir()) / "lancedb")
+    assert not manager.stop_if_index_changed() and manager.initialized
+
+
+def test_an_engine_on_a_qdrant_server_stops_when_another_tab_rebuilds_its_index(
+    manager, on_server: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a Qdrant server too, the place of the index and its description are in the workspace: a start in another
+    tab is refused while one builds the server's index, and one that rebuilds it stops this tab's engine on it."""
+    monkeypatch.setitem(TEXTS, "protocol.pdf", PROTOCOL)
+    _put(manager, "protocol.pdf")
+    ok, message = _init(manager, "qdrant", reuse=False, files=["kidney.pdf"], url=SERVER)
+    assert ok, message
+    other = rm.RAGManager(documents_dir=manager.documents_dir, provider="ollama")
+    both = ["kidney.pdf", "protocol.pdf"]
+    with build_lock(on_server):
+        assert _init(other, "qdrant", reuse=False, files=both, url=SERVER) == (False, INDEX_BUSY)
+    assert not manager.stop_if_index_changed() and manager.initialized
+    ok, message = _init(other, "qdrant", reuse=False, files=both, url=SERVER)
+    assert ok, message
+    assert manager.stop_if_index_changed() and manager.stop_reason == INDEX_CHANGED
 
 
 def test_a_library_without_a_selection_is_read_with_its_subfolders(

@@ -154,6 +154,22 @@ def stop_engine_off_list() -> None:
             )
 
 
+def stop_engine_index_changed() -> None:
+    """
+    Once per run, before the page uses the AI engine: an engine whose index a start in another tab or session has
+    changed since it started stops, so that it does not answer from what that start builds or leaves (one index per
+    place and user); Settings says why. Read in the workspace: nothing is built or sent, and a session without an
+    engine is left as it is.
+    """
+    stop = getattr(st.session_state.get(ENGINE_KEY), "stop_if_index_changed", None)
+    if callable(stop):
+        try:
+            stop()
+        # never expected (the manifest is read without raising): logged by its kind
+        except Exception as exc:
+            logger.warning("The AI engine's index could not be checked (%s)", type(exc).__name__)
+
+
 def _holds_anothers(scope: Any, found: Any, held: dict[str, Any]) -> bool:
     """Whether the session holds services, a store or an AI engine built for another user than ``scope``'s. An owner
     of None (built before a sign-in, or put there by a test) is no other user."""
@@ -189,5 +205,6 @@ __all__ = [
     "end_session",
     "services",
     "shared",
+    "stop_engine_index_changed",
     "stop_engine_off_list",
 ]

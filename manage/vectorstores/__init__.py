@@ -19,6 +19,7 @@ from core.registry import ConnectorRegistry
 if TYPE_CHECKING:
     from .base import (
         INDEX_BUSY,
+        INDEX_CHANGED,
         BaseVectorIndex,
         ChunkRow,
         DocumentStamp,
@@ -63,6 +64,7 @@ _LAZY = {
     **dict.fromkeys(
         (
             "INDEX_BUSY",
+            "INDEX_CHANGED",
             "BaseVectorIndex",
             "ChunkRow",
             "DocumentStamp",
@@ -116,6 +118,7 @@ def __dir__() -> list[str]:
 __all__ = [
     "AUTO",
     "INDEX_BUSY",
+    "INDEX_CHANGED",
     "VECTOR_STORES",
     "BaseVectorIndex",
     "ChunkRow",

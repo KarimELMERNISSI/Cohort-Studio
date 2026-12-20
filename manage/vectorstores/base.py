@@ -81,6 +81,8 @@ INDEX_BUSY = (
     "Another start of yours, in another tab or session, is building this index: wait until it ends, then "
     "Initialise / reindex."
 )
+# why an engine running in one tab stopped: a start in another tab changed the index it answers from (Settings)
+INDEX_CHANGED = "its index was changed by a start in another tab or session"
 
 
 @dataclass(frozen=True)
@@ -387,6 +389,7 @@ class BaseVectorIndex(ABC):
 
 __all__ = [
     "INDEX_BUSY",
+    "INDEX_CHANGED",
     "MANIFEST_NAME",
     "BaseVectorIndex",
     "ChunkRow",

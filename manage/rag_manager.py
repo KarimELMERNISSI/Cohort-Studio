@@ -112,8 +112,10 @@ try:
     )
     from manage.vectorstores import (
         INDEX_BUSY,
+        INDEX_CHANGED,
         DocumentIndex,
         DocumentStamp,
+        IndexManifest,
         Mismatch,
         VectorEngine,
         VectorStoreError,
@@ -242,6 +244,9 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
         self.client = None
         self.llm = None
         self.vector_store = None  # manage.vectorstores.DocumentIndex once initialised
+        # the manifest of the index the running engine answers from, as its start left it: a start in another tab
+        # that changes the index changes it (stop_if_index_changed)
+        self.index_manifest: IndexManifest | None = None
         self.vector_engine: str | None = None  # "lancedb" | "qdrant"
         self.qdrant_url: str | None = None  # the Qdrant server the index is kept on (None: embedded, or LanceDB)
         self.qa_chain = None
@@ -364,6 +369,7 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
         self.llm = None
         self.qa_chain = None
         self.vector_store = None  # it holds the embedding connection, which embeds every question
+        self.index_manifest = None
         self.client = None
         self._output_helper = None
 
@@ -413,6 +419,24 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
             self.stop(f"its Qdrant server was {ADDRESS_REMOVED}")
             return True
         return False
+
+    def stop_if_index_changed(self) -> bool:
+        """
+        An engine whose index a start in another tab or session has changed since this engine started (rebuilt,
+        being rebuilt, or left half-way: one index per place and user) stops before it answers from it, and returns
+        whether it stopped. What the index holds is then no longer what this engine was started on, and a search
+        sends what it finds to this engine's chat model. Read in the workspace, from the manifest that every start
+        writes before it empties the index: no request is made. The session's pages call it once per run
+        (ui.services), as they call ``stop_if_address_withdrawn``.
+        """
+        # (an engine kept in a session from before a reload of this code has no such method: ui.services skips it)
+        index, started_on = self.vector_store, self.index_manifest
+        if not self.initialized or index is None or started_on is None:
+            return False
+        if index.manifest == started_on:  # None as well when the manifest is gone: changed
+            return False
+        self.stop(INDEX_CHANGED)
+        return True
 
     def withdraw_consent(self, *recipients: str, account: str | None = None) -> bool:
         """
@@ -779,7 +803,7 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
                     differs = index_mismatch(index.manifest, read, held=held)
                     if existing and not renamed and differs is None:
                         if progress_callback: progress_callback(60, f"Loading the existing {engine} index...")
-                        index.check_compatible(label)
+                        left = index.check_compatible(label)
                     else:
                         if progress_callback:
                             progress_callback(60, _rebuild_said(engine, existing, renamed, differs))
@@ -791,7 +815,7 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
                                     60 + int(30 * done / max(total, 1)), f"Embedding chunks {done}/{total}..."
                                 )
 
-                        index.build(
+                        left = index.build(
                             texts,
                             embedding_label=label,
                             documents=read,
@@ -799,12 +823,17 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
                             pause=0.5 if cloud else 0.0,  # cloud embedding APIs rate-limit bursts
                             progress=_embedding_progress,
                         )
+                    # the manifest as this start leaves it, read before another start can take the place (read back,
+                    # as the check reads it; as this start found or wrote it if the read gives none): the engine
+                    # runs on that index, and stops once another start changes it (stop_if_index_changed)
+                    started_on = index.manifest or left
             except VectorStoreError as e:
                 return False, redact_secrets(str(e))
             except Exception as e:  # a provider's error can quote the key it refused
                 return False, redact_secrets(f"Vector database error ({engine}): {e}")
             self.vector_store = index
             self.vector_engine = engine
+            self.index_manifest = started_on
 
             # 4. Analyze Global Context
             if progress_callback: progress_callback(95, "Setting up LLM chains...")
@@ -818,7 +847,7 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
 
             message = (
                 f"RAG System Initialized Successfully ({provider_clean.upper()}, {engine} index). "
-                f"Processed {len(documents)} pages and {len(texts)} chunks; the index holds {index.count()} chunks."
+                f"Processed {len(documents)} pages and {len(texts)} chunks; the index holds {started_on.chunks} chunks."
             )
             self.initialized = True
             self.stop_reason = None
