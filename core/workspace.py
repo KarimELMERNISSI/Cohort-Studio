@@ -407,6 +407,25 @@ def write_atomic(path: Path, content: str | bytes, *, prefix: str = ".tmp.") -> 
             os.remove(tmp)
 
 
+def library_pdfs(folder: str | Path) -> list[str]:
+    """
+    The PDFs of the library's folder itself, by their names, sorted: its files whose names end in ``.pdf``, in any
+    case. A subfolder, a PDF in a subfolder and a folder whose name ends in ``.pdf`` are none of them, and a folder
+    that does not exist holds none. A symbolic link to a file counts as one of its files, as in every earlier
+    version: only someone with access to the server's files can place one there. The one list of the library:
+    Settings shows it, and the AI engine reads from it alone.
+    """
+    try:
+        with os.scandir(folder) as entries:
+            return sorted(
+                entry.name
+                for entry in entries
+                if entry.is_file() and entry.name.lower().endswith(".pdf")
+            )
+    except FileNotFoundError, NotADirectoryError:
+        return []
+
+
 def remove_pdf(folder: str | Path, name: str) -> bool:
     """Delete the PDF ``name`` of ``folder`` (a document of the library), never a file outside it; False when
     there is no such PDF."""

@@ -180,6 +180,10 @@ def test_a_forged_choice_is_never_asked_anything() -> None:
     from streamlit.testing.v1.element_tree import Selectbox
 
     forged_address = "http://169.254.169.254:80"
+    # a document to index: with none, the button is greyed and AppTest refuses to click it
+    library = Path(dp.DATA_ROOT) / "users" / "researcher_user" / "documents"
+    library.mkdir(parents=True, exist_ok=True)
+    (library / "paper.pdf").write_bytes(b"%PDF-1.4\n")
     at = _settings("researcher")
     original = Selectbox._widget_state
 

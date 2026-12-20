@@ -382,6 +382,8 @@ def test_a_saved_model_of_a_provider_without_a_list_of_its_own_is_named(
 OTHER = "gemini-9.9-example"  # a chat model the application does not declare
 # the end of a note where a start of the engine would replace the saved model by the one selected
 STARTS = ", and becomes your saved model once you start the engine."
+# the end of the line at the button where the library holds one document, selected: a start indexes it
+INDEXES_ONE = " and indexes the document selected under Document library."
 
 
 def _gemini_models() -> list[str]:
@@ -615,10 +617,13 @@ def test_a_start_with_the_model_selected_ends_the_wait_for_the_one_that_left(
     monkeypatch.setattr(RAGManager, "initialize_system", initialize_system)
     models = _gemini_models()
     listing.models["gemini"] = [models[1], OTHER]
+    _library(tmp_path, "server_key_user", "paper.pdf")
     at = _server_key_session(tmp_path, monkeypatch)
     at.checkbox(key="rag_consent::gemini").check().run()
     assert _said(at, f"The chat model selected before, `{models[0]}`, is not in this list")
-    assert _said(at, f"Initialise / reindex starts the chat model `{models[1]}` (Google Gemini).")
+    assert _said(
+        at, f"Initialise / reindex starts the chat model `{models[1]}` (Google Gemini){INDEXES_ONE}"
+    )
     at.button(key="rag_init_button").click().run()
     assert started == [models[1]] and not at.exception
     at.run()
@@ -648,6 +653,7 @@ def test_a_start_saves_the_model_selected_in_the_place_of_a_saved_one(
     _starts(monkeypatch)
     models = _gemini_models()
     listing.models["gemini"] = [models[1], OTHER]
+    _library(tmp_path, "server_key_user", "paper.pdf")
     at = _server_key_session(tmp_path, monkeypatch, saved="gemini-0.1-retired")
     at.checkbox(key="rag_consent::gemini").check().run()
     assert _said(
@@ -686,6 +692,7 @@ def test_a_start_saves_no_model_where_none_was_saved(
     _starts(monkeypatch)
     models = _gemini_models()
     listing.models["gemini"] = [models[1], OTHER]
+    _library(tmp_path, "server_key_user", "paper.pdf")
     at = _server_key_session(tmp_path, monkeypatch)
     at.checkbox(key="rag_consent::gemini").check().run()
     # in the place of the page's own first model, which Google's list does not hold
@@ -706,6 +713,7 @@ def test_a_start_that_fails_keeps_nothing(
     _starts(monkeypatch, succeeds=False)
     models = _gemini_models()
     listing.models["gemini"] = [models[1], OTHER]
+    _library(tmp_path, "server_key_user", "paper.pdf")
     at = _server_key_session(tmp_path, monkeypatch, saved="gemini-0.1-retired")
     at.checkbox(key="rag_consent::gemini").check().run()
     at.button(key="rag_init_button").click().run()
@@ -757,6 +765,7 @@ def test_a_start_that_fails_says_why_under_its_status(
     monkeypatch.setattr(RAGManager, "initialize_system", lambda self, **asked: (False, reason))
     models = _gemini_models()
     listing.models["gemini"] = [models[1], OTHER]
+    _library(tmp_path, "server_key_user", "paper.pdf")
     at = _server_key_session(tmp_path, monkeypatch)
     at.checkbox(key="rag_consent::gemini").check().run()
     assert not at.error
@@ -847,6 +856,7 @@ def test_the_page_after_a_reindex_that_fails_shows_no_engine_running(
     _start_ends(
         monkeypatch, (False, reason), rebuilds=True, reaches=(60, "Building the LanceDB index...")
     )
+    _library(tmp_path, "persist_user", "paper.pdf")
     _running_mistral(signed_in, tmp_path)
     assert any("Active" in badge for badge in _badges(signed_in.main))
     assert any("AI engine: mistral" in badge for badge in _badges(signed_in.sidebar))
@@ -892,6 +902,7 @@ def test_a_start_refused_before_the_rebuild_leaves_the_engine_shown_as_it_runs(
 
     refusal = "Mistral API Key is required."
     _start_ends(monkeypatch, (False, refusal), rebuilds=False)
+    _library(tmp_path, "persist_user", "paper.pdf")
     _running_mistral(signed_in, tmp_path)
     signed_in.button(key="rag_init_button").click().run()
     assert not signed_in.exception, [str(e.value)[:300] for e in signed_in.exception]
@@ -921,6 +932,7 @@ def test_the_page_after_a_first_start_shows_the_engine_running(
     )
     models = _gemini_models()
     listing.models["gemini"] = [models[1], OTHER]
+    _library(tmp_path, "server_key_user", "paper.pdf")
     at = _server_key_session(tmp_path, monkeypatch)
     at.checkbox(key="rag_consent::gemini").check().run()
     assert any("Not initialised" in badge for badge in _badges(at.main))
@@ -1036,6 +1048,47 @@ def test_an_empty_selection_of_documents_starts_nothing(
     assert [start["selected_files"] for start in asked] == [["kidney.pdf"]]
 
 
+ADD_ONE = "Add a PDF under Document library to enable initialisation."
+NO_PDF_YET = "No PDF in your library yet."
+
+
+def test_a_library_whose_pdfs_are_all_in_subfolders_starts_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
+) -> None:
+    """The list names the PDFs of the library's folder. Where it named none, the page gave the engine no
+    selection, which the engine reads as the whole library, subfolders included: a start embedded every PDF of the
+    subfolders, which the page never showed. The button is now greyed, the line above it says to add a PDF (not to
+    select one: there is none to select), and a click that comes from a page drawn before the folder's last PDF
+    went starts nothing."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    asked = _asked_to_start(monkeypatch)
+    _library(tmp_path, "server_key_user", "kidney.pdf")
+    folder = tmp_path / "users" / "server_key_user" / "documents"
+    (folder / "archive").mkdir()
+    (folder / "archive" / "protocol.pdf").write_bytes(b"%PDF-1.4\n")
+    at = _server_key_session(tmp_path, monkeypatch)
+    at.checkbox(key="rag_consent::gemini").check().run()
+    assert not at.button(key="rag_init_button").disabled  # kidney.pdf, selected
+
+    # the folder's one PDF goes (removed in another tab) before the click of this page comes: the run of the click
+    # lists none and greys the button, and Streamlit drops a click sent for a greyed button
+    (folder / "kidney.pdf").unlink()
+    at.button(key="rag_init_button").click().run()
+    assert not at.exception
+    assert asked == [] and not at.status and not at.error
+    assert _said(at, NO_PDF_YET) and not at.multiselect
+    assert at.button(key="rag_init_button").disabled
+    assert _said(at, ADD_ONE) and not _said(at, SELECT_ONE)
+    # the line at the button names no document
+    does = next(c.value for c in at.caption if c.value.startswith("Initialise / reindex starts"))
+    assert "indexes" not in does and "reuses" not in does
+
+    _library(tmp_path, "server_key_user", "bmi.pdf")  # a PDF added: one to select
+    at.run()
+    assert not at.button(key="rag_init_button").disabled
+    assert not _said(at, ADD_ONE) and not _said(at, SELECT_ONE)
+
+
 def test_both_reasons_stand_above_the_button_in_the_order_of_their_cards(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
 ) -> None:
@@ -1116,19 +1169,19 @@ def test_a_click_that_comes_with_the_emptied_selection_starts_nothing(
 def test_a_library_without_a_pdf_has_no_selection_to_empty(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: SimpleNamespace
 ) -> None:
-    """A library that holds no PDF shows no list of documents: the button stays as the confirmation leaves it, no
-    line asks for a selection, and a start is asked with no selection (the engine then says that the library holds
-    no PDF)."""
+    """A library that holds no PDF shows no list of documents. The button stayed as the confirmation left it, and a
+    click asked the engine for the whole library, its subfolders included; it is now greyed, the line above it says
+    to add a PDF, and no line asks for a selection: there is none to select."""
     pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
     asked = _asked_to_start(monkeypatch)
     at = _server_key_session(tmp_path, monkeypatch)
     at.checkbox(key="rag_consent::gemini").check().run()
-    assert not at.multiselect
-    assert not at.button(key="rag_init_button").disabled
-    assert not _said(at, NONE_SELECTED) and not _said(at, SELECT_ONE)
-    at.button(key="rag_init_button").click().run()
     assert not at.exception
-    assert [start["selected_files"] for start in asked] == [None]
+    assert not at.multiselect
+    assert at.button(key="rag_init_button").disabled
+    assert _said(at, ADD_ONE)
+    assert not _said(at, NONE_SELECTED) and not _said(at, SELECT_ONE)
+    assert asked == []
 
 
 TO_INDEX = "rag_selected_files_multiselect"
@@ -1668,6 +1721,7 @@ def test_a_start_says_nothing_of_a_model_the_file_could_not_keep(
     _starts(monkeypatch)
     models = _gemini_models()
     listing.models["gemini"] = [models[1], OTHER]
+    _library(tmp_path, "server_key_user", "paper.pdf")
     at = _server_key_session(tmp_path, monkeypatch, saved="gemini-0.1-retired")
     at.checkbox(key="rag_consent::gemini").check().run()
     # as for a file that could not be written
@@ -1691,6 +1745,7 @@ def test_a_start_keeps_no_chat_model_while_the_providers_list_has_not_come(
     pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
     _starts(monkeypatch)
     models = _gemini_models()
+    _library(tmp_path, "server_key_user", "paper.pdf")
     at = _server_key_session(
         tmp_path, monkeypatch, saved=OTHER
     )  # listing.models holds nothing: no list
@@ -1728,6 +1783,7 @@ def test_a_start_replaces_the_saved_embedding_model_while_the_chat_models_list_h
     is CohortStudio's own and no longer holds it, gives way to the one the engine started with, as its note says."""
     pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
     _starts(monkeypatch)
+    _library(tmp_path, "server_key_user", "paper.pdf")
     at = _server_key_session(
         tmp_path, monkeypatch, saved=OTHER, embedding="embedding-0-retired"
     )  # listing.models holds nothing: no list
@@ -1756,6 +1812,7 @@ def test_a_start_keeps_the_chosen_chat_model_while_the_provider_is_silent(
     _starts(monkeypatch)
     models = _gemini_models()
     listing.models["gemini"] = [models[1], OTHER]
+    _library(tmp_path, "server_key_user", "paper.pdf")
     at = _server_key_session(tmp_path, monkeypatch)
     at.checkbox(key="rag_consent::gemini").check().run()
     at.selectbox(key="rag_gemini_model_select").select(OTHER).run()
@@ -1828,6 +1885,7 @@ def test_a_start_keeps_the_saved_ollama_model_while_the_server_gives_no_list(
         f'{{"ai_provider": "ollama", "ai_chat_model": {{"ollama": "{mine}"}}}}',
         "ollama_user",
     )
+    _library(tmp_path, "ollama_user", "paper.pdf")
     at = _new_session("ollama_user")
     first = at.selectbox(key="rag_ollama_model_select").value
     assert _said(
@@ -1864,6 +1922,7 @@ def test_a_start_keeps_claudes_embedding_model_under_the_provider_that_embeds(
         '"ai_embedding_model": {"gemini": "embedding-0-retired"}}',
         "claude_gemini_user",
     )
+    _library(tmp_path, "claude_gemini_user", "paper.pdf")
     listing.models["anthropic"] = ["claude-9-example"]
     at = _new_session("claude_gemini_user")
     embedding = at.selectbox(key="rag_anthropic_gemini_embed_select").value
@@ -1903,6 +1962,7 @@ def test_a_start_replaces_no_saved_model_that_no_note_named(
     monkeypatch.setitem(os.environ, "CMP_IAM_PROVIDER", "local")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "PLANTED-SERVER-KEY-0123456789")
     _prefs(tmp_path, '{"ai_provider": "anthropic"}', "shared_user")
+    _library(tmp_path, "shared_user", "paper.pdf")
     listing.models["anthropic"] = ["claude-9-example"]
     at = _new_session("shared_user")
     for_claude, as_ollama = "rag_anthropic_ollama_embed_select", "rag_ollama_embed_select"
@@ -1936,6 +1996,7 @@ def test_a_start_replaces_no_saved_model_once_its_note_is_gone(
     models = _gemini_models()
     saved = models[2]
     listing.models["gemini"] = [models[1], OTHER]
+    _library(tmp_path, "server_key_user", "paper.pdf")
     at = _server_key_session(tmp_path, monkeypatch, saved=saved)
     at.checkbox(key="rag_consent::gemini").check().run()
     assert _said(
@@ -1977,10 +2038,13 @@ def test_no_engine_starts_in_the_run_where_the_list_moves_the_model(
     monkeypatch.setattr(RAGManager, "initialize_system", initialize_system)
     models = _gemini_models()
     listing.models["gemini"] = [models[1], OTHER]
+    _library(tmp_path, "server_key_user", "paper.pdf")
     at = _server_key_session(tmp_path, monkeypatch)
     at.checkbox(key="rag_consent::gemini").check().run()
     at.selectbox(key="rag_gemini_model_select").select(OTHER).run()
-    assert _said(at, f"Initialise / reindex starts the chat model `{OTHER}` (Google Gemini).")
+    assert _said(
+        at, f"Initialise / reindex starts the chat model `{OTHER}` (Google Gemini){INDEXES_ONE}"
+    )
     listing.models["gemini"] = [models[1], models[2]]  # an hour later, Google no longer lists it
     listing.an_hour_later()
     at.button(key="rag_init_button").click().run()
@@ -1991,7 +2055,9 @@ def test_no_engine_starts_in_the_run_where_the_list_moves_the_model(
         f"now selected in place of `{OTHER}`. Click Initialise / reindex again to start with the model now "
         "selected, or choose another first."
     ]
-    assert _said(at, f"Initialise / reindex starts the chat model `{models[1]}` (Google Gemini).")
+    assert _said(
+        at, f"Initialise / reindex starts the chat model `{models[1]}` (Google Gemini){INDEXES_ONE}"
+    )
     at.button(key="rag_init_button").click().run()
     assert started == [models[1]] and not any("Nothing was started" in w.value for w in at.warning)
 
@@ -2073,6 +2139,7 @@ def test_the_saved_model_takes_the_place_of_one_that_left_the_list(
         f'{{"ai_provider": "gemini", "ai_chat_model": {{"gemini": "{saved}"}}}}',
         "engine_user",
     )
+    _library(tmp_path, "engine_user", "paper.pdf")
     listing.models["gemini"] = [models[1], saved, OTHER]
     at = AppTest.from_file(MAIN, default_timeout=240)
     at.run()

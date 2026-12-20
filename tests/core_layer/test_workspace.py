@@ -12,6 +12,7 @@ from core.workspace import (
     UserScope,
     all_user_scopes,
     earlier_folders,
+    library_pdfs,
     move_earlier_workspace,
     planned_move,
     remove_pdf,
@@ -330,6 +331,18 @@ def test_only_a_pdf_of_the_library_can_be_removed(root: Path) -> None:
     with pytest.raises(ValueError):
         remove_pdf(library, "../../../outside.pdf")
     assert (root / "outside.pdf").exists()
+
+
+def test_the_library_is_the_pdfs_of_its_own_folder(root: Path) -> None:
+    """The files of the library's folder whose names end in .pdf, in any case, sorted: never a subfolder, a PDF in
+    one, or a folder that bears a PDF's name. Settings lists them, and the AI engine reads from them alone."""
+    library = UserScope.for_user("alice").documents_dir()
+    for name in ("b.pdf", "A.PDF", "notes.txt", "archive/c.pdf"):
+        (library / name).parent.mkdir(exist_ok=True)
+        (library / name).write_bytes(b"%PDF-1.4")
+    (library / "named.pdf").mkdir()
+    assert library_pdfs(library) == library_pdfs(str(library)) == ["A.PDF", "b.pdf"]
+    assert library_pdfs(root / "gone") == []
 
 
 def test_the_administrators_script_plans_then_moves_only_what_is_clear(root: Path) -> None:

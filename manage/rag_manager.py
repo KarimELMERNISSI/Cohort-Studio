@@ -19,7 +19,7 @@ from pathlib import Path
 import pandas as pd
 from rapidfuzz import process
 
-from core.workspace import UserScope
+from core.workspace import UserScope, library_pdfs
 from manage.ai_payload import (
     OLLAMA,
     column_profile,
@@ -135,26 +135,19 @@ except ImportError as e:
     MISSING_LIBS_ERROR = str(e)
 
 
-def _pdfs_to_read(
-    loader: PDFDocumentLoader, documents_dir: str | Path, selected_files: Sequence[str] | None
-) -> list[Path]:
+def _pdfs_to_read(documents_dir: str | Path, selected_files: Sequence[str] | None) -> list[Path]:
     """
-    The PDFs a start reads. A selection: each name where the library's folder first holds it (the folder itself
-    before its subfolders); a name it holds nowhere is left out. No selection (None): every PDF of the folder and
-    of its subfolders.
-
-    Settings looks a selected name up in the library's folder itself, where the library lists its PDFs
-    (``app_pages.rag_sidebar._reuses``): the file found here first is that one.
+    The PDFs a start reads, from the library's own list (``core.workspace.library_pdfs``: the files of its folder,
+    as Settings shows them). A selection: each name the list holds, once, in the selection's order; a name it does
+    not hold is left out, and never looked for in a subfolder (a file there of that name is another file), nor read
+    as a path (a name holding a separator, ``..`` or a drive is no name of the list). No selection (None): every
+    PDF the list holds. A PDF in a subfolder is never read.
     """
-    if selected_files is None:
-        return list(loader.pdf_files(recursive=True))
-    found: list[Path] = []
-    for file_name in selected_files:
-        for root, _dirs, files in os.walk(documents_dir):
-            if file_name in files:
-                found.append(Path(root, file_name))
-                break
-    return found
+    names = library_pdfs(documents_dir)
+    if selected_files is not None:
+        held = set(names)
+        names = [name for name in dict.fromkeys(selected_files) if name in held]
+    return [Path(documents_dir, name) for name in names]
 
 
 def _read_pdfs(loader: PDFDocumentLoader, paths: Iterable[Path]) -> tuple[list[Document], list[DocumentStamp]]:
@@ -603,8 +596,9 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
         permission, and the line of the start says that data could then be sent.
 
         ``selected_files`` names the PDFs of the library that this start indexes: only these are read, split and
-        embedded. ``None`` is no selection: every PDF of the library's folder and of its subfolders is indexed. A
-        selection that names no document starts nothing, and leaves the engine that runs as it is.
+        embedded, each from the library's folder itself. ``None`` is no selection: every PDF of the library's folder
+        is indexed, as Settings lists them (a PDF in a subfolder never is). A selection that names no document starts
+        nothing, and leaves the engine that runs as it is.
         """
         if not self.is_available():
             return False, f"Missing dependencies: {MISSING_LIBS_ERROR}. Please install required packages."
@@ -743,9 +737,9 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
                 return False, f"Documents directory '{self.documents_dir}' created. Please add PDF files."
 
             loader = PDFDocumentLoader(self.documents_dir)
-            # the selection alone, whatever it holds; without one, the whole library. ``read`` is each document
-            # that gave text, as it was when it was read: what the index is built from, and reused for
-            documents, read = _read_pdfs(loader, _pdfs_to_read(loader, self.documents_dir, selected_files))
+            # the selection alone, whatever it holds; without one, every PDF of the library's folder. ``read`` is
+            # each document that gave text, as it was when it was read: what the index is built from, and reused for
+            documents, read = _read_pdfs(loader, _pdfs_to_read(self.documents_dir, selected_files))
 
             if not documents:
                 if selected_files is not None:  # none of them was found, or none holds text (a scan of its pages)

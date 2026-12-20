@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 import streamlit as st
 
 from core.registry import Selection, as_code
-from core.workspace import remove_pdf, safe_filename
+from core.workspace import library_pdfs, remove_pdf, safe_filename
 from manage.ai_payload import (
     cloud_model,
     host_of,
@@ -1275,10 +1275,9 @@ def _consent_card(cfg: dict, vector: dict | None = None) -> bool:
 
 
 def _library_pdfs(docs_dir: str) -> list[str]:
-    """The PDFs the library's folder holds now, by their names, in the order the page lists them."""
-    if not os.path.exists(docs_dir):
-        return []
-    return sorted(f for f in os.listdir(docs_dir) if f.lower().endswith(".pdf"))
+    """The PDFs the library's folder holds now, by their names, in the order the page lists them: its own files,
+    never a subfolder's (the list the AI engine reads from, ``core.workspace.library_pdfs``)."""
+    return library_pdfs(docs_dir)
 
 
 def _document_names(names: list[str], *, every: bool = False) -> str:
@@ -1360,7 +1359,7 @@ def _keep_set_aside(docs_dir: str, all_files: list[str], chosen: list[str], on_f
     return ""
 
 
-def _library_card() -> list[str] | None:
+def _library_card() -> list[str]:
     """Upload PDFs into the user's document library, choose the ones to index and remove the others (the
     index is rebuilt from the documents selected at the next initialisation: ``manage.vectorstores.index_matches``).
     The library keeps what was decided: an upload is stored once, so that a document removed stays removed; a
@@ -1370,7 +1369,10 @@ def _library_card() -> list[str] | None:
     A document the list has shown keeps this tab's own state on every page, until the tab is reloaded: where the
     file holds as set aside a document selected here, a line names it, and where the file's list could not be
     read, a line says that documents deselected before may be selected. The upload box is empty again once its
-    files are stored (``_uploads_added``): the list is the library's one face."""
+    files are stored (``_uploads_added``): the list is the library's one face.
+
+    Returns the documents selected, none when the library's folder holds no PDF: a start then indexes nothing. A
+    PDF in a subfolder, which the list never shows, is never indexed: the engine reads from this list alone."""
     with st.container(border=True):
         st.subheader("Document library", icon=":material/library_books:", anchor=False)
         box = f"rag_file_uploader_{st.session_state.setdefault('rag_upload_box', 0)}"
@@ -1411,7 +1413,7 @@ def _library_card() -> list[str] | None:
             # an empty library sets nothing aside: the names kept before leave the preferences
             if _keep_set_aside(docs_dir, [], [], on_file):
                 st.caption(names_stay)
-            return None
+            return []  # nothing to index, even where its subfolders hold PDFs
         key = "rag_selected_files_multiselect"
         shown: dict[str, bool] = st.session_state.setdefault("rag_documents_shown", {})
         if key not in st.session_state:  # a session's first showing of the list: every document is new to it
@@ -1534,13 +1536,13 @@ def _vectors_dir() -> Path:
     return scope.vectors_dir() if scope else Path(get_vectors_dir())
 
 
-def _vector_card(selected_files: list[str] | None) -> dict:
+def _vector_card(selected_files: list[str]) -> dict:
     """Choice of the vector database for this machine and library; returns the engine settings."""
     settings = VectorStoreSettings.from_env()
     base_dir = _vectors_dir()
     adopt_earlier_index(base_dir / "qdrant")  # an earlier version's server index, to its server's folder
     docs_dir = Path(_documents_dir())
-    sizes = [(docs_dir / f).stat().st_size for f in (selected_files or []) if (docs_dir / f).exists()]
+    sizes = [(docs_dir / f).stat().st_size for f in selected_files if (docs_dir / f).exists()]
     # the indexes built to their end: one that a start left unfinished says nothing of the library's size
     built = [m for m in (IndexManifest.load(base_dir / name) for name in VECTOR_STORES.names()) if m is not None and m.complete]
     chunks = max([m.chunks for m in built], default=0) or estimate_chunks(sizes)
@@ -1786,7 +1788,7 @@ def _engine_card(
     consent: bool,
     adherence: float,
     temperature: float,
-    selected_files: list[str] | None,
+    selected_files: list[str],
     vector: dict,
 ) -> None:
     manager = st.session_state.rag_manager
@@ -1816,8 +1818,8 @@ def _engine_card(
             "the embedding model.",
             persist_state=PERSIST,
         )
-        # a library whose documents are all deselected: the engine starts nothing for it (None: no PDF to select yet)
-        none_selected = selected_files is not None and not selected_files
+        # no document selected, or none in the library to select: the engine starts nothing for an empty selection
+        none_selected = not selected_files
         does = []  # what a click does, said at the button: the two lists are in other cards
         if cfg.get("model"):  # the list's selection can have moved
             through = provider_label(cfg["provider"])
@@ -1841,7 +1843,9 @@ def _engine_card(
         # why the button is greyed, right above it
         if not consent:
             st.caption("Confirm the data-sharing notice to enable initialisation.")
-        if none_selected:
+        if none_selected and not _library_pdfs(_documents_dir()):  # its card listed none: there is nothing to select
+            st.caption("Add a PDF under Document library to enable initialisation.")
+        elif none_selected:
             st.caption("Select at least one document under Document library to enable initialisation.")
         # the button stays live: nothing draws this page again when the other start ends, and the engine refuses a
         # click made before then

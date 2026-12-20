@@ -1002,21 +1002,65 @@ def test_an_engine_on_a_qdrant_server_stops_when_another_tab_rebuilds_its_index(
     assert manager.stop_if_index_changed() and manager.stop_reason == INDEX_CHANGED
 
 
-def test_a_library_without_a_selection_is_read_with_its_subfolders(
+def test_a_library_without_a_selection_is_read_from_its_own_folder(
     manager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No selection is the whole library: the PDFs of its folder and of its subfolders, each read once and stamped
-    as it was read."""
+    """No selection is every PDF of the library's folder itself, the list Settings shows, each read once and
+    stamped as it was read. A PDF in a subfolder, which no page shows, is not read: it was, as part of "the whole
+    library"."""
     monkeypatch.setitem(TEXTS, "anaemia.pdf", ["Haemoglobin below 13 g/dL defines anaemia in men"])
     deeper = Path(manager.documents_dir, "haematology")
     deeper.mkdir()
-    path = deeper / "anaemia.pdf"
-    path.write_text("%PDF anaemia.pdf", encoding="utf-8")
+    (deeper / "anaemia.pdf").write_text("%PDF anaemia.pdf", encoding="utf-8")
     ok, message = _init(manager, "lancedb", reuse=False)
     assert ok, message
     built = manager.vector_store.manifest
-    assert built.documents == ("anaemia.pdf", "bmi.pdf", "kidney.pdf") and built.chunks == 5
-    assert DocumentStamp.of(path) in built.stamps and len(built.stamps) == 3
+    assert built.documents == ("bmi.pdf", "kidney.pdf") and built.chunks == 4
+    listed = [Path(manager.documents_dir, name) for name in ("bmi.pdf", "kidney.pdf")]
+    assert set(built.stamps) == {DocumentStamp.of(path) for path in listed}
+
+
+@pytest.mark.parametrize("there", ["nothing", "a folder of that name"])
+def test_a_selected_name_is_never_read_from_a_subfolder(manager, there: str) -> None:
+    """A selected name is looked up in the library's folder itself, never in its subfolders. Gone from there
+    between the page's list and the start, or a folder there that bears its name, it was found in a subfolder and
+    that file was read, embedded and sent under its name. Now nothing is read: the start says so."""
+    archive = Path(manager.documents_dir, "archive")
+    archive.mkdir()
+    (archive / "kidney.pdf").write_text("%PDF an archived copy", encoding="utf-8")
+    listed = Path(manager.documents_dir, "kidney.pdf")
+    listed.unlink()
+    if there == "a folder of that name":
+        listed.mkdir()
+    calls = manager.embeddings_used.calls
+    ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf"])
+    assert not ok and message.startswith("No text could be read from the selected documents"), (
+        message
+    )
+    assert manager.embeddings_used.calls == calls
+
+
+def test_a_selection_is_read_only_by_the_names_the_library_lists(tmp_path: Path) -> None:
+    """A selected name is read only where the library's own list holds it. A name that holds a separator, ``..`` or
+    a drive is no name of that list, and is never read as a path: a PDF of a subfolder, one beside the library or
+    one in another account's folder would be read, embedded and sent. A name given twice is read once."""
+    library = tmp_path / "documents"
+    (library / "sub").mkdir(parents=True)
+    other_account = tmp_path / "another" / "documents"
+    other_account.mkdir(parents=True)
+    for pdf in (library / "kidney.pdf", library / "sub" / "kidney.pdf", tmp_path / "beside.pdf"):
+        pdf.write_text("%PDF", encoding="utf-8")
+    (other_account / "x.pdf").write_text("%PDF", encoding="utf-8")
+    paths = [
+        "sub/kidney.pdf",
+        "sub\\kidney.pdf",
+        "../beside.pdf",
+        "../another/documents/x.pdf",
+        str(other_account / "x.pdf"),
+        str(library / "kidney.pdf"),
+    ]
+    assert rm._pdfs_to_read(library, paths) == []
+    assert rm._pdfs_to_read(library, ["kidney.pdf", "kidney.pdf"]) == [library / "kidney.pdf"]
 
 
 def test_a_selected_name_is_read_once_where_the_library_lists_it(
