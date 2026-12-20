@@ -471,8 +471,30 @@ RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin)
   - **The order of a build.** `DocumentIndex.build` writes the earlier manifest again, emptied
     (`IndexManifest.emptied()`: no document named, `complete` false), before it empties the index, and names the
     documents once every chunk is stored. So, for one build of a place at a time, the manifest never says more than
-    the index holds. Nothing keeps two builds of one place apart yet (two tabs of one account that start at once):
-    the last to end writes the manifest.
+    the index holds.
+  - **One build of a place at a time.** `DocumentIndex.building()` holds the place's lock (`build_lock(place)`:
+    `core.workspace.path_lock` on the place's folder, keyed by its absolute path, its letters' case folded on
+    Windows; never on a file of the place, whose own lock a build may need) from the start's decision to reuse the
+    index to the end of its build, without waiting: the decision is held too, or a start could reuse an index that
+    another is emptying. A start that finds the lock held raises `IndexBusy`, a `VectorStoreError`;
+    `initialize_system` returns `INDEX_BUSY`, and looks first with `being_built(place)`, which reads the lock
+    without taking it, so that such a start leaves the engine that runs as it is. A start that passes that look
+    and finds the lock held at its decision has already dropped the engine that ran (it drops it before it reads
+    the documents), and its red box says so. Settings reads `being_built` too, to say "being built". The lock is a
+    `threading.Lock` of the process: it keeps apart the sessions of one Streamlit server, not two servers over one
+    data root, which would need a lock of the file system.
+  - **An engine whose index another session changed.** One index per user and place serves every tab, and an engine
+    reads it at each question. A start keeps the manifest it left (`RAGManager.index_manifest`), read back before
+    the place is let go, as the check reads it (else the one `build` returned, or `check_compatible` for a reuse:
+    never None for an engine that runs), and `stop_if_index_changed()` stops the engine, with the reason
+    `INDEX_CHANGED`, once the manifest is another (rebuilt, whatever its documents: the manifest holds the time of
+    its build, to the second; emptied for a rebuild; gone or unreadable): `main.py` calls it once per run, before
+    the page, through `ui.services.stop_engine_index_changed`, as it calls `stop_if_address_withdrawn`. It reads the
+    workspace only. A search made later in the run during which another session writes `emptied()` is not caught:
+    the check comes before it (a question, the rest of a longer action). A widget's callback runs before `main.py`,
+    so before the check of its run, and a fragment's or a dialog's rerun does not run `main.py`: the engine still
+    answers them until the next full run (none of them searches the index today; the clean dialog's AI grouping and
+    the derived-variables suggestion ask its chat model).
   - **Kept, not deleted.** On a Qdrant server the manifest is this workspace's word that it built a collection there
     (`QdrantIndex` reads it to find an index an earlier version named after the account), and Settings reads its
     `location` to name a server that is no longer offered. For the same reason none is written before the first
@@ -495,9 +517,10 @@ RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin)
   `count`, optional `optimize`) and one registration in `VECTOR_STORES`; `tests/test_vectorstores.py` runs the same
   contract tests on every engine. The engine never writes nor deletes the manifest itself (`DocumentIndex` does,
   through `write_manifest`, which can come before the first `reset`); its `location` names the new index once
-  `reset` returns. Its `count` is exact and sees the build's own writes, since a start compares it with the
-  manifest's: an engine that can answer a count before its last write is applied (a replicated Qdrant cluster
-  may; none was tested) records too few chunks, and the next start rebuilds its index.
+  `reset` returns. Its `manifest_dir` is the key of its place, for the lock of a build and for the manifest: each
+  index needs a folder of its own. Its `count` is exact and sees the build's own writes, since a start compares it
+  with the manifest's: an engine that can answer a count before its last write is applied (a replicated Qdrant
+  cluster may; none was tested) records too few chunks, and the next start rebuilds its index.
 
 ## Authentication & User Management
 

@@ -120,8 +120,13 @@ Implements Retrieval-Augmented Generation to query scientific documents.
 1. **Ingestion**: User adds PDFs to the document library (Settings > AI engine).
 2. **Indexing**: `RAGManager.initialize_system()` (**Initialise / reindex**):
     * Extracts text (`PDFDocumentLoader`) from the documents selected under *Documents to index*
-      (`selected_files`; `None`: every PDF of the library's folder and of its subfolders; a selection that names no
-      document starts nothing).
+      (`selected_files`: Settings gives the names it lists, none when the library's folder holds no PDF; `None`,
+      which Settings never gives: every PDF of the library's folder. Each is read from that folder itself, by the
+      list Settings shows, `core.workspace.library_pdfs`: never from a subfolder, and a name the list does not hold
+      is never read, nor taken as a path; a symbolic link to a file counts as a file of the folder. A selection that
+      names no document starts nothing). One start builds the index of a place at a time
+      (`DocumentIndex.building()`), and an engine whose index a start in another session has changed stops at its
+      next run (`RAGManager.stop_if_index_changed()`).
     * Chunks text.
     * Generates embeddings with the chosen provider (local Ollama by default).
     * Stores the vectors in the vector database (`manage/vectorstores/`): LanceDB or embedded Qdrant in the user's

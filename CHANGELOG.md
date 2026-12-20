@@ -6,6 +6,88 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### Settings: one start of an index at a time, and an engine stops when another tab changes its index
+
+- **Two starts at once.** The tabs and sessions of one account share its index in each place (LanceDB, the
+  embedded Qdrant, each Qdrant server). In Settings > AI engine, a start in one tab while a start in another was
+  still building that index went ahead: each emptied the index and added its passages to it, and the one that
+  ended last wrote its own list of documents. After "tab A starts with the protocol and the kidney paper; tab B,
+  with the protocol set aside, starts with the kidney paper", the index could hold passages of the protocol under
+  a list that named the kidney paper alone, and the next start with **Reuse the existing index** on reused it as
+  it stood: a question then found passages of the protocol, and these went to the chat model. Now one start at a
+  time builds the index of a place. A start that finds another one building it is refused, and changes nothing in
+  the index: "Another start of yours, in another tab or session, is building this index: wait until it ends, then
+  Initialise / reindex." The engine that runs in its tab still runs, unless the other start took the index while
+  this one was reading its documents: the red box then says that this start stopped it. A start with another
+  vector database, or another Qdrant server, is not held up.
+- **While another start builds the index,** the Vector database card reads "Index: being built by a start in
+  another tab or session. A start here is refused until that one ends.", where it read "Index: unfinished" and
+  invited a start; the line at the button says "indexes", not "reuses"; and a line above the button says that a
+  click is refused until the other start ends. The button stays live, since nothing draws the page again when the
+  other start ends: the next action on the page shows the index that start left.
+- **An engine running in another tab.** An engine reads its index at each question, and sends what it finds to its
+  own chat model. An engine running in one tab went on answering from whatever a start in another tab built in
+  that index (other documents, perhaps) or left there half-way. Now such an engine stops at the next action that
+  draws the page again in its tab, on any page, once its index is no longer the one its start left: rebuilt by a
+  start in another tab or session (whatever its documents), being rebuilt, or left half-way.
+  Its card reads "Stopped" and says: "The engine stopped because its index was changed by a start in another tab
+  or session: it no longer answers. Initialise / reindex starts it again on the documents selected here." It looks
+  at the description of the index that your workspace keeps, which every start rewrites before it empties the
+  index: no server is asked, and an index whose description is gone or no longer reads stops it too. A start that
+  reuses the index, or one that is refused, changes nothing, and stops no engine.
+- **The limits.** An engine looks once per action, before the page is drawn. So an action already under way when
+  a start in another tab begins its rebuild can still find passages in the index as that start leaves it, and send
+  them to its chat model: a question asked at that very moment, or the rest of a longer action (the AI suggestions
+  for a concept you typed, which ask the chat model before they search; the test suite of the AI quality page).
+  Two tabs with different selections stop each other's engine at each start that rebuilds the index: run the AI
+  engine in one tab at a time. Starts are kept apart within one CohortStudio server, which runs every session in
+  one process: two servers over one data folder (two instances behind one address, for example) do not keep their
+  starts apart, and two starts at once can leave an index that holds passages of a document set aside, which a
+  later start with **Reuse the existing index** on reuses. Run one server for a data folder.
+- For developers: `DocumentIndex.building()` holds the lock of a place (`build_lock(place)`, the process-wide lock
+  of `core.workspace.path_lock` on the place's folder, never on a file of it) from a start's decision to reuse the
+  index to the end of its build, without waiting: a start that finds it held raises `IndexBusy` (a
+  `VectorStoreError`), and `initialize_system` returns `INDEX_BUSY`; before it touches the engine that runs, the
+  start looks with `being_built(place)`, which reads the lock without taking it. `RAGManager.index_manifest` keeps
+  the manifest a start left, read back before the place is let go (else the one its build returned, or that
+  `check_compatible` returned for a reuse), and `stop_if_index_changed()` compares it with the manifest now, once
+  per run (`ui.services.stop_engine_index_changed`, called by `main.py` after `stop_engine_off_list`), and stops
+  with the reason `INDEX_CHANGED`.
+
+### Settings: a library whose PDFs are all in subfolders indexes nothing
+
+- **What happened.** **Documents to index** lists the PDFs of your library's folder. Where it listed none, the
+  page said that your library held no PDF, **Initialise / reindex** stayed live, and a click gave the engine no
+  selection, which it reads as the whole library, subfolders included: every PDF in a subfolder of your
+  library, which the page never showed, was read and split into passages. A selected document was looked for in
+  the subfolders too: where the library's folder no longer held it as the engine started (removed in another tab,
+  for example), or held a folder of that name (the list showed such a folder as a document), a PDF of that name in
+  a subfolder was read in its place. Every version since 2.0.0 did so. CohortStudio makes no subfolder there: only
+  PDFs put in one by other means were concerned.
+- **What was sent, and where, and whether a confirmation was asked first,** are as for an empty selection (below,
+  "an empty selection of "Documents to index" no longer indexes the whole library"). The embedding provider
+  received every passage of these PDFs at the start that built the index from them (a start that reused an
+  earlier index embedded none of them). The chat model received the first three as the engine started (4,000
+  characters at most), at a reuse too, then the passages found for each question and search. A Qdrant server,
+  where one was used (2.4.0 and 2.4.1), kept their text. With Ollama on this machine running its own model, for
+  the chat and the embeddings, and the index on this server (LanceDB or the embedded Qdrant; ChromaDB before
+  2.4.0), nothing left this server.
+- **If your library's PDFs were all in subfolders** when you started the engine, its index may still hold them:
+  the Vector database card says from how many documents it was built, and when. Choose the vector database you
+  used then (for a Qdrant server, the same server), add the PDFs you want under Document library, select them,
+  and click **Initialise / reindex**: the index is rebuilt from them, and on a Qdrant server the earlier
+  collection is deleted. An index that a version before 2.4.0 built is in a `chroma_db` folder (in the data
+  folder, or in your workspace), which no later version reads or deletes: delete it by hand (below, "Removed:
+  what remained of ChromaDB").
+- **Now** the page tells the engine that no document is selected, so such a start indexes nothing. The button is
+  greyed, and the line above it reads "Add a PDF under Document library to enable initialisation." (with every
+  document deselected, it still reads "Select at least one document under Document library to enable
+  initialisation."). The engine reads a selected document from the library's folder itself, never from a
+  subfolder, and the list shows files only. A PDF in a subfolder is never indexed: given no selection
+  (`RAGManager.initialize_system(selected_files=None)`), which Settings never gives, the engine reads every PDF of
+  the library's folder itself, those the list shows, where it read the folder and its subfolders whole. The page
+  and the engine take that list from one place (`core.workspace.library_pdfs`).
+
 ### Settings: "Reuse the existing index" reuses only the index of the documents selected
 
 - **After a start that stopped half-way.** In Settings > AI engine, a start that rebuilds the index empties it once
@@ -75,14 +157,10 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   the Vector database card says so; when that server is no longer in CohortStudio's list, the card names the
   server and the collection, as it does for an index built to its end.
 - The step a start reports as it rebuilds an index says why it does not reuse it.
-- Not changed by this release:
-  - The tabs of one account share its index in each place (LanceDB, the embedded Qdrant, a Qdrant server). An
-    engine that already runs in another tab reads that index at each question, and sends what it finds to its
-    own chat model: while a start in this tab rebuilds the index, once that start has ended (with other
-    documents, perhaps), and after it stopped half-way, it answers from what the index then holds. Two starts at
-    once, from two tabs, are not kept apart. Run the AI engine in one tab at a time.
-  - On a Qdrant server, a start that cannot delete the earlier collection fails and leaves it there, beside the
-    new one; no later start deletes it, and after the next one no page names it.
+- Two starts of one index at once, from two tabs, and an engine running in another tab: see "one start of an index
+  at a time", above.
+- Not changed by this release: on a Qdrant server, a start that cannot delete the earlier collection fails and
+  leaves it there, beside the new one; no later start deletes it, and after the next one no page names it.
 - For developers: the manifest is version 2 (`manage/vectorstores/base.py`): `stamps`, one `DocumentStamp` (name,
   size, `modified_ns`) per document that gave text, taken before the file is read, and `complete`, false from just
   before a build empties the index (the earlier manifest is written again through `IndexManifest.emptied()`)
@@ -215,13 +293,14 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   library's folder and its subfolders was read and split into passages. The same happened once the only selected
   document was removed from the library. The help of the list says that only the selected documents are embedded.
 - **What was sent, and where.** The embedding provider received every passage: at that start or, when the start
-  reused an index of the whole library, when that index was built (an index is reused only with the embedding
-  model it was built with). The chat model received the first three passages of the library as the engine started
-  (4,000 characters at most: it infers the documents' context from them), then the passages found for each
-  question and search. A Qdrant server, where one was used, kept the text of every passage, and keeps it until the
-  index is rebuilt there or deleted on that server. With Ollama on this machine running its own model, for the
-  chat and the embeddings, and the index in your workspace (LanceDB, or the embedded Qdrant), nothing left this
-  server. What was already sent stays with each recipient, under its own terms.
+  reused an index of the whole library, when that index was built (from 2.4.0, an index is reused only with the
+  embedding model it was built with). The chat model received the first three passages of the library as the
+  engine started (4,000 characters at most: it infers the documents' context from them), then the passages found
+  for each question and search. A Qdrant server, where one was used (2.4.0 and 2.4.1), kept the text of every
+  passage, and keeps it until the index is rebuilt there or deleted on that server. With Ollama on this machine
+  running its own model, for the chat and the embeddings, and the index on this server (LanceDB or the embedded
+  Qdrant; ChromaDB before 2.4.0), nothing left this server. What was already sent stays with each recipient, under
+  its own terms.
 - **Whether a confirmation was asked first** depends on the version. Before 2.3.0, none was asked. From 2.3.0 to
   2.4.1, the data-sharing notice was to be confirmed for a cloud provider only: an Ollama cloud model, an Ollama
   outside your network and a Qdrant server outside it received these texts without a confirmation. This release
@@ -230,14 +309,16 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   line under the list and one above the button say to select at least one. An engine that runs keeps running, with
   the index it has: a deselected document stays in it until the next **Initialise / reindex**, and, with every
   document deselected, the line under the list says so. The engine itself refuses a start whose selection names no
-  document (`RAGManager.initialize_system(selected_files=[])`; `None` is still the whole library, its subfolders
-  included).
+  document (`RAGManager.initialize_system(selected_files=[])`; `None` is every PDF of the library's folder itself,
+  as Settings lists them).
 - **If you started the engine with no document selected** (every one deselected, or the only selected one removed),
   its index may still hold your whole library: the Vector database card says from how many documents the index was
   built, and when. Choose the vector database you used then (for a Qdrant server, the same server), select the
   documents you want, and click **Initialise / reindex**: the index is rebuilt from them, and on a Qdrant server
   the earlier collection is deleted. An index on a Qdrant server that the list no longer offers stays there: the
-  card names its collection, for whoever runs that server to delete it.
+  card names its collection, for whoever runs that server to delete it. An index that a version before 2.4.0
+  built is in a `chroma_db` folder (in the data folder, or in your workspace), which no later version reads or
+  deletes: delete it by hand (below, "Removed: what remained of ChromaDB").
 - **For an organisation:** from this release, the server log keeps a line for each start that could send data
   outside this server and your network (`cohortstudio.audit`): the account, the time and the recipients, not the
   documents, for as long as the log is kept. Version 2.4.1 and earlier wrote no line at a start: of a start made

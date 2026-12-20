@@ -427,7 +427,7 @@ session; a key, a password or a confirmation never is, and an address only as ch
 
 ### The data folder
 
-The application keeps what it stores under `DATA_ROOT`, one workspace per user: datasets, traces and their snapshots, uploads, the document library. (A parallel multiple imputation also writes the table to the system's temporary folder while it runs, and deletes it afterwards.) When the application deletes a file, it is a plain file deletion: copies kept by backups, synchronised folders or the disk itself are not removed. Keep `DATA_ROOT` on an encrypted disk and outside folders synchronised to a cloud service, and remember that backups keep their own copies.
+The application keeps what it stores under `DATA_ROOT`, one workspace per user: datasets, traces and their snapshots, uploads, the document library. (A parallel multiple imputation also writes the table to the system's temporary folder while it runs, and deletes it afterwards.) When the application deletes a file, it is a plain file deletion: copies kept by backups, synchronised folders or the disk itself are not removed. Keep `DATA_ROOT` on an encrypted disk and outside folders synchronised to a cloud service, and remember that backups keep their own copies. Run one CohortStudio server for a data folder: two servers over one `DATA_ROOT` (two instances behind one address, for example) do not keep their starts of the AI engine apart, and two starts at once can leave an index that holds passages of a document set aside, which a later start may reuse and send to the chat model.
 
 ---
 

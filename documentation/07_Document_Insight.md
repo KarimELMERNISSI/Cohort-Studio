@@ -23,16 +23,24 @@ retrieval. On the Documents page, choose the documents in the sidebar (*Choose D
   so: deselect it before **Initialise / reindex** if it is not to be indexed. The label of the list counts the
   selection ("2 of 3 in your library"), and the line above the button says how many documents a click indexes.
   With every document deselected, **Initialise / reindex** is greyed, and a line under the list and one above the
-  button say to select at least one. The list decides only what is indexed: Document insight sends the PDFs you
-  choose on the Documents page, indexed or not.
+  button say to select at least one; with no PDF in your library, the line above the button says to add one. The
+  list shows the PDFs of your library's folder, and only these can be indexed: a PDF in a subfolder of it (which
+  CohortStudio never writes) is not, even one that bears the name of a selected document. The list decides only
+  what is indexed: Document insight sends the PDFs you choose on the Documents page, indexed or not.
 - **A document you deselect stays deselected** in your next sessions: the file names of the documents you
   deselected are kept with your preferences, in your workspace on the server (their names only), and a name leaves
   them the next time the list is shown after its document is selected again or removed. With two tabs open, a tab
   that has shown the list keeps its own selection until you reload it, even after you visit other pages:
   **Initialise / reindex** indexes the documents selected in the tab where you click it, and a line under the list
-  names any document selected there that you deselected in another tab or session. The tabs share one index: an
-  engine that already runs in another tab then answers from the index that click built, and sends the passages
-  it finds to its own chat model. Run the AI engine in one tab at a time.
+  names any document selected there that you deselected in another tab or session. The tabs share one index in
+  each vector database, which one start at a time builds: while a start in another tab or session builds it, the
+  Vector database card reads "being built", and a click here is refused until that start ends. An engine that runs
+  in another tab stops at the next action there that draws the page again, once a start here has rebuilt its
+  index, or left it half-way: its card says why, and **Initialise / reindex** there starts it again on the
+  documents selected there. It looks once per action, before the page is drawn: an action already under way there
+  when a start here begins its rebuild can still find passages in the index as this start leaves it, and send
+  them to its chat model (a question asked at that very moment, the rest of a longer action such as the AI
+  suggestions for a concept you typed). Run the AI engine in one tab at a time.
 - **If your preferences cannot be saved or read,** a line under the list says so. If they cannot be saved, look at
   the list in your next session, before **Initialise / reindex**. If they cannot be read, documents you deselected
   before may be selected: check the list before **Initialise / reindex**.
@@ -40,10 +48,12 @@ retrieval. On the Documents page, choose the documents in the sidebar (*Choose D
   the document stays removed. The AI engine keeps its current index until it is initialised again.
 - **When Initialise / reindex fails,** a red box under its status says why, and what became of an engine that
   ran. A start refused before anything is rebuilt (a key that is missing, an address no longer in CohortStudio's
-  list) leaves that engine running as it was. A start that fails later leaves no engine running: the AI engine
-  card reads "Not initialised" and the sidebar "AI engine off" until **Initialise / reindex** succeeds. Stay on
-  the page until the start ends: opening another page, or using another control on this one, stops the start at
-  its next step, and with it an engine that ran (the card then reads "Not initialised").
+  list, another start building the index) leaves that engine running as it was (if that other start began while
+  this one was reading its documents, the red box says that the engine stopped). A start that fails later leaves
+  no engine running: the AI engine card reads "Not initialised" and the sidebar "AI engine off" until
+  **Initialise / reindex** succeeds. Stay on the page until the start ends: opening another page, or using another
+  control on this one, stops the start at its next step, and with it an engine that ran (the card then reads "Not
+  initialised").
 
 ### Choosing the AI provider
 
