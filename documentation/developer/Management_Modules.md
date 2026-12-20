@@ -588,7 +588,7 @@ source documents. Each engine translates that into its own storage and filter la
 Streamlit here (service layer)._
 
 **Imports**:
-`__future__.annotations`, `json`, `abc.ABC`, `abc.abstractmethod`, `collections.abc.Iterable`, `dataclasses.asdict`, `dataclasses.dataclass`, `dataclasses.field`, `dataclasses.replace`, `datetime.datetime`, `enum.StrEnum`, `pathlib.Path`, `typing.Any`, `typing.ClassVar`, `core.registry.Availability`, `core.workspace.write_atomic`
+`__future__.annotations`, `json`, `os`, `threading`, `abc.ABC`, `abc.abstractmethod`, `collections.abc.Iterable`, `dataclasses.asdict`, `dataclasses.dataclass`, `dataclasses.field`, `dataclasses.replace`, `datetime.datetime`, `enum.StrEnum`, `pathlib.Path`, `typing.Any`, `typing.ClassVar`, `core.registry.Availability`, `core.workspace.path_lock`, `core.workspace.write_atomic`
 
 ### class `VectorEngine` (base.py)
 
@@ -597,6 +597,10 @@ No description available.
 ### class `VectorStoreError` (base.py)
 
 An engine is unavailable, unreachable or holds an incompatible index.
+
+### class `IndexBusy` (base.py)
+
+Another start is building the index of the same place: this start is refused, and changes nothing.
 
 ### class `ChunkRow` (base.py)
 
@@ -634,9 +638,9 @@ What an index holds and how it was built (stored next to it as ``manifest.json``
 
 A start reuses an index on the word of its manifest (:func:`index_mismatch`). So, for one build of a place at
 a time, the manifest never says more than the index holds: it reads unfinished (``complete`` is False, no
-document named) from just before a build empties the index until that build has stored every chunk. Nothing
-keeps two builds of one place apart yet (two tabs of one account that start at once): the last to end writes
-the manifest.
+document named) from just before a build empties the index until that build has stored every chunk. Two builds
+of one place are kept apart within one server process (:func:`build_lock`), where every session of a
+Streamlit server runs; two servers over one data root are not, and there the last build to end writes it.
 
 **Methods:**
 
@@ -774,6 +778,28 @@ is not told from the one built.
 
 Whether an index was built, to its end, from exactly these documents as they are now: after a document is
 added to the library, removed from it or replaced in it, the index must be rebuilt rather than reused.
+
+### def `build_lock` (base.py)
+
+- **Arguments**: `place: Path`
+
+- **Returns**: `threading.Lock`
+
+The lock of one place's index: its folder, an engine's in the workspace or a Qdrant server's. A start holds it
+from its decision to reuse the index until its build ends (``DocumentIndex.building``).
+
+The lock is shared by the sessions of this process, and Streamlit runs every tab of every user in one process:
+two starts of one place at once, from two tabs, are kept apart. Two server processes over one data root are
+not; that would need a lock of the file system.
+
+### def `being_built` (base.py)
+
+- **Arguments**: `place: Path`
+
+- **Returns**: `bool`
+
+Whether a start holds the lock of this place's index now; the lock is read, never taken (a start's first
+look).
 
 ---
 
@@ -1428,7 +1454,7 @@ the path names the user's account and the server's folders. A filter sent to a s
 index built by an earlier version, which stored paths, is matched by path too (the paths stay on this machine)._
 
 **Imports**:
-`__future__.annotations`, `hashlib`, `time`, `collections.abc.Callable`, `collections.abc.Sequence`, `typing.Any`, `numpy`, `langchain_core.callbacks.CallbackManagerForRetrieverRun`, `langchain_core.documents.Document`, `langchain_core.embeddings.Embeddings`, `langchain_core.retrievers.BaseRetriever`, `langchain_core.vectorstores.utils.maximal_marginal_relevance`, `pydantic.ConfigDict`, `core.workspace.file_name_of`, `base.BaseVectorIndex`, `base.ChunkRow`, `base.DocumentStamp`, `base.Hit`, `base.IndexManifest`, `base.VectorStoreError`
+`__future__.annotations`, `hashlib`, `time`, `collections.abc.Callable`, `collections.abc.Iterator`, `collections.abc.Sequence`, `contextlib.contextmanager`, `typing.Any`, `numpy`, `langchain_core.callbacks.CallbackManagerForRetrieverRun`, `langchain_core.documents.Document`, `langchain_core.embeddings.Embeddings`, `langchain_core.retrievers.BaseRetriever`, `langchain_core.vectorstores.utils.maximal_marginal_relevance`, `pydantic.ConfigDict`, `core.workspace.file_name_of`, `base.INDEX_BUSY`, `base.BaseVectorIndex`, `base.ChunkRow`, `base.DocumentStamp`, `base.Hit`, `base.IndexBusy`, `base.IndexManifest`, `base.VectorStoreError`, `base.build_lock`
 
 ### class `DocumentIndex` (document_index.py)
 
@@ -1451,6 +1477,14 @@ Chunks of the user's documents in the selected engine, searched with the selecte
 - **count**(`self`) -> `int`
   > No description available.
 
+- **building**(`self`) -> `Iterator[None]`
+  > Hold this place's index for one start, from its decision to reuse the index to the end of its build
+  > (:func:`~manage.vectorstores.base.build_lock`). While another start holds it, this one is refused at once
+  > with :class:`~manage.vectorstores.base.IndexBusy`, and changes neither the index nor its manifest.
+  >
+  > The decision is held too: read while another start empties the index, a manifest still whole would be
+  > reused. The lock is let go however the start ends, a failure or Streamlit stopping the run included.
+
 - **_embed**(`self, texts: list[str], retries: int, first: int`) -> `list[list[float]]`
   > No description available.
 
@@ -1460,7 +1494,7 @@ Chunks of the user's documents in the selected engine, searched with the selecte
   > A start reuses an index on the word of its manifest. So the earlier manifest stops naming its documents
   > before the index is emptied, and the new one names them only once every chunk is stored (:meth:`build`): a
   > build that fails or is cut short in between leaves an index that no start reuses, whatever it then holds.
-  > This holds for one build of a place at a time: nothing keeps two builds of one place apart yet.
+  > This holds for one build of a place at a time, which :meth:`building` keeps within one server process.
   >
   > The manifest is kept, not deleted, because it says where the index is: on a Qdrant server it is this
   > workspace's word that it built a collection there (``QdrantIndex`` reads it to find an index an earlier
@@ -1477,9 +1511,10 @@ Chunks of the user's documents in the selected engine, searched with the selecte
   > the manifest names no document, and no start reuses the index for a selection. A build that fails before
   > its first chunks are embedded changes nothing: the earlier index and its manifest stay whole.
 
-- **check_compatible**(`self, embedding_label: str`) -> `None`
+- **check_compatible**(`self, embedding_label: str`) -> `IndexManifest`
   > Refuse to reuse an index built with another embedding model (its vectors are not comparable), and one that
-  > no manifest describes or that a build left unfinished: nothing says what such an index holds.
+  > no manifest describes or that a build left unfinished: nothing says what such an index holds. Returns the
+  > manifest of the index it lets a start reuse.
 
 - **similarity_search**(`self, query: str, k: int, sources: ComplexType`) -> `list[Document]`
   > No description available.
