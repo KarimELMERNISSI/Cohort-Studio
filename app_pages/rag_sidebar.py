@@ -60,6 +60,7 @@ from manage.vectorstores import (
     MachineProfile,
     VectorEngine,
     VectorStoreSettings,
+    being_built,
     embedding_label,
     estimate_chunks,
     index_matches,
@@ -1662,8 +1663,18 @@ def _vector_card(selected_files: list[str] | None) -> dict:
 
         # the index of the place in use: a Qdrant server's is kept in a folder of its own
         on_server = engine == VectorEngine.QDRANT and qdrant_url
-        manifest = IndexManifest.load(server_folder(base_dir / engine, qdrant_url) if on_server else base_dir / engine)
-        if manifest is not None and not manifest.complete:
+        place = server_folder(base_dir / engine, qdrant_url) if on_server else base_dir / engine
+        manifest = IndexManifest.load(place)
+        # a start of this place in another tab or session holds it now (the lock is read, never taken): what the
+        # manifest says is that start's, under way, and a start here is refused until it ends. This tab's own start
+        # runs after the card is drawn, so it is never the one named here
+        building = being_built(place)
+        if building:
+            st.caption(
+                ":material/inventory_2: Index: being built by a start in another tab or session. A start here is "
+                "refused until that one ends."
+            )
+        elif manifest is not None and not manifest.complete:
             # a build emptied the index and did not reach its end: what it holds is not what a start asks for. On a
             # server, what it holds stays there until a build with that server replaces its collection
             kept = " Until then, the passages it holds stay on the Qdrant server." if on_server else ""
@@ -1684,8 +1695,15 @@ def _vector_card(selected_files: list[str] | None) -> dict:
             )
         else:
             st.caption(":material/inventory_2: No index for this engine yet: initialise the engine to build it.")
-    # "index": the manifest of the place in use, as the workspace holds it (the line at the button reads it)
-    return {"vector_engine": engine, "qdrant_url": qdrant_url, "qdrant_api_key": qdrant_key, "index": manifest}
+    # "index": the manifest of the place in use, as the workspace holds it, and "building": whether another start
+    # holds that place now (the lines at the button read both)
+    return {
+        "vector_engine": engine,
+        "qdrant_url": qdrant_url,
+        "qdrant_api_key": qdrant_key,
+        "index": manifest,
+        "building": building,
+    }
 
 
 def _reuses(index: IndexManifest | None, selected_files: list[str], cfg: dict) -> bool:
@@ -1795,7 +1813,8 @@ def _engine_card(
             does.append(f"starts the chat model {preferences.shown(str(cfg['model']))} ({through})")
         if selected_files:  # how many documents: one added is selected at once, and its line is gone by now
             count = "the document" if len(selected_files) == 1 else f"the {len(selected_files)} documents"
-            if use_existing_db and _reuses(vector.get("index"), selected_files, cfg):
+            # an index another start is building is not one a click reuses: that start's manifest is under way
+            if use_existing_db and not vector.get("building") and _reuses(vector.get("index"), selected_files, cfg):
                 # the workspace says so now; whether the index is still there, and still that one (a start in
                 # another tab rebuilds it), is known at the click alone
                 does.append(
@@ -1811,6 +1830,13 @@ def _engine_card(
             st.caption("Confirm the data-sharing notice to enable initialisation.")
         if none_selected:
             st.caption("Select at least one document under Document library to enable initialisation.")
+        # the button stays live: nothing draws this page again when the other start ends, and the engine refuses a
+        # click made before then
+        if vector.get("building"):
+            st.caption(
+                "A start in another tab or session is building this index: Initialise / reindex here is refused "
+                "until it ends."
+            )
         clicked = st.button(
             "Initialise / reindex",
             key="rag_init_button",

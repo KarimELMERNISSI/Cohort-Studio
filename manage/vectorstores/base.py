@@ -307,7 +307,7 @@ def build_lock(place: Path) -> threading.Lock:
 
 def being_built(place: Path) -> bool:
     """Whether a start holds the lock of this place's index now; the lock is read, never taken (a start's first
-    look)."""
+    look; Settings)."""
     return build_lock(place).locked()
 
 

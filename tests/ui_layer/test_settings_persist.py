@@ -2757,6 +2757,65 @@ def test_the_button_says_when_a_start_reuses_the_index(
     sidebar._remote_models.clear()
 
 
+BEING_BUILT = "Index: being built by a start in another tab or session. A start here is refused until that one ends."
+REFUSED_MEANWHILE = (
+    "A start in another tab or session is building this index: Initialise / reindex here is refused until "
+    "it ends."
+)
+
+
+def test_the_card_names_an_index_another_start_is_building(
+    signed_in: AppTest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two starts of one index at once are kept apart: while a start in another tab or session holds the index,
+    a start here is refused. The card said "unfinished ... failed or was cut short" of an index under way, and
+    invited that start; it says the index is being built, the line at the button no longer says "reuses", and a
+    line right above the button says that a click is refused until the other start ends."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    import app_pages.rag_sidebar as sidebar
+    import manage.rag.providers.ollama_server as server
+    from manage.vectorstores import build_lock
+
+    monkeypatch.setattr(sidebar, "_discover_ollama_models", lambda base_url: ["llama-example:3b"])
+    monkeypatch.setattr(server, "runs_at", lambda base_url, model: None)
+    monkeypatch.setattr(server, "remote_models", lambda base_url: {})
+    sidebar._runs_at.clear()
+    sidebar._remote_models.clear()
+    _library(tmp_path, "persist_user", "bmi.pdf", "kidney.pdf")
+    at = signed_in
+    _visit(at, "settings")
+    at.selectbox(key="rag_provider_select").select("ollama").run()
+    at.segmented_control(key="rag_vector_engine").set_value("lancedb").run()
+    embedding = f"ollama:{at.selectbox(key='rag_ollama_embed_select').value}"
+    reuses = "reuses the index of the 2 documents selected under Document library"
+    indexes = "indexes the 2 documents selected under Document library."
+    _index_built(tmp_path, embedding, "bmi.pdf", "kidney.pdf")
+    at.run()
+    assert _said(at, reuses) and not _said(at, "being built") and not _said(at, REFUSED_MEANWHILE)
+
+    place = tmp_path / "users" / "persist_user" / "vectors" / "lancedb"
+    with build_lock(place):  # a start in another tab, before its first passages are stored
+        at.run()
+        assert not at.exception, [str(e.value)[:300] for e in at.exception]
+        assert _said(at, BEING_BUILT) and _said(at, REFUSED_MEANWHILE)
+        assert _said(at, indexes) and not _said(at, reuses) and not _said(at, "chunks from")
+        # once it has emptied the index: under way, not left unfinished by a start that failed
+        _index_built(tmp_path, embedding, complete=False)
+        at.run()
+        assert _said(at, BEING_BUILT) and not _said(at, "Index: unfinished")
+        assert not at.button(
+            key="rag_init_button"
+        ).disabled  # nothing draws the page again when it ends
+
+    # that start has ended: the card describes the index it built
+    _index_built(tmp_path, embedding, "bmi.pdf", "kidney.pdf")
+    at.run()
+    assert _said(at, reuses) and not _said(at, "being built") and not _said(at, REFUSED_MEANWHILE)
+    assert _said(at, "Index: 4 chunks from 2 document(s)")
+    sidebar._runs_at.clear()
+    sidebar._remote_models.clear()
+
+
 def test_the_button_goes_by_the_index_of_the_place_in_use(
     signed_in: AppTest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2816,6 +2875,16 @@ def test_the_button_goes_by_the_index_of_the_place_in_use(
     assert not at.exception, [str(e.value)[:300] for e in at.exception]
     assert _said(at, reuses) and not _said(at, indexes)
     assert _said(at, "Index: 4 chunks from 2 document(s), embedded with " + embedding)
+
+    # a start of the embedded Qdrant holds its own place, not the server's; one with that server holds the server's
+    from manage.vectorstores import build_lock
+
+    with build_lock(embedded):
+        at.run()
+        assert _said(at, reuses) and not _said(at, "being built")
+    with build_lock(on_server["folder"]):
+        at.run()
+        assert _said(at, BEING_BUILT) and not _said(at, "reuses the index")
 
     # that index unfinished, the embedded one whole: nothing is reused with the server
     _index_built(tmp_path, embedding, complete=False, **on_server)
