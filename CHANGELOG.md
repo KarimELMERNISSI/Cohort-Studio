@@ -6,6 +6,59 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### AI engine: each start forgets the concepts drawn before, and the suggestions say when your library was not searched
+
+- **The AI suggestions' concepts across a restart.** **Generate AI Suggestions** (Data > Enrich) and **Generate
+  Concept Suggestions** (Knowledge > Variable map) first ask the chat model which concepts the passages of your
+  library hold (their names, formulas and descriptions), then map these to your columns. The concepts were kept
+  for the whole session, for each request (search term, mode, adherence, columns, taxonomy setting), and no stop or
+  start of the engine dropped them. So after you set a document aside under **Documents to index**, or removed it
+  from the library, and started the engine again in the same tab, perhaps with another provider's chat model, the
+  same request was answered from the concepts kept: the new chat model was sent what the earlier one had drawn from
+  that document (the concepts, not the passages). Now each stop and each start of the engine drops them. It was so
+  in every version since 2.0.0 (on the Variable map, since 2.2.0, which brought its concept suggestions): the
+  session kept one engine, which every start reused, and nothing dropped the concepts. Before 2.3.0 the selection
+  was named **Select Documents to Embed**, and every chat model was Google's.
+- **When your library was not searched.** The suggestions search your library first. A search that was refused
+  (a start in another tab changed the index) or failed (the embedding provider or the vector database did not
+  answer) gave the chat model no passage, and the suggestions came back with no word of it. A line under them now
+  says "Your document library was not searched for these suggestions.": on Data > Enrich under **Suggestions**, on
+  Knowledge > Variable map (**Refinement** tab, **Add Missing Concept Node (AI)**) under **Suggested Concepts** or
+  under "No suggestions returned.", and on Admin > AI quality under the score of a **Quick Evaluation** of
+  `suggest_computed_variables`. On Enrich, each card of such suggestions gives **Model Knowledge** as its source,
+  whatever source the chat model named; where it named a document, the card says that no passage of your library
+  was sent to it. An answer that holds no suggestion has the line under its message, and Enrich no longer draws
+  the **Suggestions** heading over an empty list. Concepts drawn without your library are no longer kept: the
+  same request, once the library answers, is drawn from it. The server's log names the error of such a search, by
+  its kind and its words without quoted strings or paths.
+  **AI Renaming Suggestions (RAG)** (Explore > Statistics & correlations), the Variable map's **Generate
+  Taxonomy**, **New Taxonomy** and **Enrich Taxonomy**, and a **Quick Evaluation** of `suggest_column_renaming`,
+  `query (Q&A)` or `custom` also go on without passages when the library cannot be searched, and say nothing of
+  it.
+- **The AI quality record.** A **Quick Evaluation** of a suggestion drawn without your library is scored as
+  before, and its record now holds a new field, `"library_searched": false`. **Evaluation Details** marks that
+  score in its table: "no" under **Library searched**, a column drawn beside **Overall** only when a listed score
+  has the mark. Its **Detailed View** shows the line with that score when it is among the five scores drawn there
+  (the oldest of the list). **Download All Evaluations** carries the field. The records of other evaluations have
+  no such field, and the averages of the **Quality Overview** still count that score.
+- **The Documents chat's errors.** In Knowledge > Documents, a question whose search failed (the embedding
+  provider or the vector database did not answer), for another reason than an index changed since the engine
+  started, was answered "System Error: " and the error's own text: with LanceDB, the server's paths of the index.
+  It is now answered "This question could not be answered. Ask it again; if it fails again, ask a CohortStudio
+  administrator: the server's log names the error.", and the server's log names the error, by its kind and its
+  words without quoted strings or paths, as before. When a chat model answers with an error (a spent quota, a
+  refused key, a server that does not answer), the chat shows it as before: its provider's message (CohortStudio's
+  own words for an Ollama server that cannot be reached or does not answer in time), without API keys.
+- For developers: `RAGManager._drop_connections()`, which every stop and every start runs, drops `concept_cache`.
+  `ComputedVarsMixin.suggest_computed_variables` sets `library_searched` (None before a search; False when the
+  search raised, which it logs by `exception_said`) and keeps in `concept_cache` only concepts drawn from a search
+  that answered; the pages show `manage.rag_computed_vars.LIBRARY_NOT_SEARCHED` when it is False, and nothing for
+  an engine of older code that lacks it. The session keeps that fact beside the suggestions it is about, with
+  their lifetime (`ai_suggestions_unsearched`, `refine_suggestions_unsearched`; `ui/keys.py` now declares
+  `refine_suggestions_text` too, and the ceiling of undeclared session keys falls from 31 to 30). The Documents
+  chat returns `manage.rag_documents.CHAT_FAILED` for any error its chain raises but `IndexChanged`; the text a
+  chat connector answers for its own failure is returned as it is.
+
 ### Settings: one start of an index at a time, and an engine stops when another tab changes its index
 
 - **Two starts at once.** The tabs and sessions of one account share its index in each place (LanceDB, the

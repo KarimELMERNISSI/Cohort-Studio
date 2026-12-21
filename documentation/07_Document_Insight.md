@@ -37,10 +37,10 @@ retrieval. On the Documents page, choose the documents in the sidebar (*Choose D
   Vector database card reads "being built", and a click here is refused until that start ends. An engine that runs
   in another tab answers from no index but the one its own start left: once a start here has rebuilt that index,
   while it rebuilds it, or once it has left it half-way, a search there finds nothing in it and sends nothing of it
-  to the chat model (the chat with a document says that the index changed; the AI suggestions go on without
-  passages of your library). That engine stops at the next action there, before it is used: its card says why, and
-  **Initialise / reindex** there starts it again on the documents selected there. Run the AI engine in one tab at a
-  time.
+  to the chat model (the chat with a document says that the index changed; the suggestions of Enrich and the
+  Variable map's concept suggestions go on without passages of your library, and a line under them says so). That
+  engine stops at the next action there, before it is used: its card says why, and **Initialise / reindex** there
+  starts it again on the documents selected there. Run the AI engine in one tab at a time.
 - **If your preferences cannot be saved or read,** a line under the list says so. If they cannot be saved, look at
   the list in your next session, before **Initialise / reindex**. If they cannot be read, documents you deselected
   before may be selected: check the list before **Initialise / reindex**.
@@ -264,6 +264,7 @@ Ask questions about the uploaded documents using retrieval-augmented Q&A.
 1. Relevant document chunks are retrieved from the vector store based on your question, from the visible documents only.
 2. The LLM generates an answer grounded in the retrieved context; when the answer is not in the documents, it says so.
 3. Each retrieved chunk is labelled with its source file, so the answer can name it; page numbers are not added to chat answers. For page-level citations, use the node details of the Knowledge Graph tab.
+4. If the search of your documents fails (the embedding provider or the vector database does not answer), the answer reads "This question could not be answered. Ask it again; if it fails again, ask a CohortStudio administrator: the server's log names the error." The error's own text stays out of the chat (with LanceDB it holds the server's paths). The server's log is, under Docker, what `docker compose logs cohortstudio` shows; started with `streamlit run`, the terminal where it runs. If the chat model answers with an error (a refused key, a spent quota, a time-out), the chat shows that error in its provider's words (in CohortStudio's own for an Ollama server that cannot be reached or does not answer in time), without API keys.
 
 ### Use Cases
 

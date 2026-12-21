@@ -500,10 +500,23 @@ RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin)
       `emptied()` before it empties the index, and its unfinished manifest before it stores its first chunk). A
       query that fails is looked at again (`DocumentIndex._query`): one that another start broke off by emptying the
       index (LanceDB drops the table, Qdrant deletes the collection) is refused too, not said as the store's error.
-      The callers catch what a search raises: the AI suggestions go on without passages, the AI quality page's
-      evaluation and test suite show `SEARCH_REFUSED` and record no score (the evaluation also calls `changed()`
-      once its answer is made: a suggestion's own search goes on without passages when it is refused), and the
-      Documents chat returns `SEARCH_REFUSED`. The search does not stop the engine: the index knows nothing of it.
+      The callers catch what a search raises: the suggestions of Enrich and the Variable map's concept suggestions
+      (`suggest_computed_variables`) go on without passages, log the error by `exception_said` and set
+      `library_searched` to False (a page then shows `LIBRARY_NOT_SEARCHED` under them, kept in the session beside
+      the suggestions it is about; concepts drawn without passages are not kept in `concept_cache`), the column
+      renaming and the Variable map's taxonomy features go on without passages and say nothing, the AI quality
+      page's evaluation and test suite show `SEARCH_REFUSED` and record no score (the evaluation also calls
+      `changed()` once its answer is made: a suggestion's own search goes on without passages when it is refused;
+      one whose search failed, unrefused, is scored, and its record holds `"library_searched": false`), and the
+      Documents chat returns `SEARCH_REFUSED` (any other error its chain raises: `CHAT_FAILED`, the error logged by
+      `exception_said`; the text a chat connector answers for its own failure is returned as it is). The search
+      does not stop the engine: the index knows nothing of it.
+    - **What a run keeps.** `concept_cache`, the concepts the chat model drew from the library's passages for the
+      AI suggestions, lasts one run of the engine: `_drop_connections()`, which every stop and every start runs,
+      drops it, so that the cache sends no chat model what an earlier run drew from a document set aside since.
+      What the pages still show of an earlier run stays in the session: Enrich's suggestion cards (**Find
+      Alternative Formula** sends a card's title, and both it and **Find Proxy** the name of the variable its
+      formula lacks, to the engine that runs at the click) and the variable map.
     - **The engine stops at its next look.** `stop_if_index_changed()` stops the engine with the reason
       `INDEX_CHANGED`, or `INDEX_UNREADABLE` when the look raises (not expected: `IndexManifest.load` catches what
       reading the file raises). `main.py` calls it once per run, before the page, through

@@ -223,6 +223,7 @@ Administrator accounts cannot be deactivated or deleted from this page.
 - Go to the **Run Evaluation** tab (the AI engine must be initialised in Settings > AI engine).
 - Under *Quick Evaluation*, select the function to test, enter a test question (e.g. "How is BMI calculated?") and click **Run Evaluation**.
 - The system retrieves context, generates an answer and scores it automatically.
+- When the document library could not be searched for a suggestion (`suggest_computed_variables`), a line under the score says so, and the table of **Evaluation Details** marks that score later: "no" under **Library searched**.
 - Add test cases in the **Embedding Health** tab and run them with **Run Test Suite**.
 4. **Review Metrics**:
 - Check the scores in **Quality Overview** and **Evaluation Details** to see if the RAG system needs re-indexing or prompt tuning. What the index holds (chunks, documents, embedding model) is shown in Settings > AI engine > *Vector database*.

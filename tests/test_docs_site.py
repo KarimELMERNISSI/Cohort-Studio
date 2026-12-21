@@ -159,6 +159,25 @@ def test_the_documentation_images_exist(path: Path) -> None:
     assert not missing, missing
 
 
+def _text_constant(module: str, name: str) -> str:
+    """A module's text constant, read from its source: the module itself is not loaded."""
+    tree = ast.parse((ROOT / module).read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == name for target in node.targets
+        ):
+            return str(ast.literal_eval(node.value))
+    raise AssertionError(f"{module} assigns no {name}")
+
+
+def test_the_handbook_quotes_the_documents_chat_sentence_as_the_chat_says_it() -> None:
+    """Chapter 7 tells a reader what the chat answers when its search fails. A sentence reworded
+    in the application alone would leave the chapter quoting one that no page shows."""
+    sentence = _text_constant("manage/rag_documents.py", "CHAT_FAILED")
+    chapter = (ROOT / "documentation" / "07_Document_Insight.md").read_text(encoding="utf-8")
+    assert f'"{sentence}"' in " ".join(chapter.split())
+
+
 # The README images: every one exists, the animations loop and stay light (the large-file hook allows 2 MB), and
 # the screenshot library holds every screenshot the image builders use, so that they rebuild without the app.
 RAW = "https://raw.githubusercontent.com/KarimELMERNISSI/Cohort-Studio/main/"

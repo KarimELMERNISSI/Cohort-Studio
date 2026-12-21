@@ -322,6 +322,13 @@ exponents with the published reference before you use the variable. In one run, 
 body-surface-area formula came back with the exponents of weight and height swapped, about 9 % too high for an
 adult. The preview catches errors of units and of entry, such as a height typed in metres.
 
+When your library could not be searched (the vector database or the embedding provider did not answer, or a start in
+another tab changed the index), the suggestions are drawn without its passages. A line under **Suggestions** says so,
+or under the message that none fits, and each card gives *Model Knowledge* as its source: the advice above applies to
+every one of them. Generate them again; if the line comes back, ask a CohortStudio administrator: the server's log
+names the error (under Docker, what `docker compose logs cohortstudio` shows; started with `streamlit run`, the
+terminal where it runs).
+
 ### Transformation Types
 
 #### Dimensionality Reduction
