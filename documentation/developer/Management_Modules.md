@@ -602,6 +602,11 @@ An engine is unavailable, unreachable or holds an incompatible index.
 
 Another start is building the index of the same place: this start is refused, and changes nothing.
 
+### class `IndexChanged` (base.py)
+
+The index a search would answer from is no longer the one its engine was started on: a start in another tab
+or session rebuilt it, is rebuilding it or left it half-way. The search gives nothing of it.
+
 ### class `ChunkRow` (base.py)
 
 One indexed piece of a document.
@@ -1454,7 +1459,7 @@ the path names the user's account and the server's folders. A filter sent to a s
 index built by an earlier version, which stored paths, is matched by path too (the paths stay on this machine)._
 
 **Imports**:
-`__future__.annotations`, `hashlib`, `time`, `collections.abc.Callable`, `collections.abc.Iterator`, `collections.abc.Sequence`, `contextlib.contextmanager`, `typing.Any`, `numpy`, `langchain_core.callbacks.CallbackManagerForRetrieverRun`, `langchain_core.documents.Document`, `langchain_core.embeddings.Embeddings`, `langchain_core.retrievers.BaseRetriever`, `langchain_core.vectorstores.utils.maximal_marginal_relevance`, `pydantic.ConfigDict`, `core.workspace.file_name_of`, `base.INDEX_BUSY`, `base.BaseVectorIndex`, `base.ChunkRow`, `base.DocumentStamp`, `base.Hit`, `base.IndexBusy`, `base.IndexManifest`, `base.VectorStoreError`, `base.build_lock`
+`__future__.annotations`, `hashlib`, `time`, `collections.abc.Callable`, `collections.abc.Iterator`, `collections.abc.Sequence`, `contextlib.contextmanager`, `typing.Any`, `numpy`, `langchain_core.callbacks.CallbackManagerForRetrieverRun`, `langchain_core.documents.Document`, `langchain_core.embeddings.Embeddings`, `langchain_core.retrievers.BaseRetriever`, `langchain_core.vectorstores.utils.maximal_marginal_relevance`, `pydantic.ConfigDict`, `core.workspace.file_name_of`, `base.INDEX_BUSY`, `base.SEARCH_REFUSED`, `base.BaseVectorIndex`, `base.ChunkRow`, `base.DocumentStamp`, `base.Hit`, `base.IndexBusy`, `base.IndexChanged`, `base.IndexManifest`, `base.VectorStoreError`, `base.build_lock`
 
 ### class `DocumentIndex` (document_index.py)
 
@@ -1476,6 +1481,15 @@ Chunks of the user's documents in the selected engine, searched with the selecte
 
 - **count**(`self`) -> `int`
   > No description available.
+
+- **changed**(`self`) -> `bool`
+  > Whether this index is no longer the one its engine was started on (``answers_for``): a start in another tab
+  > or session rebuilt it, is rebuilding it or left it half-way, or its manifest is gone or cannot be read.
+  > Read in the workspace, from the manifest that every start writes before it empties the index: no request is
+  > made. False for an index no engine answers from.
+
+- **_refuse_if_changed**(`self`) -> `None`
+  > Raise :class:`~manage.vectorstores.base.IndexChanged` when the index has changed (:meth:`changed`).
 
 - **building**(`self`) -> `Iterator[None]`
   > Hold this place's index for one start, from its decision to reuse the index to the end of its build
@@ -1516,11 +1530,15 @@ Chunks of the user's documents in the selected engine, searched with the selecte
   > no manifest describes or that a build left unfinished: nothing says what such an index holds. Returns the
   > manifest of the index it lets a start reuse.
 
+- **_query**(`self, vector: list[float], k: int, sources: ComplexType`) -> `list[Hit]`
+  > The query between a search's two looks: what it found, once the index is known not to have changed.
+
 - **similarity_search**(`self, query: str, k: int, sources: ComplexType`) -> `list[Document]`
-  > No description available.
+  > The ``k`` chunks nearest to ``query``; an index that changed since its engine started is refused.
 
 - **max_marginal_relevance_search**(`self, query: str, k: int, fetch_k: int, lambda_mult: float, sources: ComplexType`) -> `list[Document]`
-  > Relevant and diverse chunks: the ``k`` best of the ``fetch_k`` nearest, penalising near-duplicates.
+  > Relevant and diverse chunks: the ``k`` best of the ``fetch_k`` nearest, penalising near-duplicates. An index
+  > that changed since its engine started is refused.
 
 - **as_retriever**(`self, search_type: str, search_kwargs: ComplexType`) -> `None`
   > No description available.
@@ -4617,7 +4635,7 @@ Contains all document processing, knowledge graph extraction and chat methods.
 This is part of the RAGManager class composition pattern._
 
 **Imports**:
-`os`, `manage.ai_payload.document_name`, `manage.rag.providers.file_readers`, `utils.logging_config.exception_said`, `utils.logging_config.redact_secrets`
+`os`, `manage.ai_payload.document_name`, `manage.rag.providers.file_readers`, `manage.vectorstores.base.SEARCH_REFUSED`, `manage.vectorstores.base.IndexChanged`, `utils.logging_config.exception_said`, `utils.logging_config.redact_secrets`
 
 ### class `DocumentsMixin` (rag_documents.py)
 
@@ -4936,10 +4954,10 @@ Computed Variable Methods (from ComputedVarsMixin):
 - **stop_if_index_changed**(`self`) -> `bool`
   > An engine whose index a start in another tab or session has changed since this engine started (rebuilt,
   > being rebuilt, or left half-way: one index per place and user) stops before it answers from it, and returns
-  > whether it stopped. What the index holds is then no longer what this engine was started on, and a search
-  > sends what it finds to this engine's chat model. Read in the workspace, from the manifest that every start
-  > writes before it empties the index: no request is made. The session's pages call it once per run
-  > (ui.services), as they call ``stop_if_address_withdrawn``.
+  > whether it stopped. What the index holds is then no longer what this engine was started on: each search
+  > refuses it meanwhile (``DocumentIndex.changed``, the same comparison). Read in the workspace, from the
+  > manifest that every start writes before it empties the index: no request is made. The session's pages call
+  > it once per run (ui.services), as they call ``stop_if_address_withdrawn``.
 
 - **withdraw_consent**(`self`) -> `bool`
   > The user withdraws the confirmation of ``recipients`` (all of them when none is named): every confirmation
