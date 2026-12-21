@@ -5,6 +5,7 @@ Validates provider configuration, factory instantiation, error resilience,
 and native PDF loader functionality across Gemini, Ollama, OpenAI, and Mistral.
 """
 
+import logging
 
 import pytest
 
@@ -22,6 +23,18 @@ from manage.rag.providers.gemini import GeminiChatConnector, GeminiEmbeddingConn
 from manage.rag.providers.mistral import MistralChatConnector, MistralEmbeddingConnector
 from manage.rag.providers.ollama import OllamaChatConnector, OllamaEmbeddingConnector
 from manage.rag.providers.openai import OpenAIChatConnector, OpenAIEmbeddingConnector
+from utils.logging_config import exception_said
+
+# what a server's error reply can repeat of the request it refused, in the forms a reply takes: Ollama's own
+# JSON, and the plain text or the page of a proxy in front of it, which quote nothing
+ECHO = "participant PX007, eGFR 41"
+REPLIES = [
+    pytest.param('{"error": "the prompt is too long: ' + ECHO + '"}', id="JSON"),
+    pytest.param(f"the prompt is too long: {ECHO}", id="plain text"),
+    pytest.param(
+        f"<html><body><h1>502 Bad Gateway</h1><p>upstream said: {ECHO}</p></body></html>", id="a proxy's page"
+    ),
+]
 
 
 class TestRAGSchemas:
@@ -151,6 +164,102 @@ class TestOllamaConnectorResilience:
         assert llm.get_available_models() == []  # a server that holds no model
         assert llm.get_available_models() == []  # an answer that is not a list
         assert answers == []
+
+    @pytest.mark.parametrize(
+        ("status", "said"), [(500, "500 Internal Server Error"), (404, "404 Not Found"), (599, "599")]
+    )
+    @pytest.mark.parametrize("body", REPLIES)
+    def test_ollama_error_reply_reaches_the_user_and_not_the_log(self, monkeypatch, caplog, status, said, body):
+        """An Ollama server's error reply can repeat what it was sent, and a prompt holds passages of documents
+        and values of the data. The connector wrote the reply whole into the server's log: the log now gets the
+        status with its standard phrase, never the words the server wrote beside it, and the user who asked
+        still reads the reply. A reply that is not JSON is tried too: what hides an exception's values hides
+        what is quoted, and such a reply quotes nothing."""
+        import httpx
+
+        reply = httpx.Response(status, text=body, extensions={"reason_phrase": b"PX007 is too long"})
+        client = httpx.Client
+        monkeypatch.setattr(
+            httpx, "Client", lambda **how: client(transport=httpx.MockTransport(lambda request: reply))
+        )
+        cfg = ProviderConfig(provider=ProviderType.OLLAMA, base_url="http://ollama.example:11434")
+        with caplog.at_level(logging.DEBUG):
+            result = OllamaChatConnector(config=cfg)._generate([HumanMessage(content="Hello")])
+        assert ECHO in result.generations[0].message.content
+        # the connector's own lines: the HTTP library's logger is not the application's
+        logged = [r.getMessage() for r in caplog.records if r.name == "manage.rag.providers.ollama"]
+        assert f"Ollama answered HTTP {said}" in logged
+        assert not any("PX007" in line or "eGFR" in line for line in logged)
+
+    def test_ollama_error_reply_reaches_the_user_without_api_keys(self, monkeypatch):
+        """The Documents chat shows the connector's answer as it is, so the connector alone hides a key that a
+        reply quotes (a gateway in front of the server, naming the header it refused)."""
+        import httpx
+
+        body = "the gateway refused x-api-key: zq-made-up-value for this model"
+        client = httpx.Client
+        monkeypatch.setattr(
+            httpx,
+            "Client",
+            lambda **how: client(transport=httpx.MockTransport(lambda request: httpx.Response(401, text=body))),
+        )
+        cfg = ProviderConfig(provider=ProviderType.OLLAMA, base_url="http://ollama.example:11434")
+        answer = OllamaChatConnector(config=cfg)._generate([HumanMessage(content="Hello")]).generations[0]
+        assert "Ollama HTTP 401: the gateway refused x-api-key: [redacted] for this model" in answer.message.content
+        assert "zq-made-up-value" not in answer.message.content
+
+    @pytest.mark.parametrize("body", [*REPLIES, pytest.param(f"the model's input is too long: {ECHO}", id="an apostrophe")])
+    def test_ollama_embedding_error_reply_reaches_the_user_and_not_the_log(self, monkeypatch, caplog, body):
+        """An embedding request carries passages of the documents (at a start) or the user's question (at a
+        search), and a server's error reply can repeat them. The connector raises with the reply, which a start
+        shows to the user who asked; every log line writes that exception without what it quotes, so the reply
+        is quoted: in plain text or as a page it was written whole."""
+        import httpx
+
+        client = httpx.Client
+        monkeypatch.setattr(
+            httpx,
+            "Client",
+            lambda **how: client(transport=httpx.MockTransport(lambda request: httpx.Response(400, text=body))),
+        )
+        cfg = ProviderConfig(provider=ProviderType.OLLAMA, base_url="http://ollama.example:11434")
+        embedder = OllamaEmbeddingConnector(config=cfg)
+        with caplog.at_level(logging.DEBUG):
+            with pytest.raises(RuntimeError) as question:
+                embedder.embed_query("the eGFR of participant PX007")
+            with pytest.raises(RuntimeError) as passages:
+                embedder.embed_documents(["participant PX007, eGFR 41, visit 3"])
+        for raised in (question, passages):
+            assert ECHO in str(raised.value)  # what a start shows the user who asked
+            assert exception_said(raised.value).startswith("RuntimeError: Ollama embedding failed (400): ")
+            assert "PX007" not in exception_said(raised.value) and "eGFR" not in exception_said(raised.value)
+        logged = [r.getMessage() for r in caplog.records if r.name == "manage.rag.providers.ollama"]
+        assert len(logged) == 2 and all("Ollama embedding failed (400)" in line for line in logged)
+        assert not any("PX007" in line or "eGFR" in line for line in logged)
+
+    def test_ollama_embedding_error_reply_is_shown_without_api_keys(self, monkeypatch):
+        """The reply is shown in quotes, and a reply that holds both kinds of quote has its own single quotes
+        escaped by the quoting; a key field written in them is then no longer read as one. So the keys are hidden
+        first, and the user who started the engine reads the reply without them."""
+        import httpx
+
+        body = "{'x-api-key': 'zq-made-up-value'} refused \"" + ECHO + '"'
+        client = httpx.Client
+        monkeypatch.setattr(
+            httpx,
+            "Client",
+            lambda **how: client(transport=httpx.MockTransport(lambda request: httpx.Response(400, text=body))),
+        )
+        cfg = ProviderConfig(provider=ProviderType.OLLAMA, base_url="http://ollama.example:11434")
+        embedder = OllamaEmbeddingConnector(config=cfg)
+        with pytest.raises(RuntimeError) as question:
+            embedder.embed_query("the eGFR of participant PX007")
+        with pytest.raises(RuntimeError) as passages:
+            embedder.embed_documents(["participant PX007, eGFR 41, visit 3"])
+        for raised in (question, passages):
+            assert "zq-made-up-value" not in str(raised.value)
+            assert "[redacted]" in str(raised.value) and ECHO in str(raised.value)
+            assert "PX007" not in exception_said(raised.value) and "zq-made-up" not in exception_said(raised.value)
 
 
 class TestPDFDocumentLoader:

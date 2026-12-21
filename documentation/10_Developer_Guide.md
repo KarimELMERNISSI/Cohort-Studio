@@ -1276,9 +1276,28 @@ configuration (`from_config`), and is loaded when used. A custom provider is ins
      the kind alone: pyarrow's write error looked like a store's and quoted the cell.
    - **Never** the exception itself, its `str` or an f-string of it, nor a message built from it beforehand or the
      exception kept under another name (`err = f"... {exc}"`, then `logger.error(err)`).
-   - **A quality gate** (`tests/test_quality_gates.py`) reads the logging calls for it: a logger held in a name, in
-     an attribute or obtained by `getLogger`, and the names a function gives a caught exception or its text. It does
-     not follow a text through a call or an attribute.
+   - **A reply's words** are kept out the same way: a server's body (`response.text`, `response.content`,
+     `response.json()`, `response.read()`) and what it wrote beside its status (`response.reason_phrase`), a chat
+     model's (`message.content`, `message.text()`), a passage of a document (`doc.page_content`). A reply can
+     repeat what it was sent, and a prompt holds passages of documents and values of the data. A log line gives
+     the reply's status or its length (`len`); never its words, and not through `without_values` either, which
+     hides what an exception's text quotes: a reply in plain text or HTML quotes nothing. An exception that the
+     application raises with a reply's body hides its API keys, then quotes it
+     (`f"... ({status}): {redact_secrets(reply.text)!r}"`), so that `exception_said` hides the reply in every
+     line that writes the exception. The keys come first: the quoting escapes a reply's own quotes, and a key
+     field written in them is then no longer read as one. Such an exception is written where it is caught, or by
+     its kind: the gate refuses it in the function that built it, quoted or not.
+   - **A quality gate** (`tests/test_quality_gates.py`) reads the logging calls for both: a logger held in a name,
+     in an attribute or obtained by `getLogger`, and the names a function gives a caught exception, its text or a
+     reply's words (by `=`, an annotated assignment or `+=`). Not seen: a reply's words read through any other
+     attribute or method (`content_blocks`, `tool_calls`, `iter_lines()`, pypdf's `extract_text()`), a text that
+     another function read and returned, or that is given to a function which writes it
+     (`_report(response.text)`), a reply object written whole, a body read by `getattr`, a prompt itself, a name
+     given by `for`, `with` or `:=`, and an attribute set in another function. Refused though it holds no reply:
+     a name given a reply anywhere in a function counts as one in the whole function, as do the object an
+     attribute or a key is set on (`self.last = response.text` makes `self` one) and every name given from them;
+     so does any `.text` or `.content`, whatever it belongs to (`step.text`). A line refused wrongly goes into
+     the gate's `_EXCEPTION_READ`, with its reason.
    - **The net under it** is `records_without_values`: an exception that reaches a log record as itself, and each
      exception of a traceback (`exc_info`, `logger.exception`), is written by its kind alone, the traceback's frames
      kept, whichever logger makes the record (Streamlit's own included). It cannot undo a text already put into a

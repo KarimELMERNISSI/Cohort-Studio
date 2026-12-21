@@ -91,11 +91,24 @@ def test_print_calls_are_ratcheted_down() -> None:
 
 _LOG_CALLS = {"debug", "info", "warning", "error", "exception", "critical", "log"}
 _LOGGERS = {"logger", "logging", "log", "_logger", "LOGGER", "_LOGGER"}
-# what writes an exception without its values: the three functions of utils.logging_config, and no other
-_WITHOUT_VALUES = {"exception_kind", "exception_said", "without_values"}
+# what writes an exception without its values: two functions of utils.logging_config, and no other
+_WITHOUT_VALUES = {"exception_said", "without_values"}
+# a reply's words: a server's body (``response.text``, ``response.content``, ``response.json()``) and what it
+# wrote beside its status (``response.reason_phrase``), a chat model's (``message.content``), and a passage of a
+# document (``doc.page_content``). A reply can repeat what it was sent, and a prompt holds passages and values
+_REPLY_ATTRIBUTES = {"text", "content", "reason_phrase", "page_content"}
+# a body read by a call, whatever the call is given (``response.json()``, ``response.read()``, ``stream.read(200)``)
+_REPLY_CALLS = {"json", "read"}
+# a body read by a method that takes nothing (``message.text()``); given something, it is another method
+# (``box.text("label")``)
+_REPLY_METHODS = {"text"}
+# what gives a number or a kind, whatever it is given: ``exception_kind`` writes a class's name and, for a system
+# error, the system's own words for its number
+_COUNTS = {"type", "len", "exception_kind"}
 # what a logging call takes besides its message and the message's arguments
 _NOT_TEXT = {"exc_info", "stack_info", "stacklevel"}
-# a caught exception read otherwise in a logging call, and why it may be
+# a caught exception, or a reply's words, read otherwise in a logging call, and why it may be; also a line the
+# reader refuses though it holds neither (see the test's own text)
 _EXCEPTION_READ = {
     ("manage/preferences.py", 'str(e["loc"][0]) for e in exc.errors()'): "the names of the fields a file got wrong",
     ("utils/llm_utils.py", 'error["loc"]) for error in e.errors()'): "the fields a reply got wrong, not their values",
@@ -105,16 +118,33 @@ _EXCEPTION_READ = {
 }
 
 
-def _reads_exception_text(node: ast.AST, caught: set[str]) -> bool:
+def _reads_exception_text(node: ast.AST, caught: set[str], replies: set[str]) -> bool:
     """Whether ``node`` reads a caught exception otherwise than by its kind or through a function that writes it
-    without its values."""
+    without its values, or reads a reply's words otherwise than by their length.
+
+    ``caught`` holds the names of the exceptions and of their texts, ``replies`` the names given a reply's words.
+    The two are kept apart because the functions that write an exception without its values hide quoted strings
+    and paths, which is where an exception's text holds a value; a reply quotes nothing, and passes through them
+    whole."""
     if isinstance(node, ast.Call):
         name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
-        if name in _WITHOUT_VALUES or (name == "type" and len(node.args) == 1):
+        if name in _COUNTS and len(node.args) == 1:
             return False
+        given = [*node.args, *(keyword.value for keyword in node.keywords)]
+        if name in _WITHOUT_VALUES:  # an exception given to it is written without its values; a reply is not
+            return any(_reads_exception_text(part, set(), replies) for part in given)
+        if isinstance(node.func, ast.Attribute):
+            if name in _REPLY_CALLS or (name in _REPLY_METHODS and not given):
+                return True
+            # a method that is called is not an attribute that is read (``box.text("label")``): what it is called
+            # on and what it is given are read
+            parts = [node.func.value, *given]
+            return any(_reads_exception_text(part, caught, replies) for part in parts)
+    if isinstance(node, ast.Attribute) and node.attr in _REPLY_ATTRIBUTES:
+        return True
     if isinstance(node, ast.Name):
-        return node.id in caught
-    return any(_reads_exception_text(child, caught) for child in ast.iter_child_nodes(node))
+        return node.id in caught or node.id in replies
+    return any(_reads_exception_text(child, caught, replies) for child in ast.iter_child_nodes(node))
 
 
 def _gives_a_logger(node: ast.AST) -> bool:
@@ -149,10 +179,12 @@ def _is_logger(node: ast.AST, named: set[str]) -> bool:
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 
 
-def _texts_held(scope: ast.AST) -> set[str]:
-    """The names of ``scope`` (a function, or the module) that hold an exception or its text: assigned from an
-    expression that reads a caught exception (``last = exc``, ``err = f"failed: {exc}"``), or from such a name."""
+def _texts_held(scope: ast.AST) -> tuple[set[str], set[str]]:
+    """The names of ``scope`` (a function, or the module) that hold a text, in two sets: those given an exception
+    or its text (``last = exc``, ``err = f"failed: {exc}"``), and those given a reply's words
+    (``err_msg = f"HTTP 500: {response.text}"``); each also from such a name. A name given both is a reply's."""
     held: set[str] = set()
+    replies: set[str] = set()
 
     def walk(node: ast.AST, caught: set[str]) -> bool:
         grew = False
@@ -161,9 +193,12 @@ def _texts_held(scope: ast.AST) -> set[str]:
         if isinstance(node, ast.ExceptHandler) and node.name:
             caught = caught | {node.name}
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and node.value is not None:
-            if _reads_exception_text(node.value, caught | held):
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                names = {n.id for target in targets for n in ast.walk(target) if isinstance(n, ast.Name)}
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = {n.id for target in targets for n in ast.walk(target) if isinstance(n, ast.Name)}
+            if _reads_exception_text(node.value, set(), replies):  # a reply's words, whatever else is read
+                grew = not names <= replies
+                replies.update(names)
+            elif _reads_exception_text(node.value, caught | held, replies):
                 grew = not names <= held
                 held.update(names)
         for child in ast.iter_child_nodes(node):
@@ -172,16 +207,16 @@ def _texts_held(scope: ast.AST) -> set[str]:
 
     while walk(scope, set()):
         pass
-    return held
+    return held, replies
 
 
 def _logged_exception_texts(tree: ast.AST, source: str) -> list[tuple[int, str]]:
     found: list[tuple[int, str]] = []
     named = _logger_names(tree)
 
-    def visit(node: ast.AST, caught: set[str], held: set[str]) -> None:
+    def visit(node: ast.AST, caught: set[str], held: set[str], replies: set[str]) -> None:
         if isinstance(node, _SCOPES):
-            held = _texts_held(node)
+            held, replies = _texts_held(node)
         if isinstance(node, ast.ExceptHandler) and node.name:
             caught = caught | {node.name}
         if (
@@ -190,15 +225,15 @@ def _logged_exception_texts(tree: ast.AST, source: str) -> list[tuple[int, str]]
             and node.func.attr in _LOG_CALLS
             and _is_logger(node.func.value, named)
             and any(
-                _reads_exception_text(arg, caught | held)
+                _reads_exception_text(arg, caught | held, replies)
                 for arg in [*node.args, *(k.value for k in node.keywords if k.arg not in _NOT_TEXT)]
             )
         ):
             found.append((node.lineno, " ".join((ast.get_source_segment(source, node) or "").split())))
         for child in ast.iter_child_nodes(node):
-            visit(child, caught, held)
+            visit(child, caught, held, replies)
 
-    visit(tree, set(), _texts_held(tree))
+    visit(tree, set(), *_texts_held(tree))
     return found
 
 
@@ -210,7 +245,31 @@ def test_a_logging_call_names_a_caught_exception_by_its_kind_or_without_its_valu
     Never the exception itself, its ``str`` or an f-string of it, nor a name that was given one (``err = f"...
     {exc}"``, then ``logger.error(err)``): the process-wide cleaning of records (``records_without_values``) cannot
     undo a text already formatted, and a process that did not install it would write the whole text. ``exc_info`` is
-    written by that cleaning, and stays allowed. Not seen here: a text that travels through a call or an attribute.
+    written by that cleaning, and stays allowed.
+
+    A reply's words are read too: a server's body (``response.text``, ``response.content``, ``response.json()``,
+    ``response.read()``) and what it wrote beside its status (``response.reason_phrase``), a chat model's
+    (``message.content``, ``message.text()``), a passage of a document (``doc.page_content``). A reply can repeat
+    what it was sent, and a prompt holds passages of documents and values of the data. A logging call gives a
+    reply's status or its length; never its words, a part of them, nor a name that was given them, and not
+    through ``without_values`` either: that function hides what an exception's text quotes, and a reply in
+    plain text or HTML quotes nothing.
+
+    Not seen here: a reply's words read through any other attribute or method (``content_blocks``,
+    ``tool_calls``, ``iter_lines()``, pypdf's ``extract_text()``), a text that another function read and
+    returned, or that is given to a function which writes it (``_report(response.text)``), a reply object written
+    whole, a body read by ``getattr``, a prompt itself, a name given by ``for``, ``with`` or ``:=``, and an
+    attribute set in another function. An exception the application raises with a reply's body hides its API
+    keys and quotes it (``{redact_secrets(reply.text)!r}``), so that ``exception_said`` hides it where the
+    exception is caught.
+
+    Refused though it holds no reply's words: a name given a reply anywhere in a function is a reply's in the
+    whole function, and so are the object an attribute or a key is set on (``self.last = response.text`` makes
+    ``self`` one), the key, each name of a tuple, and every name given from them; so is any ``.text`` or
+    ``.content``, whatever it belongs to (``step.text``). An exception built from a reply and written in the
+    same function (``failure = RuntimeError(f"... {reply.text!r}")``, then ``exception_said(failure)``) is refused
+    too, quoted or not: write it by its kind, or where it is caught. A line refused wrongly goes into
+    ``_EXCEPTION_READ`` with its reason.
     """
     hits, used = [], set()
     for file in _files(*SOURCE_DIRS, "manage_users.py"):
@@ -221,7 +280,7 @@ def test_a_logging_call_names_a_caught_exception_by_its_kind_or_without_its_valu
             used.update(allowed)
             if not allowed:
                 hits.append(f"{rel}:{line}: {call[:120]}")
-    assert not hits, "a logging call writes an exception's text:\n" + "\n".join(hits)
+    assert not hits, "a logging call writes an exception's text or a reply's body:\n" + "\n".join(hits)
     assert used == set(_EXCEPTION_READ), f"entries no call uses: {sorted(set(_EXCEPTION_READ) - used)}"
 
 
@@ -261,6 +320,51 @@ def test_the_logging_gate_reads_each_way_of_writing_an_exception() -> None:
     )
     found = [line for line, _ in _logged_exception_texts(ast.parse(source), source)]
     assert found == [4, 5, 6, 7, 8, 22, 23, 24, 25, 28, 29, 31, 33]
+
+
+def test_the_logging_gate_reads_a_reply_as_it_reads_an_exception() -> None:
+    """The Ollama connector wrote a server's error reply whole into the log through a name
+    (``err_msg = f"... {response.text}"``, then ``logger.error(err_msg)``): the gate saw exceptions only."""
+    source = (
+        "def ask():\n"
+        "    logger.error('a %s', response.text)\n"
+        "    logger.error(f'b {response.json()}')\n"
+        "    logger.debug('c %s', message.content[:200])\n"
+        "    err_msg = f'HTTP {response.status_code}: {response.text}'\n"
+        "    logger.error(err_msg)\n"
+        "    logger.error('e %s', response.status_code)\n"
+        "    logger.debug('f %d characters', len(message.content))\n"
+        "    logger.debug('g %s', without_values(response.text))\n"
+        "    parsed = parse(response.content)\n"
+        "    logger.debug('h %d suggestions', len(parsed))\n"
+        "    logger.debug('i %s', parsed)\n"
+        "    st.text(response.text)\n"
+        "    logger.info('k %s', box.text('label'))\n"
+        "    logger.info('l %s', box.text(response.text))\n"
+        "    body = response.text\n"
+        "    logger.debug('n %s', without_values(body))\n"
+        "    logger.debug('o %s', message.text())\n"
+        "    logger.debug('p %s', response.read())\n"
+        "    logger.error('q %s %s', response.status_code, response.reason_phrase)\n"
+        "    logger.debug('r %s', doc.page_content[:80])\n"
+        "    logger.debug('s %d characters', len(doc.page_content))\n"
+        "    try:\n        pass\n"
+        "    except OSError as error:\n"
+        "        failed = f'failed: {error}'\n"
+        "        logger.warning('w %s', without_values(failed))\n"
+        "        both = f'{error}: {response.text}'\n"
+        "        logger.warning('y %s', exception_said(both))\n"
+        "    failure = RuntimeError(f'refused: {response.text!r}')\n"
+        "    logger.error('z %s', exception_kind(failure))\n"
+        "    logger.error('A %s', type(failure).__name__)\n"
+        "    logger.error('B %s', exception_said(failure))\n"
+        "    logger.debug('C %s', stream.read(200))\n"
+    )
+    found = [line for line, _ in _logged_exception_texts(ast.parse(source), source)]
+    # 9 and 17: a reply through without_values, read directly and through a name; 27, an exception's text through
+    # it, is not found; 29: a text that holds a reply beside an exception is a reply's; 31 and 32: the kind of an
+    # exception built from a reply is not found, and 33, its text written in the same function, is
+    assert found == [2, 3, 4, 6, 9, 12, 15, 17, 18, 19, 20, 21, 29, 33, 34]
 
 
 def test_version_is_recorded_in_the_changelog() -> None:

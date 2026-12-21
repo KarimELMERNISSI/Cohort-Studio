@@ -7,6 +7,7 @@ open-source models (Llama 3.2, Mistral, DeepSeek, Qwen) and local embeddings
 """
 
 import logging
+from http import HTTPStatus
 from typing import Any
 
 import httpx
@@ -21,6 +22,15 @@ from ..base import BaseEmbeddingConnector, BaseLLMConnector
 logger = logging.getLogger(__name__)
 
 DEFAULT_OLLAMA_HOST = "http://localhost:11434"
+
+
+def _status_said(status: int) -> str:
+    """A status code with its standard phrase ("404 Not Found"), for a log line: never the words a server
+    wrote beside it, nor its reply."""
+    try:
+        return f"{status} {HTTPStatus(status).phrase}"
+    except ValueError:  # a code outside the standard ones
+        return str(status)
 
 
 class OllamaChatConnector(BaseLLMConnector):
@@ -90,8 +100,10 @@ class OllamaChatConnector(BaseLLMConnector):
             with httpx.Client(timeout=self.config.timeout_seconds) as client:
                 response = client.post(endpoint, json=payload)
                 if response.status_code != 200:
+                    # the server's reply goes to the user who asked, without API keys, and not to the log:
+                    # it can repeat what it was sent, and a prompt holds passages of documents and data
+                    logger.error("Ollama answered HTTP %s", _status_said(response.status_code))
                     err_msg = f"Ollama HTTP {response.status_code}: {response.text}"
-                    logger.error(err_msg)
                     return ChatResult(generations=[ChatGeneration(
                         message=AIMessage(content=f"Error from Ollama: {redact_secrets(err_msg)}")
                     )])
@@ -159,7 +171,12 @@ class OllamaEmbeddingConnector(BaseEmbeddingConnector):
                 if resp_legacy.status_code == 200:
                     return [resp_legacy.json().get("embedding", [])]
 
-            raise RuntimeError(f"Ollama embedding failed ({resp.status_code}): {resp.text}")
+            # the reply is quoted: the start's message shows it to the user who asked, and every log line that
+            # writes this exception (exception_said) hides what is quoted; a reply in plain text or HTML would pass
+            # whole, and it can repeat the passages or the question it was sent. Its API keys are hidden before
+            # the quoting: the quoting escapes a reply's own quotes, and a key field written in them would then
+            # no longer be read as one
+            raise RuntimeError(f"Ollama embedding failed ({resp.status_code}): {redact_secrets(resp.text)!r}")
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         if not texts:

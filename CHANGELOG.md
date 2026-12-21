@@ -6,6 +6,39 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### The server's log: an Ollama server's error reply is no longer written to it
+
+- **A chat request.** When an Ollama server answered a chat request with an error (any status but 200), the
+  Ollama connector wrote the server's reply whole into the server's log, after "Ollama HTTP" and the status. A
+  reply is the server's own text: as a rule a short message (a model it does not hold), but a server, or a proxy
+  in front of it, can repeat in it what it was sent, and a request holds the prompt: passages of your documents,
+  and what the feature sends of your data. From 2.4.1, API keys were hidden in that line, as in every line the
+  application itself wrote, and nothing else was; in 2.3.0 and 2.4.0, nothing was hidden. The log now gets the
+  status alone, with its standard phrase ("Ollama answered HTTP 500 Internal Server Error"). The user who asked
+  still reads the server's reply where the answer is shown, without API keys, as since 2.4.1.
+- **An embedding request** (the indexing of your documents at a start of the AI engine, and each search of your
+  library) holds passages of your documents or the question asked. When the server refused one, the connector's
+  error held the server's reply, and each log line that names this error wrote it: whole in 2.3.0, 2.4.0 and
+  2.4.1; since "No cell or path in the server's log" (below, not yet released), without what the reply quotes,
+  which hides the words of Ollama's own replies (JSON) and nothing of a reply in plain text or of a proxy's page.
+  The error now holds the reply in quotes, so that these lines give the status and nothing of the reply
+  ("Ollama embedding failed (400)"). A start of the AI engine that fails on it still shows the reply to the user
+  who started it, now in quotes, without API keys.
+- Both were so in every version that has the Ollama connector: 2.3.0, 2.4.0 and 2.4.1. In a log kept from these
+  versions, look for the lines that hold "Ollama HTTP" (a chat request) or "Ollama embedding failed" (an
+  embedding request: the same reply, after "Error computing local Ollama embeddings" or "Error computing local
+  Ollama query embedding"). A reply over several lines goes on over the lines that follow, up to the next line
+  that starts with a date. The Documents chat's "RAG Chat Error" line, and the last line of the traceback under
+  it, held the same reply.
+- For developers: the quality gate that reads the logging calls for an exception's text
+  (`tests/test_quality_gates.py`) now reads a reply's words too: the `.text`, `.content`, `.json()`, `.read()`
+  and `.reason_phrase` of a server's reply, the `.content` and `.text()` of a chat model's, a document's
+  `.page_content`, in the call itself or through a name that was given one. A status and a length (`len`) stay
+  allowed. `without_values` is no way to write a reply: it hides what an exception's text quotes, and a reply in
+  plain text quotes nothing; the gate refuses a reply given to it. An exception raised with a reply's body hides
+  its API keys and quotes it (`{redact_secrets(reply.text)!r}`), and is written where it is caught. The chat
+  connector's line was the only such logging call in the application.
+
 ### AI engine: each start forgets the concepts drawn before, and the suggestions say when your library was not searched
 
 - **The AI suggestions' concepts across a restart.** **Generate AI Suggestions** (Data > Enrich) and **Generate
