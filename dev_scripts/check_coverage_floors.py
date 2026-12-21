@@ -60,8 +60,10 @@ from pathlib import Path
 # of the document library on the Settings page (2026-12-16).
 # manage to 83 at 85.9, which was at the margin (7,761 of 9,030 statements, 4 to spare under 86), with the tests of
 # the searches of an index another start has changed (2026-12-21).
+# app_pages to 75 at 77.5, which was past the margin (10,134 of 13,078 statements, 64 over 77), with the page tests of
+# the suggestions drawn without the document library, the Variable map's among them (2026-12-21).
 FLOORS: dict[str, float] = {
-    "app_pages": 73.0,
+    "app_pages": 75.0,
     "biostats": 93.0,
     "core": 94.0,
     "enrich": 87.0,
