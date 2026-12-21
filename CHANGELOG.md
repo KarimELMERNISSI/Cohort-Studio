@@ -17,8 +17,8 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   it stood: a question then found passages of the protocol, and these went to the chat model. Now one start at a
   time builds the index of a place. A start that finds another one building it is refused, and changes nothing in
   the index: "Another start of yours, in another tab or session, is building this index: wait until it ends, then
-  Initialise / reindex." The engine that runs in its tab still runs, unless the other start took the index while
-  this one was reading its documents: the red box then says that this start stopped it. A start with another
+  Initialise / reindex." A start holds the index from its first look at it, before it stops the engine that runs
+  in its tab, to the end of its build: the engine in the tab of a refused start still runs. A start with another
   vector database, or another Qdrant server, is not held up.
 - **While another start builds the index,** the Vector database card reads "Index: being built by a start in
   another tab or session. A start here is refused until that one ends.", where it read "Index: unfinished" and
@@ -27,32 +27,47 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   other start ends: the next action on the page shows the index that start left.
 - **An engine running in another tab.** An engine reads its index at each question, and sends what it finds to its
   own chat model. An engine running in one tab went on answering from whatever a start in another tab built in
-  that index (other documents, perhaps) or left there half-way. Now such an engine stops at the next action that
-  draws the page again in its tab, on any page, once its index is no longer the one its start left: rebuilt by a
-  start in another tab or session (whatever its documents), being rebuilt, or left half-way.
-  Its card reads "Stopped" and says: "The engine stopped because its index was changed by a start in another tab
-  or session: it no longer answers. Initialise / reindex starts it again on the documents selected here." It looks
-  at the description of the index that your workspace keeps, which every start rewrites before it empties the
-  index: no server is asked, and an index whose description is gone or no longer reads stops it too. A start that
-  reuses the index, or one that is refused, changes nothing, and stops no engine.
-- **The limits.** An engine looks once per action, before the page is drawn. So an action already under way when
-  a start in another tab begins its rebuild can still find passages in the index as that start leaves it, and send
-  them to its chat model: a question asked at that very moment, or the rest of a longer action (the AI suggestions
-  for a concept you typed, which ask the chat model before they search; the test suite of the AI quality page).
-  Two tabs with different selections stop each other's engine at each start that rebuilds the index: run the AI
-  engine in one tab at a time. Starts are kept apart within one CohortStudio server, which runs every session in
-  one process: two servers over one data folder (two instances behind one address, for example) do not keep their
-  starts apart, and two starts at once can leave an index that holds passages of a document set aside, which a
-  later start with **Reuse the existing index** on reuses. Run one server for a data folder.
-- For developers: `DocumentIndex.building()` holds the lock of a place (`build_lock(place)`, the process-wide lock
-  of `core.workspace.path_lock` on the place's folder, never on a file of it) from a start's decision to reuse the
-  index to the end of its build, without waiting: a start that finds it held raises `IndexBusy` (a
-  `VectorStoreError`), and `initialize_system` returns `INDEX_BUSY`; before it touches the engine that runs, the
-  start looks with `being_built(place)`, which reads the lock without taking it. `RAGManager.index_manifest` keeps
-  the manifest a start left, read back before the place is let go (else the one its build returned, or that
-  `check_compatible` returned for a reuse), and `stop_if_index_changed()` compares it with the manifest now, once
-  per run (`ui.services.stop_engine_index_changed`, called by `main.py` after `stop_engine_off_list`), and stops
-  with the reason `INDEX_CHANGED`.
+  that index (other documents, perhaps) or left there half-way. Now an engine answers from no index but the one its
+  start left. Each search looks at the description of the index that your workspace keeps, which every start
+  rewrites before it empties the index, before it reads the index and again after, also after a reading that
+  failed: once the index is no longer the one its start left (rebuilt by a start in another tab or session,
+  whatever its documents; being rebuilt; left half-way; its description gone or unreadable), the search gives
+  nothing of it, and nothing of it reaches the chat model, even for a question asked as that start begins, or one
+  whose reading that start breaks off by emptying the index. The chat of **Knowledge > Documents** then answers
+  "The document index changed after the AI engine started: a start in another tab or session rebuilt it, is
+  rebuilding it, or left it half-way. This question was not answered. Start the engine again in Settings > AI
+  engine (Initialise / reindex), then ask again."; the AI suggestions that read your library go on without its
+  passages, as when it cannot be searched; on the AI quality page, **Quick Evaluation** and **Run Test Suite** show
+  that sentence and record no score: Quick Evaluation looks at the index again once its answer is made (a
+  suggestion searches the index on its own, and goes on without it), and the test suite stops at the test whose
+  search was refused. The looks ask no server: they read that description in your workspace.
+- **The engine stops** at the next action in its tab, on any page, and in the dialog **Clean a variable's values**
+  or at **Find derived variables**, which draw again on their own, before they use it. Its card reads "Stopped"
+  and says: "The engine stopped because its index was changed by a start in another tab or session: it no longer
+  answers. Initialise / reindex starts it again on the documents selected here." A start that reuses the index, or
+  one that is refused, changes nothing, and stops no engine. Should the look itself fail, which is not expected,
+  the engine stops too: its card says that its index could not be looked at, and to ask a CohortStudio
+  administrator if it stops again for this reason.
+- **The limits.** Two tabs with different selections stop each other's engine at each start that rebuilds the
+  index: run the AI engine in one tab at a time. Starts are kept apart within one CohortStudio server, which runs
+  every session in one process: two servers over one data folder (two instances behind one address, for example)
+  do not keep their starts apart, and two starts at once can leave an index that holds passages of a document set
+  aside, which a later start with **Reuse the existing index** on reuses. Run one server for a data folder.
+- For developers: a start holds its place (`PlaceHold(place)`, over `build_lock(place)`, the process-wide lock of
+  `core.workspace.path_lock` on the place's folder, never on a file of it) from its first look at the place, before
+  it drops the engine that runs, to the end of its build, without waiting: a start that finds it held raises
+  `IndexBusy` (a `VectorStoreError`), and `initialize_system` returns `INDEX_BUSY`. `DocumentIndex.build` runs
+  under a hold only: given one (`hold=`), it refuses with `ValueError` one that is not of its place or no longer
+  held; given none, it holds its place itself (`DocumentIndex.building()`), so a caller that holds the place passes
+  its hold. Settings reads `being_built(place)`, which looks at the lock without taking it.
+  `DocumentIndex.answers_for` is the manifest the engine started on (None for an index no engine answers from);
+  `changed()` compares it with the manifest now, and each search (`similarity_search`,
+  `max_marginal_relevance_search`, the retriever) raises `IndexChanged` (a `VectorStoreError`, its message
+  `SEARCH_REFUSED`) once the index changed: before its query, after it, and after a query that failed
+  (`DocumentIndex._query`); the Documents chat and the AI quality page catch it. `stop_if_index_changed()` stops
+  the engine with the reason `INDEX_CHANGED`, or `INDEX_UNREADABLE` when the look raises; `main.py` calls it once
+  per run, before the page (`ui.services.stop_engine_index_changed`, after `stop_engine_off_list`), and
+  `ui.services.running_engine()` calls both before it gives the engine to a dialog or a fragment.
 
 ### Settings: a library whose PDFs are all in subfolders indexes nothing
 

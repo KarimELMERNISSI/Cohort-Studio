@@ -472,29 +472,46 @@ RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin)
     (`IndexManifest.emptied()`: no document named, `complete` false), before it empties the index, and names the
     documents once every chunk is stored. So, for one build of a place at a time, the manifest never says more than
     the index holds.
-  - **One build of a place at a time.** `DocumentIndex.building()` holds the place's lock (`build_lock(place)`:
+  - **One build of a place at a time.** A start holds its place (`PlaceHold(place)`, over `build_lock(place)`:
     `core.workspace.path_lock` on the place's folder, keyed by its absolute path, its letters' case folded on
-    Windows; never on a file of the place, whose own lock a build may need) from the start's decision to reuse the
-    index to the end of its build, without waiting: the decision is held too, or a start could reuse an index that
-    another is emptying. A start that finds the lock held raises `IndexBusy`, a `VectorStoreError`;
-    `initialize_system` returns `INDEX_BUSY`, and looks first with `being_built(place)`, which reads the lock
-    without taking it, so that such a start leaves the engine that runs as it is. A start that passes that look
-    and finds the lock held at its decision has already dropped the engine that ran (it drops it before it reads
-    the documents), and its red box says so. Settings reads `being_built` too, to say "being built". The lock is a
-    `threading.Lock` of the process: it keeps apart the sessions of one Streamlit server, not two servers over one
-    data root, which would need a lock of the file system.
+    Windows; never on a file of the place, whose own lock a build may need) from its first look at the place to the
+    end of its build, without waiting: the hold is taken before the start drops the engine that runs, and covers the
+    decision to reuse the index, or a start could reuse an index that another is emptying. A start that finds the
+    place held raises `IndexBusy`, a `VectorStoreError`, and `initialize_system` returns `INDEX_BUSY` with the
+    engine that runs as it was. `DocumentIndex.build` runs under a hold only: `build(..., hold=)` refuses a hold
+    that is not of its place or no longer held (`PlaceHold.holds`), and with none holds its place itself
+    (`DocumentIndex.building()`, which yields the hold), so a caller that holds the place passes its hold: inside
+    a hold it was not given, a build refuses itself. `_reuse_or_build`, the start's decision and build, refuses
+    such a hold too. The hold ends with the build: the chat model's first answer (the global context) is waited for
+    after it, so a start that rebuilt the index and then fails there leaves the rebuilt index and no engine.
+    Settings reads `being_built(place)`, which looks at the lock without taking it, to say "being built". The lock
+    is a `threading.Lock` of the process: it keeps apart the sessions of one Streamlit server, not two servers over
+    one data root, which would need a lock of the file system.
   - **An engine whose index another session changed.** One index per user and place serves every tab, and an engine
-    reads it at each question. A start keeps the manifest it left (`RAGManager.index_manifest`), read back before
-    the place is let go, as the check reads it (else the one `build` returned, or `check_compatible` for a reuse:
-    never None for an engine that runs), and `stop_if_index_changed()` stops the engine, with the reason
-    `INDEX_CHANGED`, once the manifest is another (rebuilt, whatever its documents: the manifest holds the time of
-    its build, to the second; emptied for a rebuild; gone or unreadable): `main.py` calls it once per run, before
-    the page, through `ui.services.stop_engine_index_changed`, as it calls `stop_if_address_withdrawn`. It reads the
-    workspace only. A search made later in the run during which another session writes `emptied()` is not caught:
-    the check comes before it (a question, the rest of a longer action). A widget's callback runs before `main.py`,
-    so before the check of its run, and a fragment's or a dialog's rerun does not run `main.py`: the engine still
-    answers them until the next full run (none of them searches the index today; the clean dialog's AI grouping and
-    the derived-variables suggestion ask its chat model).
+    reads it at each question. A start sets `DocumentIndex.answers_for` to the manifest it left, read back before
+    the place is let go (else the one `build` returned, or `check_compatible` for a reuse: never None for an engine
+    that runs; None for an index no engine answers from, which is never looked at), and `changed()` says whether the
+    manifest is another (rebuilt, whatever its documents: the manifest holds the time of its build, to the second;
+    emptied for a rebuild; gone or unreadable). It reads the workspace only.
+    - **Each search looks twice.** `similarity_search` and `max_marginal_relevance_search` (and so the retriever)
+      raise `IndexChanged`, a `VectorStoreError` whose message is `SEARCH_REFUSED`, when the index has changed:
+      before the query, so that a changed index is sent nothing, not even the question to embed, and after it, so
+      that nothing the query found is given once another start has begun to empty the index (a start writes
+      `emptied()` before it empties the index, and its unfinished manifest before it stores its first chunk). A
+      query that fails is looked at again (`DocumentIndex._query`): one that another start broke off by emptying the
+      index (LanceDB drops the table, Qdrant deletes the collection) is refused too, not said as the store's error.
+      The callers catch what a search raises: the AI suggestions go on without passages, the AI quality page's
+      evaluation and test suite show `SEARCH_REFUSED` and record no score (the evaluation also calls `changed()`
+      once its answer is made: a suggestion's own search goes on without passages when it is refused), and the
+      Documents chat returns `SEARCH_REFUSED`. The search does not stop the engine: the index knows nothing of it.
+    - **The engine stops at its next look.** `stop_if_index_changed()` stops the engine with the reason
+      `INDEX_CHANGED`, or `INDEX_UNREADABLE` when the look raises (not expected: `IndexManifest.load` catches what
+      reading the file raises). `main.py` calls it once per run, before the page, through
+      `ui.services.stop_engine_index_changed`, as it calls `stop_if_address_withdrawn`; a fragment's or a dialog's
+      rerun does not run `main.py`, so `ui.services.running_engine()`, through which the clean dialog's AI grouping
+      and the derived-variables suggestion take the engine, runs both looks first. A look in `ui.services` that
+      raises stops the engine too. A widget's callback runs before `main.py`, so before the looks of its run: one
+      that searches is still covered by the search's own looks.
   - **Kept, not deleted.** On a Qdrant server the manifest is this workspace's word that it built a collection there
     (`QdrantIndex` reads it to find an index an earlier version named after the account), and Settings reads its
     `location` to name a server that is no longer offered. For the same reason none is written before the first

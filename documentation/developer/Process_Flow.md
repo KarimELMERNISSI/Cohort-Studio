@@ -124,9 +124,10 @@ Implements Retrieval-Augmented Generation to query scientific documents.
       which Settings never gives: every PDF of the library's folder. Each is read from that folder itself, by the
       list Settings shows, `core.workspace.library_pdfs`: never from a subfolder, and a name the list does not hold
       is never read, nor taken as a path; a symbolic link to a file counts as a file of the folder. A selection that
-      names no document starts nothing). One start builds the index of a place at a time
-      (`DocumentIndex.building()`), and an engine whose index a start in another session has changed stops at its
-      next run (`RAGManager.stop_if_index_changed()`).
+      names no document starts nothing). One start holds the index of a place at a time, from its first look at it
+      to the end of its build (`PlaceHold`); a search of an index that a start in another session has changed since
+      the engine started is refused (`IndexChanged`), and the engine stops at its next look
+      (`RAGManager.stop_if_index_changed()`).
     * Chunks text.
     * Generates embeddings with the chosen provider (local Ollama by default).
     * Stores the vectors in the vector database (`manage/vectorstores/`): LanceDB or embedded Qdrant in the user's
