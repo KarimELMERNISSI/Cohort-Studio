@@ -1004,13 +1004,17 @@ def test_an_engine_whose_index_another_tab_changed_sends_none_of_it_before_it_st
     assert manager.stop_if_index_changed() and manager.stop_reason == INDEX_CHANGED
 
 
+@pytest.mark.parametrize("fails", ["the chat model", "the vector database"])
 def test_the_documents_chat_tells_its_own_errors_from_a_changed_index(
-    manager, caplog: pytest.LogCaptureFixture
+    manager, fails: str, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Only an index changed since the engine started is answered with the sentence to start the engine again: a
-    chat model that fails (a provider's time-out) is said as an error and logged by its kind, as before, since a
-    new start would not help."""
+    chat model whose call raises, or a vector database, is answered with a fixed sentence, since a new start would
+    not help, and logged by its kind. The chat showed the error's own text ("System Error: ..."): with LanceDB, the
+    server's paths of the index."""
     import logging
+
+    from manage.rag_documents import CHAT_FAILED
 
     class Silent(FakeListChatModel):
         def _call(self, messages, stop=None, run_manager=None, **kwargs):
@@ -1018,10 +1022,39 @@ def test_the_documents_chat_tells_its_own_errors_from_a_changed_index(
 
     ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf"])
     assert ok, message
-    manager.llm = Silent(responses=["{}"])
+    where = str(Path(dp.DATA_ROOT) / "users" / "index.lance")
+    if fails == "the chat model":
+        manager.llm = Silent(responses=["{}"])
+        kind = "TimeoutError"
+    else:
+
+        def unreadable(vector, k, sources):
+            raise OSError(f"LanceError(IO): cannot read {where}")
+
+        monkeypatch.setattr(manager.vector_store.backend, "query", unreadable)
+        kind = "OSError"
     with caplog.at_level(logging.ERROR, logger="manage.rag_documents"):
         said = manager.chat_with_specific_doc(["kidney.pdf"], "How is kidney function estimated?")
-    assert said.startswith("System Error:") and "TimeoutError" in caplog.text
+    assert said == CHAT_FAILED and said != SEARCH_REFUSED
+    assert (
+        kind in caplog.text and where not in caplog.text
+    )  # the log: its kind and words, never a path
+
+
+def test_the_documents_chat_shows_what_a_chat_connector_answers_for_its_own_failure(
+    manager,
+) -> None:
+    """A chat connector answers its own failure as text (a spent quota, a refused key, a server that does not answer)
+    and raises nothing: the chat shows that text, as the other AI pages do. The fixed sentence is for what the chain
+    raises."""
+    from manage.rag_documents import CHAT_FAILED
+
+    ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    failure = "Error: OpenAI API Error: Error code: 429 - You exceeded your current quota"
+    manager.llm = FakeListChatModel(responses=[failure])
+    said = manager.chat_with_specific_doc(["kidney.pdf"], "How is kidney function estimated?")
+    assert said == failure and said != CHAT_FAILED
 
 
 @ENGINES
