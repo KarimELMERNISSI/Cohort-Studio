@@ -286,8 +286,9 @@ def test_undeclared_session_keys_are_ratcheted_down() -> None:
     lifetime, from which AppState knows when to clear it (M5b). The keys written without a declaration can only become
     fewer: 54 when the cleared keys were first derived from the declarations, 52 once setdefault() and an alias were
     counted and the six keys AppState and the preferences write were declared, 31 once every key that the Power tab's
-    import fills was declared. A key is written with [...] =, with setdefault(), or through a name the session is
-    bound to (ss = st.session_state).
+    import fills was declared, 30 once the Variable map's concept suggestions were declared with the note that goes
+    with them. A key is written with [...] =, with setdefault(), or through a name the session is bound to
+    (ss = st.session_state).
 
     A key written through a variable is not seen here. The Power tab's import does it (it writes what
     ui.guidance.analysis.power_prefill returns): tests/test_analysis_guidance.py holds every key it can write to
@@ -304,7 +305,7 @@ def test_undeclared_session_keys_are_ratcheted_down() -> None:
     for file in _files("app_pages", "ui"):
         written = _session_writes(file.read_text(encoding="utf-8", errors="replace"))
         undeclared |= {key for key in written if key not in BY_NAME}
-    assert len(undeclared) <= 31, f"{len(undeclared)} undeclared session keys (ceiling 31): {sorted(undeclared)[:5]}"
+    assert len(undeclared) <= 30, f"{len(undeclared)} undeclared session keys (ceiling 30): {sorted(undeclared)[:5]}"
 
 
 def test_stored_analysis_results_are_cleared_when_the_dataset_changes() -> None:

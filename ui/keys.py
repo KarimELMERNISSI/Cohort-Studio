@@ -510,6 +510,11 @@ KEYS: tuple[Key, ...] = (
                 "Enrich: the AI engine's variables",
             ),
             (
+                "ai_suggestions_unsearched",
+                "app_pages.data_enrichment",
+                "Enrich: whether those variables were drawn without the document library",
+            ),
+            (
                 "ai_domain_analysis",
                 "app_pages.data_enrichment",
                 "Enrich: the AI engine's reading of the domain",
@@ -536,6 +541,20 @@ KEYS: tuple[Key, ...] = (
                 "Document insight: what the documents cover",
             ),
         )
+    ),
+    # the Variable map's concept suggestions and the note that goes with them: one lifetime for both, so that the
+    # suggestions never stay without their note
+    Key(
+        "refine_suggestions_text",
+        "app_pages.data_insight",
+        "session",
+        note="Variable map: the AI engine's concept suggestions, until one is added to the graph",
+    ),
+    Key(
+        "refine_suggestions_unsearched",
+        "app_pages.data_insight",
+        "session",
+        note="Variable map: whether those suggestions were drawn without the document library",
     ),
     Key(
         "_services",

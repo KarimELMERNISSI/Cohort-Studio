@@ -46,6 +46,7 @@ from graph.builders.taxonomy import (
 )
 from graph.model import LayoutHint, RenderOptions
 from manage.ai_payload import column_profile
+from manage.rag_computed_vars import LIBRARY_NOT_SEARCHED
 from ui.components import no_dataset
 from ui.components.text import answer, plain
 from ui.graph_view import current_theme, render_graph, render_graph_exports, renderer_selector
@@ -1385,11 +1386,16 @@ def app():
                         )
                         
                         status_container.update(label="Generation Complete!", state="complete", expanded=False)
-                            
+
                         if err:
                             st.error(plain(err, limit=500))
                         else:
                             st.session_state['refine_suggestions_text'] = sugg_text
+                            # drawn without the document library (its search refused or failed): said with them; an
+                            # engine of older code says nothing
+                            st.session_state['refine_suggestions_unsearched'] = (
+                                getattr(rag_manager, "library_searched", None) is False
+                            )
 
                 # Display Results
                 if 'refine_suggestions_text' in st.session_state:
@@ -1406,11 +1412,16 @@ def app():
                     else:
                         s_list = s_data if isinstance(s_data, list) else []
                         
+                    unsearched = st.session_state.get('refine_suggestions_unsearched')
                     if not s_list:
                         st.info("No suggestions returned.")
+                        if unsearched:
+                            st.caption(f":orange[:material/warning:] {LIBRARY_NOT_SEARCHED}")
                     else:
                         st.markdown("### Suggested Concepts")
-                        
+                        if unsearched:
+                            st.caption(f":orange[:material/warning:] {LIBRARY_NOT_SEARCHED}")
+
                         for idx, item in enumerate(s_list):
                             with st.container(border=True):
                                 c1, c2 = st.columns([3, 1])
@@ -1517,6 +1528,7 @@ def app():
 
                                         # Clear suggestions to reset state?
                                         del st.session_state['refine_suggestions_text']
+                                        st.session_state.pop('refine_suggestions_unsearched', None)  # their note
                                         st.rerun()
 
 

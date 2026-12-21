@@ -54,6 +54,7 @@ from ingest.analyzer import DataAnalyzer
 from ingest.dates import detect, recorded_formats
 from ingest.loaders import UPLOAD_TYPES
 from manage.ai_payload import column_kinds, column_profile
+from manage.rag_computed_vars import LIBRARY_NOT_SEARCHED
 from manage.snapshots import folders as snapshot_folders
 from manage.snapshots import save as save_snapshot_to
 from ui.components import error_card, linked_tabs, no_dataset
@@ -1355,7 +1356,10 @@ def define_new_variables(main_data):
                         progress_callback=update_progress
                     )
                     progress_bar.empty()
-                    
+                    # whether these suggestions were drawn without the document library (its search refused or
+                    # failed), kept with them for the line under their heading; an engine of older code says nothing
+                    unsearched = getattr(st.session_state.rag_manager, "library_searched", None) is False
+
                     if debug_mode:
                         with st.expander("Debug: Raw LLM Output", expanded=True):
                             st.code(suggestions_text, language="json")
@@ -1385,6 +1389,7 @@ def define_new_variables(main_data):
                             else:
                                 st.session_state['ai_variable_suggestions'] = response_data.get('suggestions', [])
                                 st.session_state['ai_domain_analysis'] = response_data.get('domain_analysis', None)
+                            st.session_state['ai_suggestions_unsearched'] = unsearched
 
                             if st.session_state['ai_variable_suggestions']:
                                 st.success("Suggestions received!")
@@ -1393,6 +1398,8 @@ def define_new_variables(main_data):
                                     "No suggestion fits the columns of this dataset. Try another concept or "
                                     "strategy, or tick *Include suggestions with missing variables*."
                                 )
+                                if unsearched:  # no heading stands over an answer that holds none: said here
+                                    st.caption(f":orange[:material/warning:] {LIBRARY_NOT_SEARCHED}")
                         except Exception as e:
                             st.error(f"Error parsing suggestions: {plain(e, limit=500)}")
                             st.code(str(suggestions_text)[:5000], language="text")  # as written
@@ -1410,8 +1417,13 @@ def define_new_variables(main_data):
                 st.markdown("---")
 
             # Display Suggestions
-            if 'ai_variable_suggestions' in st.session_state:
+            if st.session_state.get('ai_variable_suggestions'):
                 st.write("### Suggestions:")
+                # drawn without the document library: the line stays with them, under the mark the application gives
+                # a note that something did not happen
+                unsearched = bool(st.session_state.get('ai_suggestions_unsearched'))
+                if unsearched:
+                    st.caption(f":orange[:material/warning:] {LIBRARY_NOT_SEARCHED}")
                 for i, sugg in enumerate(st.session_state['ai_variable_suggestions']):
                     with st.container(border=True):
                         col_head, col_badge = st.columns([3, 1])
@@ -1420,8 +1432,10 @@ def define_new_variables(main_data):
                         with col_badge:
                             # Display Category badge if available, otherwise Source Type
                             category = sugg.get('suggestion_category', None)
-                            source_type = sugg.get('source_type', 'Unknown')
-                            
+                            # no passage of the library was sent for these: whatever source the model names, the
+                            # suggestion is its own recall, and the card says so
+                            source_type = "Model Knowledge" if unsearched else sugg.get('source_type', 'Unknown')
+
                             if category:
                                 st.caption(plain(category, limit=80))
                             
@@ -1513,8 +1527,8 @@ def define_new_variables(main_data):
                                                 st.warning("No alternative formula found.")
                                                 st.caption(plain(alt_res.get('explanation'), limit=1000))
                             
-                            source_type = sugg.get('source_type', 'Unknown')
-                            
+                            source_type = "Model Knowledge" if unsearched else sugg.get('source_type', 'Unknown')
+
                             citation = sugg.get('source_citation', 'N/A')
                             explanation = sugg.get('source_explanation', '')
                             
@@ -1531,6 +1545,13 @@ def define_new_variables(main_data):
                             st.markdown("**Source Information**")
                             
                             citation, explanation = plain(citation, limit=300), plain(explanation, limit=1500)
+                            named = str(sugg.get('source_type') or '').casefold()
+                            if unsearched and ("document" in named or "hybrid" in named):
+                                # the model wrote its explanation for the document it cited, and was sent none; the
+                                # source's kind is the model's own text, so its spelling is not relied on
+                                explanation = (
+                                    "the chat model cited a document, but no passage of your library was sent to it."
+                                )
                             if source_type == "Document":
                                 st.info(f"**Source:** {citation}", icon="")
                                 if explanation:

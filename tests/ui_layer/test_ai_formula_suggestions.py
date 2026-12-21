@@ -3,6 +3,7 @@ on the data before it can be used; its diagram comes from the formula, never fro
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 import utils.data_paths as dp
+from tests.ui_layer.drawn_order import after, texts
 from ui import nav
 from ui.components.population import _family_key
 
@@ -172,6 +174,159 @@ def test_a_new_formula_with_a_caret_is_refused(enrich: AppTest) -> None:
     enrich.text_area(key="formula_input").input("weight_kg / (height_cm / 100) ^ 2").run()
     _ok(enrich)
     assert any("^ is not a power in a formula" in e.value for e in enrich.error)
+
+
+BMI = {"name": "bmi_new", "title": "BMI", "formula": "weight_kg / (height_cm / 100) ** 2"}
+
+
+class _Suggesting(_Engine):
+    """An engine whose suggestions were drawn with or without the document library (``library_searched``); None:
+    an engine of older code, which does not say. Once ``fails`` is set, a request gets a provider's error before
+    any search, as the engine's own does, and says nothing of the library."""
+
+    fails = False
+
+    def __init__(self, searched: bool | None, suggestions: list[dict] | None = None) -> None:
+        self.searched = searched
+        self.suggestions = [BMI] if suggestions is None else suggestions
+
+    def suggest_computed_variables_with_validation(self, columns, **kwargs):
+        if self.searched is not None:
+            self.library_searched = None if self.fails else self.searched
+        if self.fails:
+            return None, "The AI engine did not answer: its quota is spent"
+        return json.dumps({"suggestions": self.suggestions}), None
+
+
+def _line() -> str:
+    """The line as the pages draw it: under the mark of a note that something did not happen."""
+    from manage.rag_computed_vars import LIBRARY_NOT_SEARCHED
+
+    return f":orange[:material/warning:] {LIBRARY_NOT_SEARCHED}"
+
+
+def _generate(enrich: AppTest) -> None:
+    next(b for b in enrich.button if b.label == "Generate AI Suggestions").click().run()
+    _ok(enrich)
+
+
+@pytest.mark.parametrize(
+    "searched", [False, True, None], ids=["not searched", "searched", "an engine of older code"]
+)
+def test_suggestions_drawn_without_the_library_say_so(
+    enrich: AppTest, searched: bool | None
+) -> None:
+    """A search of the library that was refused or failed gave suggestions with no word of it, as if drawn from it.
+    The line stays with them on the next runs of the page; an engine that does not say has none."""
+    enrich.session_state["rag_manager"] = _Suggesting(searched)
+    _generate(enrich)
+    assert [s["name"] for s in enrich.session_state["ai_variable_suggestions"]] == ["bmi_new"]
+    for _ in range(2):  # as the suggestions are drawn, then at the next run
+        assert (_line() in [c.value for c in enrich.caption]) is (searched is False)
+        # right under the heading, above the first card: below the cards it would be off the screen
+        assert (after(enrich.main, "### Suggestions:") == _line()) is (searched is False)
+        enrich.run()
+        _ok(enrich)
+
+
+@pytest.mark.parametrize("first", [False, True], ids=["not searched", "searched"])
+def test_a_request_that_fails_leaves_the_suggestions_shown_with_their_own_line(
+    enrich: AppTest, first: bool
+) -> None:
+    """The suggestions shown stay when a later request gets an error, and so does what was said of them: that
+    request searched nothing, and its silence is no word on the suggestions of the request before."""
+    engine = _Suggesting(first)
+    enrich.session_state["rag_manager"] = engine
+    _generate(enrich)
+    engine.fails = True
+    _generate(enrich)
+    assert any("its quota is spent" in e.value for e in enrich.error)
+    assert [s["name"] for s in enrich.session_state["ai_variable_suggestions"]] == ["bmi_new"]
+    for _ in range(2):
+        assert (_line() in [c.value for c in enrich.caption]) is (first is False)
+        enrich.run()
+        _ok(enrich)
+
+
+@pytest.mark.parametrize("searched", [False, True], ids=["not searched", "searched"])
+def test_an_answer_that_holds_no_suggestion_says_so_under_its_message(
+    enrich: AppTest, searched: bool
+) -> None:
+    """With no passage, a chat model told to keep to the documents returns nothing: the line stands under the
+    message of that run, and no heading stands over an empty list afterwards."""
+    enrich.session_state["rag_manager"] = _Suggesting(searched, [])
+    _generate(enrich)
+    assert any("No suggestion fits the columns" in i.value for i in enrich.info)
+    assert (_line() in [c.value for c in enrich.caption]) is not searched
+    assert (after(enrich.main, "No suggestion fits the columns") == _line()) is not searched
+    assert not any("### Suggestions:" in m.value for m in enrich.markdown)
+    enrich.run()
+    _ok(enrich)
+    assert _line() not in [c.value for c in enrich.caption]
+    assert not any("### Suggestions:" in m.value for m in enrich.markdown)
+
+
+@pytest.mark.parametrize("searched", [False, True], ids=["not searched", "searched"])
+@pytest.mark.parametrize(
+    ("named", "badge"), [("Document", ":green[**Document**]"), ("Hybrid", ":orange[**Hybrid**]")]
+)
+def test_a_card_names_no_document_for_what_was_drawn_without_the_library(
+    enrich: AppTest, searched: bool, named: str, badge: str
+) -> None:
+    """A chat model can name a document as its source, alone or with its own knowledge, when it was sent no passage:
+    under the line, the card showed a green "Document" or an orange "Hybrid", that document's pages, and the
+    model's account of what the document says."""
+    cited = BMI | {
+        "source_type": named,
+        "source_citation": "protocol.pdf (Pages 3, 4)",
+        "source_explanation": "Body mass index, as the study protocol defines it.",
+    }
+    enrich.session_state["rag_manager"] = _Suggesting(searched, [cited])
+    _generate(enrich)
+    for _ in range(2):
+        badges = [m.value for m in enrich.markdown]
+        assert (badge in badges) is searched
+        assert (":blue[**Model Knowledge**]" in badges) is not searched
+        # the citation: an info for a document, a warning for a hybrid
+        cites = [note.value for note in (*enrich.info, *enrich.warning) if "Pages 3" in note.value]
+        assert bool(cites) is searched
+        recalled = any("Recalled by the language model" in c.value for c in enrich.caption)
+        assert recalled is not searched
+        # the model's account of the document it named, in the application's words when it was sent none
+        assert any("protocol defines" in shown for shown in texts(enrich.main)) is searched
+        said = any("no passage of your library was sent" in i.value for i in enrich.info)
+        assert said is not searched
+        enrich.run()
+        _ok(enrich)
+
+
+def test_a_card_keeps_what_the_model_says_of_its_own_recall(enrich: AppTest) -> None:
+    """Under the line, a card whose source the model gave as its own knowledge keeps the model's account of it."""
+    recalled = BMI | {
+        "source_type": "Model Knowledge",
+        "source_explanation": "The usual definition of the body mass index.",
+    }
+    enrich.session_state["rag_manager"] = _Suggesting(False, [recalled])
+    _generate(enrich)
+    assert any("The usual definition of the body mass index" in i.value for i in enrich.info)
+    assert not any("no passage of your library was sent" in i.value for i in enrich.info)
+
+
+@pytest.mark.parametrize("named", ["document", "Hybrid source", " HYBRID "])
+def test_a_document_named_in_another_spelling_is_answered_the_same(
+    enrich: AppTest, named: str
+) -> None:
+    """The source's kind is the chat model's own text. Spelt otherwise than the prompt asks, it left the model's
+    account of the document under "Model Knowledge", for a suggestion that was sent no passage."""
+    cited = BMI | {
+        "source_type": named,
+        "source_citation": "protocol.pdf (Pages 3, 4)",
+        "source_explanation": "Body mass index, as the study protocol defines it.",
+    }
+    enrich.session_state["rag_manager"] = _Suggesting(False, [cited])
+    _generate(enrich)
+    assert not any("protocol defines" in shown for shown in texts(enrich.main))
+    assert any("no passage of your library was sent" in i.value for i in enrich.info)
 
 
 def test_a_models_text_stays_text_and_a_value_from_a_missing_input_is_named(

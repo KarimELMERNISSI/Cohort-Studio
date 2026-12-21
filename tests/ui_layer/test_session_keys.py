@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from ui.keys import KEYS
+from ui.keys import BY_NAME, KEYS
 from ui.state import DERIVED_KEYS, KEPT_ON_DATA_CHANGE
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,6 +28,17 @@ def test_each_key_is_declared_once_with_the_lifetime_appstate_gives_it() -> None
             continue
         lifetime = "session" if not derived else ("dataset" if kept else "data_change")
         assert key.lifetime == lifetime, key.name
+
+
+def test_a_note_on_suggestions_lives_as_long_as_they_do() -> None:
+    """The note that suggestions were drawn without the document library is kept beside them: cleared before them,
+    it would leave them shown with no word of it."""
+    for note, suggestions in (
+        ("ai_suggestions_unsearched", "ai_variable_suggestions"),
+        ("refine_suggestions_unsearched", "refine_suggestions_text"),
+    ):
+        assert BY_NAME[note].lifetime == BY_NAME[suggestions].lifetime, note
+        assert BY_NAME[note].owner == BY_NAME[suggestions].owner, note
 
 
 def test_the_owner_and_the_readers_use_the_key() -> None:
