@@ -1,7 +1,9 @@
 """AI quality (app_pages/rag_monitoring.py) when the engine's index has changed since it started (AppTest): a search
 of it is refused (``IndexChanged``), and the page says so instead of scoring an answer given without the documents.
 Nothing is recorded: the quality record holds no score of such an answer. A refusal of the page's own search asks the
-chat model nothing; one inside a suggestion, which the engine goes on without, is seen by a look after its answer."""
+chat model nothing; one inside a suggestion, which the engine goes on without, is seen by a look after its answer. A
+suggestion whose own search failed, unrefused, is scored, with a line saying that the library was not searched, and
+its record keeps the fact with the score."""
 
 from __future__ import annotations
 
@@ -11,6 +13,7 @@ from typing import Any
 from streamlit.testing.v1 import AppTest
 
 from manage.vectorstores.base import SEARCH_REFUSED
+from tests.ui_layer.drawn_order import after, texts
 from ui.components.text import plain
 
 
@@ -70,6 +73,9 @@ class _Evaluator:
     def log_result(self, result: dict[str, Any]) -> None:
         self.recorded.append(result)
 
+    def get_recent_evaluations(self, limit: int = 50) -> list[dict[str, Any]]:
+        return self.recorded[-limit:]
+
 
 def _quality(run: str) -> None:
     import streamlit as st
@@ -90,9 +96,23 @@ def _quality(run: str) -> None:
         run_test_suite_with_progress(evaluator, engine, tests, ["kidney", "bmi", "egfr"])
 
 
-def _page(run: str, refused: int) -> tuple[AppTest, _Engine, _Evaluator]:
+class _FailedSearch(_Engine):
+    """An engine whose suggestion's own search fails (the vector database, the embedding provider) without being
+    refused: the engine goes on without passages, and says so (``library_searched``)."""
+
+    def suggest_computed_variables(
+        self, columns: list[str], search_hint: str = "", num_suggestions: int = 3
+    ) -> tuple[dict[str, str], None]:
+        self.library_searched = False
+        self.asked += 1
+        return {"bmi_kg_m2": "weight_kg / (height_m ** 2)"}, None
+
+
+def _page(
+    run: str, refused: int, kind: type[_Engine] = _Engine
+) -> tuple[AppTest, _Engine, _Evaluator]:
     at = AppTest.from_function(_quality, kwargs={"run": run}, default_timeout=60)
-    engine, evaluator = _Engine(refused), _Evaluator()
+    engine, evaluator = kind(refused), _Evaluator()
     at.session_state["engine"], at.session_state["evaluator"] = engine, evaluator
     at.run()
     assert not at.exception, [str(e.value)[:300] for e in at.exception]
@@ -123,6 +143,64 @@ def test_a_suggestion_answered_after_the_index_changed_is_not_scored() -> None:
     # nothing changed: scored and recorded, as before
     at, engine, evaluator = _page("suggestion", refused=2)
     assert not at.error and len(evaluator.recorded) == 1 and at.success
+
+
+def test_a_suggestion_drawn_without_the_library_is_scored_and_says_so() -> None:
+    """A suggestion's own search that failed, unrefused, gave a score with no word that the suggestion was drawn
+    without the documents its context relevance and faithfulness are measured against."""
+    from manage.rag_computed_vars import LIBRARY_NOT_SEARCHED
+
+    at, engine, evaluator = _page("suggestion", refused=5, kind=_FailedSearch)
+    assert not at.error and len(evaluator.recorded) == 1 and at.success
+    line = f":orange[:material/warning:] {LIBRARY_NOT_SEARCHED}"
+    assert [c.value for c in at.caption] == [line]
+    assert after(at.main, "Evaluation complete!") == line  # under the score, above its three parts
+    assert evaluator.recorded[0]["library_searched"] is False  # kept with the score
+
+    at, engine, evaluator = _page("suggestion", refused=5)  # its search answered: no line, no field
+    assert at.success and not at.caption
+    assert len(evaluator.recorded) == 1 and "library_searched" not in evaluator.recorded[0]
+
+
+def _details() -> None:
+    import streamlit as st
+
+    from app_pages.rag_monitoring import render_evaluation_details
+
+    render_evaluation_details(st.session_state["evaluator"])
+
+
+def test_a_score_read_later_still_says_that_the_library_was_not_searched() -> None:
+    """The line showed once, under the score of its run: in the details read later the score stood among the others
+    with no word of it. The table tells it apart too, in a column drawn only when the list holds such a score."""
+    from manage.rag_computed_vars import LIBRARY_NOT_SEARCHED
+
+    evaluator = _Evaluator()
+    score = {"function_name": "suggest_computed_variables", "overall_score": 7.0}
+    evaluator.recorded = [
+        score | {"eval_id": "a1", "library_searched": False},
+        score | {"eval_id": "b2"},
+    ]
+    at = AppTest.from_function(_details, default_timeout=60)
+    at.session_state["evaluator"] = evaluator
+    at.run()
+    assert not at.exception, [str(e.value)[:300] for e in at.exception]
+    without, searched = at.expander
+    line = f":orange[:material/warning:] {LIBRARY_NOT_SEARCHED}"
+    assert [c.value for c in without.caption] == [line]
+    assert texts(without)[0] == line  # first in the score's details
+    assert not searched.caption
+    table = at.dataframe[0].value
+    assert list(table["Library searched"]) == ["no", ""]
+    # beside the score: added last, the column lies past the table's right edge on a common screen
+    assert list(table.columns)[list(table.columns).index("Overall") + 1] == "Library searched"
+
+    evaluator.recorded = [
+        score | {"eval_id": "b2"}
+    ]  # no score of the list has the mark: no column for it
+    at.run()
+    assert not at.exception, [str(e.value)[:300] for e in at.exception]
+    assert not at.caption and "Library searched" not in at.dataframe[0].value.columns
 
 
 def test_a_test_suite_stops_at_its_first_refused_search_and_says_why() -> None:

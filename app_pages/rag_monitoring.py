@@ -16,6 +16,7 @@ from pathlib import Path
 
 import streamlit as st
 
+from manage.rag_computed_vars import LIBRARY_NOT_SEARCHED
 from manage.vectorstores.base import SEARCH_REFUSED, IndexChanged
 from ui.components.text import plain
 
@@ -211,15 +212,26 @@ def render_evaluation_details(evaluator):
             }
             for e in evaluations
         ])
-        
+        # a score of suggestions drawn without the document library is told apart here too; the column is drawn
+        # only when the list holds one (most records say nothing of the library), beside the score it is about.
+        # The widths below keep it in view on a screen 1280 px wide with the sidebar open: with none set, the three
+        # bars and a long query push it, and "Overall", past the table's right edge
+        if any(e.get("library_searched") is False for e in evaluations):
+            df.insert(
+                list(df.columns).index("Overall") + 1,
+                "Library searched",
+                ["no" if e.get("library_searched") is False else "" for e in evaluations],
+            )
+
         st.dataframe(
             df,
             width='stretch',
             hide_index=True,
             column_config={
-                "Context": st.column_config.ProgressColumn(min_value=0, max_value=10),
-                "Faithful": st.column_config.ProgressColumn(min_value=0, max_value=10),
-                "Relevance": st.column_config.ProgressColumn(min_value=0, max_value=10),
+                "Query": st.column_config.TextColumn(width="medium"),
+                "Context": st.column_config.ProgressColumn(min_value=0, max_value=10, width="small"),
+                "Faithful": st.column_config.ProgressColumn(min_value=0, max_value=10, width="small"),
+                "Relevance": st.column_config.ProgressColumn(min_value=0, max_value=10, width="small"),
             }
         )
     
@@ -228,6 +240,8 @@ def render_evaluation_details(evaluator):
     
     for i, eval_result in enumerate(evaluations[:5]):
         with st.expander(f"#{i+1}: {eval_result.get('function_name', 'unknown')} - Score: {eval_result.get('overall_score', 0):.1f}"):
+            if eval_result.get("library_searched") is False:  # a suggestion scored without the library's passages
+                st.caption(f":orange[:material/warning:] {LIBRARY_NOT_SEARCHED}")
             col1, col2 = st.columns(2)
             
             with col1:
@@ -408,11 +422,13 @@ def run_single_evaluation(evaluator, rag, query: str, eval_function: str):
         progress_bar.progress(45, text=f"Running {eval_function}...")
         status_text.info(f"Executing {eval_function}...")
         
+        unsearched = False  # the suggestion's own search of the library raised: said under the score
         if eval_function == "suggest_computed_variables":
             # Use actual RAG function
             columns = list(st.session_state.get("df", {}).keys())[:10] if "df" in st.session_state else ["weight", "height", "age"]
             response_json, error = rag.suggest_computed_variables(columns, search_hint=query, num_suggestions=3)
             response = str(response_json) if response_json else str(error)
+            unsearched = getattr(rag, "library_searched", None) is False
         elif eval_function == "suggest_column_renaming":
             columns = list(st.session_state.get("df", {}).keys())[:10] if "df" in st.session_state else ["sbp", "dbp", "hr"]
             response_json, error = rag.suggest_column_renaming(columns)
@@ -451,14 +467,18 @@ def run_single_evaluation(evaluator, rag, query: str, eval_function: str):
         
         # Step 7: Log and display results
         progress_bar.progress(95, text="Logging results...")
+        if unsearched:  # kept with the score: the details, the history and the export read this record
+            result["library_searched"] = False
         evaluator.log_result(result)
-        
+
         progress_bar.progress(100, text="Evaluation complete!")
         status_text.empty()
         
         # Display results
         st.success(f"Evaluation complete! Overall score: **{result.get('overall_score', 0):.1f}/10**")
-        
+        if unsearched:
+            st.caption(f":orange[:material/warning:] {LIBRARY_NOT_SEARCHED}")
+
         # Score breakdown
         col1, col2, col3 = st.columns(3)
         with col1:
