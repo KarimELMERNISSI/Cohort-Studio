@@ -23,6 +23,9 @@ from .rag_schemas import (
 
 logger = logging.getLogger(__name__)
 
+# what a page shows under suggestions drawn without the document library (ComputedVarsMixin.library_searched)
+LIBRARY_NOT_SEARCHED = "Your document library was not searched for these suggestions."
+
 
 def _passages(docs) -> str:
     """The passages a formula search reads, each with its document's name (never its path on the server)."""
@@ -130,6 +133,10 @@ class ComputedVarsMixin:
         - suggest_alternative_formula
     """
 
+    # whether the last suggestions' search of the document library answered (suggest_computed_variables); None
+    # before any search
+    library_searched: bool | None = None
+
     def _expand_search_hint(self, search_hint):
         """Pre-processing: Expand acronyms or ambiguous terms to standard medical concepts."""
         from prompts import expand_search_hint
@@ -143,7 +150,13 @@ class ComputedVarsMixin:
         return expanded if len(expanded) < 60 else search_hint
 
     def suggest_computed_variables(self, columns, search_hint=None, num_suggestions=5, suggestion_mode="Comprehensive", allow_missing_variables=False, use_taxonomy=True, existing_categories=None, progress_callback=None):
-        """Suggests computed variables based on dataset columns and medical knowledge."""
+        """Suggests computed variables based on dataset columns and medical knowledge.
+
+        Afterwards ``library_searched`` says whether the document library was searched for these suggestions: False
+        when its search raised (refused, as the index changed since the engine started, or failed: the embedding
+        provider, the vector database), and the chat model drew them without passages; None before any search.
+        """
+        self.library_searched = None
         if not self.initialized:
             return None, "RAG system not initialized."
         try:
@@ -162,22 +175,30 @@ class ComputedVarsMixin:
         else:
             retrieval_query = f"clinical scores formulas using {', '.join(columns[:50])}"
             
+        # a search that raises gives the chat model no passage, and the page says so under the suggestions
+        self.library_searched = False
         try:
             docs = self.vector_store.similarity_search(retrieval_query, k=5)
             context_text = _passages(docs)
-        except Exception:
+            self.library_searched = True
+        except Exception as e:
+            # in the server's log by its kind and its words, for the administrator the handbook sends the user to
+            logger.warning("The AI suggestions' search of the document library was refused or failed: %s", exception_said(e))
             context_text = ""
 
         if progress_callback: progress_callback(30, "Generating theoretical concepts...")
-        
+
         columns_hash = hashlib.md5(json.dumps(sorted(columns)).encode()).hexdigest()
         cache_key = hashlib.md5(f"{search_hint}_{suggestion_mode}_{self.adherence_score}_{columns_hash}_{use_taxonomy}".encode()).hexdigest()
-        
-        if cache_key in self.concept_cache:
+
+        # The cache holds only concepts drawn from a search of the library: concepts drawn without it are not kept,
+        # so that the same request, once the library answers, is drawn from it, and the line under it stays true
+        if self.library_searched and cache_key in self.concept_cache:
             theoretical_concepts = self.concept_cache[cache_key]
         else:
             theoretical_concepts = self._get_theoretical_formulas(search_hint, suggestion_mode, context_text, num_suggestions * 2, columns, use_taxonomy)
-            self.concept_cache[cache_key] = theoretical_concepts
+            if self.library_searched:
+                self.concept_cache[cache_key] = theoretical_concepts
 
         if progress_callback: progress_callback(50, "Mapping formulas to dataset...")
         final_suggestions_json = self._map_formulas_to_data(theoretical_concepts, columns, allow_missing_variables, num_suggestions, use_taxonomy, existing_categories)
