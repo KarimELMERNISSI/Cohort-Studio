@@ -47,7 +47,7 @@ class _Engine:
         try:
             self._search(search_hint)
         except IndexChanged:
-            pass
+            pass  # on purpose: the engine's suggestions go on without passages when their search is refused
         self.asked += 1
         return {"bmi_kg_m2": "weight_kg / (height_m ** 2)"}, None
 
