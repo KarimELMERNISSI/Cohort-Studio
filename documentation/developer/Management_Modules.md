@@ -4560,6 +4560,10 @@ Methods:
 
 - **suggest_computed_variables**(`self, columns, search_hint, num_suggestions, suggestion_mode, allow_missing_variables, use_taxonomy, existing_categories, progress_callback`) -> `None`
   > Suggests computed variables based on dataset columns and medical knowledge.
+  >
+  > Afterwards ``library_searched`` says whether the document library was searched for these suggestions: False
+  > when its search raised (refused, as the index changed since the engine started, or failed: the embedding
+  > provider, the vector database), and the chat model drew them without passages; None before any search.
 
 - **_suggest_variables**(`self, columns, search_hint, num_suggestions, suggestion_mode, allow_missing_variables, use_taxonomy, existing_categories, progress_callback`) -> `None`
   > The suggestions as JSON; raises ProviderError when the model answers with an error.
