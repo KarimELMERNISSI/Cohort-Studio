@@ -3201,7 +3201,7 @@ open-source models (Llama 3.2, Mistral, DeepSeek, Qwen) and local embeddings
 (Nomic Embed Text, BGE-M3, etc.) via Ollama REST API._
 
 **Imports**:
-`logging`, `typing.Any`, `httpx`, `langchain_core.callbacks.manager.CallbackManagerForLLMRun`, `langchain_core.messages.AIMessage`, `langchain_core.messages.BaseMessage`, `langchain_core.messages.HumanMessage`, `langchain_core.messages.SystemMessage`, `langchain_core.outputs.ChatGeneration`, `langchain_core.outputs.ChatResult`, `utils.logging_config.exception_said`, `utils.logging_config.redact_secrets`, `base.BaseEmbeddingConnector`, `base.BaseLLMConnector`
+`logging`, `http.HTTPStatus`, `typing.Any`, `httpx`, `langchain_core.callbacks.manager.CallbackManagerForLLMRun`, `langchain_core.messages.AIMessage`, `langchain_core.messages.BaseMessage`, `langchain_core.messages.HumanMessage`, `langchain_core.messages.SystemMessage`, `langchain_core.outputs.ChatGeneration`, `langchain_core.outputs.ChatResult`, `utils.logging_config.exception_said`, `utils.logging_config.redact_secrets`, `base.BaseEmbeddingConnector`, `base.BaseLLMConnector`
 
 ### class `OllamaChatConnector` (ollama.py)
 
@@ -3246,6 +3246,15 @@ Supports high-performance embeddings like nomic-embed-text, bge-m3, all-minilm.
 
 - **embed_query**(`self, text: str`) -> `list[float]`
   > No description available.
+
+### def `_status_said` (ollama.py)
+
+- **Arguments**: `status: int`
+
+- **Returns**: `str`
+
+A status code with its standard phrase ("404 Not Found"), for a log line: never the words a server
+wrote beside it, nor its reply.
 
 ---
 
