@@ -58,6 +58,8 @@ from pathlib import Path
 # the dates the missing-data scan reads without asking (2026-12-04).
 # app_pages to 73 at 75.8, which was at the margin (9,839 of 12,979 statements, 25 to spare under 76), with the tests
 # of the document library on the Settings page (2026-12-16).
+# manage to 83 at 85.9, which was at the margin (7,761 of 9,030 statements, 4 to spare under 86), with the tests of
+# the searches of an index another start has changed (2026-12-21).
 FLOORS: dict[str, float] = {
     "app_pages": 73.0,
     "biostats": 93.0,
@@ -66,7 +68,7 @@ FLOORS: dict[str, float] = {
     "explore": 86.0,
     "graph": 92.0,
     "ingest": 90.0,
-    "manage": 82.0,
+    "manage": 83.0,
     "monitor": 6.0,
     "prompts": 85.0,
     "ui": 87.0,
