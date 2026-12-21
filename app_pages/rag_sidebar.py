@@ -55,6 +55,7 @@ from manage.server_addresses import (
 )
 from manage.vectorstores import (
     INDEX_CHANGED,
+    INDEX_UNREADABLE,
     VECTOR_STORES,
     DocumentStamp,
     IndexManifest,
@@ -1739,6 +1740,12 @@ def _stopped_said(reason: str) -> str:
         return (
             f"The engine stopped because {reason}: it no longer answers. Initialise / reindex starts it again on the "
             "documents selected here."
+        )
+    if reason == INDEX_UNREADABLE:  # its confirmation still holds: its look at its index failed
+        return (
+            f"The engine stopped because {reason}: it no longer answers. Initialise / reindex starts it again on the "
+            "documents selected here. If it stops again for this reason, ask a CohortStudio administrator: the "
+            "server's log names the error."
         )
     return (  # a confirmation withdrawn
         f"The engine stopped because {reason}: nothing more is sent from this tab. To resume, tick the box again, "

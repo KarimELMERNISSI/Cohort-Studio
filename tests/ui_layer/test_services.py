@@ -315,3 +315,73 @@ def test_two_users_share_only_the_services_of_the_process(
         seen[user] = at.session_state["seen"]
     assert seen["alice"][0] == seen["bob"][0] == seen["alice"][1] == seen["bob"][1]
     assert seen["alice"][2] != seen["bob"][2]
+
+
+def _a_dialogs_rerun() -> None:
+    """What a dialog's or a fragment's rerun runs: no page, only what asks for the engine that runs."""
+    import streamlit as st
+
+    from ui.services import running_engine
+
+    st.session_state["given"] = running_engine() is not None
+
+
+@pytest.mark.parametrize(
+    "since", ["nothing changed", "its index changed", "its server withdrawn", "its look failed"]
+)
+def test_a_dialogs_rerun_is_given_the_engine_once_it_is_looked_at(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    plain_log_records: None,
+    since: str,
+) -> None:
+    """The engine is looked at before each page: its address on the server's list, its index as its start left it.
+    A dialog's or a fragment's rerun runs no page, so the clean dialog's AI grouping and the search for derived
+    variables asked an engine whose server an administrator had withdrawn, or whose index another tab had changed.
+    The engine is looked at before it is given to them too: one that stops is not given, and Settings says why. A
+    look that fails stops it as well, logged by its kind alone (its logging call, without the cleaning of every
+    record)."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    import logging
+    from types import SimpleNamespace
+
+    from manage.rag_manager import RAGManager
+    from manage.server_addresses import ADDRESS_REMOVED
+    from manage.vectorstores import INDEX_CHANGED, INDEX_UNREADABLE, DocumentIndex
+
+    monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))  # the server's lists of addresses hold none
+    manager = RAGManager(documents_dir=str(tmp_path / "documents"), provider="mistral")
+    manager.initialized, manager.llm = True, SimpleNamespace()
+    place = {"manifest": "the manifest its start left"}
+    backend = SimpleNamespace(manifest=lambda: place["manifest"])
+    manager.vector_store = DocumentIndex(backend, embeddings=None)
+    manager.vector_store.answers_for = "the manifest its start left"
+    if since == "its index changed":
+        place["manifest"] = "the manifest of another tab's start"
+    elif since == "its server withdrawn":
+        manager.qdrant_url = "https://qdrant.example.org:6333"
+    elif since == "its look failed":
+
+        def fails() -> bool:
+            raise OSError("C:/srv/data/users/alice/vectors")
+
+        manager.stop_if_index_changed = fails
+    at = AppTest.from_function(_a_dialogs_rerun, default_timeout=60)
+    at.session_state["rag_manager"] = manager
+    with caplog.at_level(logging.WARNING):
+        at.run()
+    assert not at.exception, [str(e.value)[:300] for e in at.exception]
+    engine = at.session_state["rag_manager"]
+    if since == "nothing changed":
+        assert at.session_state["given"] and engine.initialized
+        return
+    assert not at.session_state["given"]
+    assert not engine.initialized and not engine.holds_connections()
+    if since == "its index changed":
+        assert engine.stop_reason == INDEX_CHANGED
+    elif since == "its server withdrawn":
+        assert ADDRESS_REMOVED in engine.stop_reason
+    else:
+        assert engine.stop_reason == INDEX_UNREADABLE
+        assert "OSError" in caplog.text and "alice" not in caplog.text

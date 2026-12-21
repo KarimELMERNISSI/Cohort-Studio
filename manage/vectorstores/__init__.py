@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from .base import (
         INDEX_BUSY,
         INDEX_CHANGED,
+        INDEX_UNREADABLE,
         SEARCH_REFUSED,
         BaseVectorIndex,
         ChunkRow,
@@ -68,6 +69,7 @@ _LAZY = {
         (
             "INDEX_BUSY",
             "INDEX_CHANGED",
+            "INDEX_UNREADABLE",
             "SEARCH_REFUSED",
             "BaseVectorIndex",
             "ChunkRow",
@@ -125,6 +127,7 @@ __all__ = [
     "AUTO",
     "INDEX_BUSY",
     "INDEX_CHANGED",
+    "INDEX_UNREADABLE",
     "SEARCH_REFUSED",
     "VECTOR_STORES",
     "BaseVectorIndex",

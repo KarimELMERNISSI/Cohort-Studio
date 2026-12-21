@@ -19,6 +19,7 @@ from manage.rag.document_loader import PDFDocumentLoader
 from manage.vectorstores import (
     INDEX_BUSY,
     INDEX_CHANGED,
+    INDEX_UNREADABLE,
     SEARCH_REFUSED,
     ChunkRow,
     DocumentStamp,
@@ -1096,6 +1097,32 @@ def test_an_engine_whose_index_is_no_longer_described_stops(
     else:
         described.write_text("{", encoding="utf-8")
     assert manager.stop_if_index_changed() and manager.stop_reason == INDEX_CHANGED
+
+
+def test_an_engine_whose_index_cannot_be_looked_at_stops(
+    manager,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    plain_log_records: None,
+) -> None:
+    """A look at the index that failed (never expected: a manifest that cannot be read is read as none) left the
+    engine running on an index not known to be the one it started on. It stops, for a reason of its own, and the
+    server's log names the error by its kind alone (its logging call, without the cleaning of every record)."""
+    import logging
+
+    ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    backend = manager.vector_store.backend
+    folder = str(backend.manifest_dir)
+
+    def unreadable() -> IndexManifest | None:
+        raise PermissionError(folder)  # the server's folders, which no line of the log names
+
+    monkeypatch.setattr(backend, "manifest", unreadable)
+    with caplog.at_level(logging.WARNING, logger="manage.rag_manager"):
+        assert manager.stop_if_index_changed()
+    assert manager.stop_reason == INDEX_UNREADABLE and not manager.holds_connections()
+    assert "PermissionError" in caplog.text and folder not in caplog.text
 
 
 def test_an_engine_keeps_the_manifest_its_build_wrote_when_it_cannot_be_read_back(

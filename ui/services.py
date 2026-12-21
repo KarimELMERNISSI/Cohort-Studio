@@ -24,6 +24,7 @@ import streamlit as st
 
 from manage.paths import PathResolver
 from manage.services import Services, Shared, build_services, build_shared, same_user
+from manage.vectorstores.base import INDEX_UNREADABLE
 from ui.session_scope import get_current_scope
 
 logger = logging.getLogger(__name__)
@@ -89,7 +90,13 @@ def ai_engine() -> Any:
 
 
 def running_engine() -> Any:
-    """The session's AI engine when it runs (Settings > AI engine), else None; nothing is built."""
+    """
+    The session's AI engine when it runs (Settings > AI engine), else None; nothing is built. The two looks made
+    before each page run first (:func:`stop_engine_off_list`, :func:`stop_engine_index_changed`): a dialog's or a
+    fragment's rerun runs no page, and an engine they stop is not given to it.
+    """
+    stop_engine_off_list()
+    stop_engine_index_changed()
     engine = st.session_state.get(ENGINE_KEY)
     return engine if engine is not None and getattr(engine, "initialized", False) else None
 
@@ -138,9 +145,9 @@ def drop_ai_engine(reason: str) -> None:
 
 def stop_engine_off_list() -> None:
     """
-    Once per run, before the page uses the AI engine: an engine started on an Ollama address the server no longer
-    offers (an administrator removed it) stops, so that nothing more is sent there; Settings says why. Nothing is
-    built, and a session without an engine is left as it is.
+    Before each page uses the AI engine, and before a dialog or a fragment is given it (:func:`running_engine`): an
+    engine started on an Ollama address the server no longer offers (an administrator removed it) stops, so that
+    nothing more is sent there; Settings says why. Nothing is built, and a session without an engine is left as it is.
     """
     stop = getattr(st.session_state.get(ENGINE_KEY), "stop_if_address_withdrawn", None)
     if callable(stop):
@@ -156,18 +163,24 @@ def stop_engine_off_list() -> None:
 
 def stop_engine_index_changed() -> None:
     """
-    Once per run, before the page uses the AI engine: an engine whose index a start in another tab or session has
-    changed since it started stops, so that it does not answer from what that start builds or leaves (one index per
-    place and user); Settings says why. Read in the workspace: nothing is built or sent, and a session without an
-    engine is left as it is.
+    Before each page uses the AI engine, and before a dialog or a fragment is given it (:func:`running_engine`): an
+    engine whose index a start in another tab or session has changed since it started stops, so that it does not
+    answer from what that start builds or leaves (one index per place and user); Settings says why. Read in the
+    workspace: nothing is built or sent, and a session without an engine is left as it is. A look that fails stops
+    the engine too: its index is not known to be the one it started on.
     """
-    stop = getattr(st.session_state.get(ENGINE_KEY), "stop_if_index_changed", None)
+    engine = st.session_state.get(ENGINE_KEY)
+    stop = getattr(engine, "stop_if_index_changed", None)
     if callable(stop):
         try:
             stop()
-        # never expected (the manifest is read without raising): logged by its kind
+        # never expected (the engine catches what its look raises): logged by its kind, and the engine stops
         except Exception as exc:
-            logger.warning("The AI engine's index could not be checked (%s)", type(exc).__name__)
+            kind = type(exc).__name__
+            logger.warning(
+                "The AI engine's index could not be looked at (%s): the engine stops", kind
+            )
+            _stop(engine, INDEX_UNREADABLE)
 
 
 def _holds_anothers(scope: Any, found: Any, held: dict[str, Any]) -> bool:
@@ -185,15 +198,15 @@ def _same_class(found: type, current: type) -> bool:
 
 
 def _stop(engine: Any, reason: str) -> None:
-    """Stop an engine; one that fails to stop is dropped all the same (never keeping a user signed in)."""
+    """Stop an engine. One that fails to stop is logged by its kind: a session that drops it drops it all the same
+    (:func:`drop_ai_engine`: never keeping a user signed in), a look that stops it keeps it, stopped as far as it
+    could be (:func:`stop_engine_index_changed`)."""
     stop = getattr(engine, "stop", None)
     if callable(stop):
         try:
             stop(reason)
         except Exception as exc:
-            logger.warning(
-                "The AI engine did not stop cleanly (%s); it is dropped", type(exc).__name__
-            )
+            logger.warning("The AI engine did not stop cleanly (%s)", type(exc).__name__)
 
 
 __all__ = [
@@ -203,6 +216,8 @@ __all__ = [
     "ai_engine",
     "drop_ai_engine",
     "end_session",
+    "engine_model",
+    "running_engine",
     "services",
     "shared",
     "stop_engine_index_changed",

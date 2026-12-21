@@ -199,6 +199,41 @@ def test_an_engine_whose_index_another_tab_changed_stops_at_its_next_run(
     )
 
 
+def test_an_engine_whose_index_cannot_be_looked_at_stops_at_its_next_run(
+    signed_in: AppTest, tmp_path: Path
+) -> None:
+    """A look at the index that fails (never expected) kept the engine running on an index not known to be the one
+    it started on. The next run of any page stops it, and Settings says why and what to do."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    from manage.rag_manager import RAGManager
+    from manage.vectorstores import INDEX_UNREADABLE, DocumentIndex
+
+    manager = RAGManager(documents_dir=str(tmp_path / "documents"), provider="mistral")
+    manager.initialized = True
+    manager.confirm("mistral")
+    manager.llm = SimpleNamespace(config=SimpleNamespace(model_name="mistral-large-latest"))
+
+    def unreadable() -> None:
+        raise PermissionError("the manifest's folder")
+
+    manager.vector_store = DocumentIndex(SimpleNamespace(manifest=unreadable), embeddings=None)
+    manager.vector_store.answers_for = "the manifest its start left"
+    signed_in.session_state["rag_manager"] = manager
+    _visit(signed_in, "start")
+    stopped = signed_in.session_state["rag_manager"]
+    assert not stopped.initialized and stopped.stop_reason == INDEX_UNREADABLE
+    assert stopped.cloud_consent is True  # the confirmation still holds
+
+    _visit(signed_in, "settings")
+    assert any("Stopped" in badge for badge in _badges(signed_in.main))
+    assert _said(
+        signed_in,
+        f"The engine stopped because {INDEX_UNREADABLE}: it no longer answers. Initialise / reindex starts it "
+        "again on the documents selected here. If it stops again for this reason, ask a CohortStudio "
+        "administrator: the server's log names the error.",
+    )
+
+
 def _running_mistral(at: AppTest, tmp_path: Path):
     from types import SimpleNamespace
 

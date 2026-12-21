@@ -89,6 +89,8 @@ INDEX_BUSY = (
 )
 # why an engine running in one tab stopped: a start in another tab changed the index it answers from (Settings)
 INDEX_CHANGED = "its index was changed by a start in another tab or session"
+# why an engine stopped when its look at its index failed: the index is then not known to be the one it started on
+INDEX_UNREADABLE = "its index could not be looked at"
 # what a search of such an index says (IndexChanged), where its answer would have been shown: the engine itself
 # stops at its next look, and Settings then says why
 SEARCH_REFUSED = (
@@ -439,6 +441,7 @@ class BaseVectorIndex(ABC):
 __all__ = [
     "INDEX_BUSY",
     "INDEX_CHANGED",
+    "INDEX_UNREADABLE",
     "MANIFEST_NAME",
     "SEARCH_REFUSED",
     "BaseVectorIndex",

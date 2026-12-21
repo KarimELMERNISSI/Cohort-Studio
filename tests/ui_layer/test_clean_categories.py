@@ -79,6 +79,19 @@ def _app(frame: dict, other: dict | None = None, ai: dict | None = None) -> None
                 self.sent.append((column, list(values)))
                 return ai["proposals"], None
 
+            def stop_if_index_changed(self) -> bool:
+                """Its look at its index: it stops once a test has another tab's start change the index, at once
+                or once a given number of looks have still found it as it was."""
+                left = st.session_state.get("looks_before_the_change")
+                if left is not None:
+                    st.session_state["looks_before_the_change"] = left - 1
+                    changed = left <= 0
+                else:
+                    changed = bool(st.session_state.get("index_changed"))
+                if changed:
+                    self.initialized = False
+                return changed
+
         st.session_state["rag_manager"] = _Engine()
 
     from app_pages.clean_categories import render_categories
@@ -567,6 +580,54 @@ def test_the_ai_engine_proposes_after_a_preview_and_the_record_names_who_propose
 def test_no_ai_engine_no_request() -> None:
     at = _open({"sex": SEX})
     assert not [b for b in at.button if str(b.key).startswith("clean_ai_send::")]
+
+
+def test_an_engine_its_look_stops_is_neither_previewed_nor_sent() -> None:
+    """The dialog's reruns run no page, and so not the looks made before each page: the dialog takes the engine
+    through ui.services.running_engine, which looks at it first. An engine its look stops (its index changed by
+    another tab's start, its Ollama address withdrawn) is not previewed, and a Send after it stopped sends nothing.
+    Send looks again: an index changed after the box's look, in the same run, stops the engine before the request."""
+    frame = {"sex": ["Female"] * 40 + ["Male"] * 40 + ["Femme"] * 6}
+    ai = {"provider": "anthropic", "base_url": None, "recipients": ["anthropic"], "proposals": []}
+
+    at = _open(frame, ai=ai)
+    popover = "clean_ai_open::" + str(_one(at.button, "clean_map::").key).split("::", 1)[1]
+    # another tab's start changed the index, then the box is opened
+    at.session_state["index_changed"] = True
+    at.session_state[popover] = True
+    at.run()
+    _ok(at)
+    assert not at.session_state["rag_manager"].initialized
+    assert not any(c.value.startswith("Send to") for c in at.caption)
+    assert not [b for b in at.button if str(b.key).startswith("clean_ai_send::")]
+
+    at = _open(frame, ai=ai)  # previewed while the engine runs; the index changed before Send
+    popover = "clean_ai_open::" + str(_one(at.button, "clean_map::").key).split("::", 1)[1]
+    at.session_state[popover] = True
+    at.run()
+    _ok(at)
+    send = _one(at.button, "clean_ai_send::")
+    at.session_state["index_changed"] = True
+    send.click().run()
+    _ok(at)
+    engine = at.session_state["rag_manager"]
+    assert engine.sent == [] and not engine.initialized
+
+    # previewed; in Send's run, the index changes between the box's look and the request's own
+    at = _open(frame, ai=ai)
+    popover = "clean_ai_open::" + str(_one(at.button, "clean_map::").key).split("::", 1)[1]
+    at.session_state[popover] = True
+    at.run()
+    _ok(at)
+    send = _one(at.button, "clean_ai_send::")
+    at.session_state["looks_before_the_change"] = 1
+    send.click().run()
+    _ok(at)
+    engine = at.session_state["rag_manager"]
+    assert engine.sent == [] and not engine.initialized
+    # two looks in Send's run, the box's and then the request's, whose look stopped the engine: another look added
+    # before the request would stop it first, and this session would no longer pin the request's own
+    assert at.session_state["looks_before_the_change"] == -1
 
 
 def test_each_edit_of_the_table_is_read_once_and_a_later_one_wins() -> None:

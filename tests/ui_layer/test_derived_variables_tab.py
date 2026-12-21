@@ -188,6 +188,26 @@ def test_without_the_ai_engine_the_search_says_how_to_start_it(data_root: Path) 
     assert at.button(key="derived_find").disabled
 
 
+class _EngineWhoseIndexChanged(_Engine):
+    """A running engine whose index another tab's start has changed since it started: its look stops it."""
+
+    def stop_if_index_changed(self) -> bool:
+        self.initialized = False
+        return True
+
+
+def test_an_engine_its_look_stops_is_not_given_to_the_search(data_root: Path) -> None:
+    """The search runs in a fragment, whose reruns run no page, and so not the looks made before each page: it takes
+    the engine through ui.services.running_engine, which looks at it first. An engine its look stops (its index
+    changed by another tab's start, its Ollama address withdrawn) is not given, and is sent nothing."""
+    at = AppTest.from_function(_tab_script, default_timeout=120)
+    engine = _EngineWhoseIndexChanged()
+    at.session_state["rag_manager"] = engine
+    at.run()
+    _ok(at)
+    assert not engine.initialized and at.button(key="derived_find").disabled and engine.sent == []
+
+
 def test_the_ai_engine_proposes_the_whole_list_and_the_ones_that_agree_are_added_at_once(
     data_root: Path,
 ) -> None:
