@@ -81,7 +81,8 @@ class IndexChanged(VectorStoreError):
     or session rebuilt it, is rebuilding it or left it half-way. The search gives nothing of it."""
 
 
-# what a start refused for that reason says: before it touches the engine that runs, or at its decision
+# what a start refused for that reason says, at its first look at the place: before it touches anything, the
+# engine that runs included
 INDEX_BUSY = (
     "Another start of yours, in another tab or session, is building this index: wait until it ends, then "
     "Initialise / reindex."
@@ -305,7 +306,7 @@ def index_matches(manifest: IndexManifest | None, documents: Iterable[DocumentSt
 def build_lock(place: Path) -> threading.Lock:
     """
     The lock of one place's index: its folder, an engine's in the workspace or a Qdrant server's. A start holds it
-    from its decision to reuse the index until its build ends (``DocumentIndex.building``).
+    from its first look at the place to the end of its build (:class:`PlaceHold`).
 
     The lock is shared by the sessions of this process, and Streamlit runs every tab of every user in one process:
     two starts of one place at once, from two tabs, are kept apart. Two server processes over one data root are
@@ -320,9 +321,45 @@ def build_lock(place: Path) -> threading.Lock:
 
 
 def being_built(place: Path) -> bool:
-    """Whether a start holds the lock of this place's index now; the lock is read, never taken (a start's first
-    look; Settings)."""
+    """Whether a start holds the lock of this place's index now; the lock is read, never taken (Settings)."""
     return build_lock(place).locked()
+
+
+class PlaceHold:
+    """
+    One start's hold of a place's index (:func:`build_lock`), from its first look at the place to the end of its
+    build: taken without waiting, and let go once, however the start ends.
+
+    What the start decides and builds under it, the index and its manifest, no other start of the place changes
+    meanwhile, in this process; and a start stops the engine that runs in its own tab only once it holds the place,
+    so that a refused start leaves that engine as it was. A build is given the hold of its start, and refuses one
+    that is not of its place or no longer held (``DocumentIndex.build``). A caller that holds the place passes its
+    hold: a build given none holds its place itself, and is refused while any hold, its caller's own included, holds
+    it.
+    """
+
+    def __init__(self, place: Path) -> None:
+        """The place held for one start; :class:`IndexBusy`, and nothing held, while another start holds it."""
+        self._lock = build_lock(place)
+        if not self._lock.acquire(blocking=False):
+            raise IndexBusy(INDEX_BUSY)
+        self._held = True
+
+    def holds(self, place: Path) -> bool:
+        """Whether this hold is held now, and of ``place`` (one place however its folder is written)."""
+        return self._held and build_lock(place) is self._lock
+
+    def release(self) -> None:
+        """Let the place go; once, a second call does nothing."""
+        if self._held:
+            self._held = False
+            self._lock.release()
+
+    def __enter__(self) -> PlaceHold:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.release()
 
 
 class BaseVectorIndex(ABC):
@@ -412,6 +449,7 @@ __all__ = [
     "IndexChanged",
     "IndexManifest",
     "Mismatch",
+    "PlaceHold",
     "VectorEngine",
     "VectorStoreError",
     "being_built",

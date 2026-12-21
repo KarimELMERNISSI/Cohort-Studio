@@ -27,6 +27,7 @@ from manage.vectorstores import (
     IndexManifest,
     MachineProfile,
     Mismatch,
+    PlaceHold,
     VectorEngine,
     VectorStoreError,
     being_built,
@@ -525,25 +526,29 @@ def test_a_build_given_names_for_its_documents_sends_nothing(index: DocumentInde
 
 
 def test_a_place_is_held_by_one_start_at_a_time(index: DocumentIndex) -> None:
-    """A start holds its place from its decision to the end of its build: another start of the place, through
-    another DocumentIndex over it (another tab's), is refused at once; a start's first look reads the lock without
-    taking it; the place is let go however the start ends, cut short by Streamlit included."""
+    """A start holds its place to the end of its build: another start of the place, through another DocumentIndex
+    over it (another tab's), is refused at once; Settings reads the lock without taking it; the place is let go once,
+    however the start ends, cut short by Streamlit included."""
     place = index.backend.manifest_dir
     other = DocumentIndex(index.backend, WordHashEmbeddings())
-    with index.building():
+    with index.building() as hold:
         assert being_built(place) and being_built(place / "x" / "..")  # one place, however it is written
+        assert hold.holds(place) and hold.holds(place / "x" / "..")
         if os.name == "nt":  # a Windows folder whatever the case of its letters
-            assert being_built(Path(str(place).upper()))
+            assert being_built(Path(str(place).upper())) and hold.holds(Path(str(place).upper()))
         with pytest.raises(IndexBusy, match="in another tab or session, is building this index"):
             with other.building():
                 pytest.fail("a second start of the place ran")
-        assert being_built(place)  # the refusal does not let the first start's hold go
+        assert being_built(place) and hold.holds(place)  # the refusal does not let the first start's hold go
         # the lock of the place is not that of a file in it: the build can still read a file of the place and
         # write it again under the file's own lock
         held_for_a_file = path_lock(Path(os.path.normcase(os.path.abspath(place))) / "manifest.json")
         assert held_for_a_file.acquire(blocking=False)
         held_for_a_file.release()
-    assert not being_built(place)
+    assert not being_built(place) and not hold.holds(place)
+    with other.building() as later:
+        hold.release()  # let go once: a second time does not let a later start's hold go
+        assert being_built(place) and later.holds(place)
 
     def cut_short() -> None:  # a start that Streamlit cuts short while it holds its place
         with index.building():
@@ -554,6 +559,32 @@ def test_a_place_is_held_by_one_start_at_a_time(index: DocumentIndex) -> None:
     with other.building():  # let go after the cut
         assert being_built(place)
     assert not being_built(place)
+
+
+def test_a_build_runs_only_under_a_hold_of_its_place(index: DocumentIndex, tmp_path: Path) -> None:
+    """A build ran whether or not its start held the place: a later caller that took no hold (the runners, the
+    study assistant) could build beside another start's build. A build is given its start's hold, and refuses one of
+    another place, or one let go, before anything is sent; without one it holds its place for its own length, and is
+    refused while another start holds it."""
+    built = index.build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))
+    place = index.backend.manifest_dir
+    assert not being_built(place)  # it held its place for its length only
+    embeddings = WordHashEmbeddings()
+    other = DocumentIndex(index.backend, embeddings)
+    with PlaceHold(tmp_path / "another place") as elsewhere:
+        with pytest.raises(ValueError, match="a hold of this index's place"):
+            other.build(PROTOCOL, embedding_label="fake:words", hold=elsewhere)
+    with pytest.raises(ValueError, match="a hold of this index's place"):
+        other.build(PROTOCOL, embedding_label="fake:words", hold=elsewhere)  # let go
+    with index.building():  # another start holds the place
+        with pytest.raises(IndexBusy):
+            other.build(PROTOCOL, embedding_label="fake:words")
+    assert embeddings.calls == 0 and index.manifest == built and index.count() == 2
+
+    with other.building() as hold:  # a start's hold, given to its build and kept after it
+        other.build(PROTOCOL, embedding_label="fake:words", hold=hold)
+        assert hold.holds(place)
+    assert not being_built(place) and index.count() == len(PROTOCOL)
 
 
 class Asked(WordHashEmbeddings):

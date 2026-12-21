@@ -5,7 +5,6 @@ its end from the documents of that start as they are now, and no other."""
 import json
 import os
 import threading
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -679,29 +678,96 @@ def test_a_start_of_an_index_another_start_is_building_is_refused_and_changes_no
 
 
 @ENGINES
-@pytest.mark.parametrize(
-    ("reuse", "files"),
-    [(False, ["kidney.pdf", "bmi.pdf"]), (True, ["kidney.pdf"])],
-    ids=["rebuilding", "reusing"],
-)
-def test_a_start_that_finds_the_index_taken_at_its_decision_is_refused_there(
-    manager, engine: str, reuse: bool, files: list[str], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("reuse", [True, False], ids=["reusing", "rebuilding"])
+def test_a_start_holds_its_place_from_its_first_look(
+    manager, engine: str, reuse: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Another start can take the index between a start's first look and its decision: the lock is taken at the
-    decision, so this start is refused there too, a start that would reuse the index as well (the index it would
-    reuse may be the one the other start is emptying). Its engine is off by then (a start drops it before it reads
-    the documents), but nothing is embedded and the index and its manifest stay as they were."""
+    """A start took its place only at its decision, once it had stopped its tab's engine and read its documents. A
+    start in another tab, reading its own documents at that moment, held nothing yet: this one went ahead, and its
+    engine then answered from the index the other start rebuilt, or it was refused at its decision, its engine already
+    stopped. A start holds its place from its first look: one clicked while another reads its documents is refused at
+    once, and its tab's engine runs on."""
+    monkeypatch.setitem(TEXTS, "protocol.pdf", PROTOCOL)
+    _put(manager, "protocol.pdf")
     ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"])
     assert ok, message
-    built, calls = manager.vector_store.manifest, manager.embeddings_used.calls
-    place = Path(dp.get_vectors_dir()) / engine
-    monkeypatch.setattr(rm, "being_built", lambda folder: False)  # the first look found it free
+    other = rm.RAGManager(documents_dir=manager.documents_dir, provider="ollama")
+    reading, go_on = threading.Event(), threading.Event()
+    load = FakeLoader.load_single_pdf
 
-    with build_lock(place):
-        ok, message = _init(manager, engine, reuse=reuse, files=files)
-    assert (ok, message) == (False, INDEX_BUSY)
-    assert not manager.initialized and manager.embeddings_used.calls == calls
-    assert IndexManifest.load(place) == built and not being_built(place)
+    def read_in_the_other_tab(loader: FakeLoader, path: str | Path) -> list[Document]:
+        if threading.current_thread() is not threading.main_thread():
+            reading.set()
+            assert go_on.wait(timeout=30), "the test did not let the other start go on"
+        return load(loader, path)
+
+    monkeypatch.setattr(FakeLoader, "load_single_pdf", read_in_the_other_tab)
+    ended: list[tuple[bool, str]] = []
+    both = ["kidney.pdf", "protocol.pdf"]
+
+    def in_the_other_tab() -> None:
+        ended.append(_init(other, engine, reuse=False, files=both))
+
+    first = threading.Thread(target=in_the_other_tab)
+    first.start()
+    try:
+        assert reading.wait(timeout=30), "the other start did not reach its documents"
+        calls = manager.embeddings_used.calls
+        files = ["kidney.pdf"] if reuse else ["kidney.pdf", "bmi.pdf"]
+        assert _init(manager, engine, reuse=reuse, files=files) == (False, INDEX_BUSY)
+        # its tab's engine runs on, unchanged, and nothing was sent
+        assert manager.initialized and manager.embeddings_used.calls == calls
+    finally:
+        go_on.set()
+        first.join(timeout=60)
+    assert ended and ended[0][0], ended
+    # the other start rebuilt the index: this tab's engine stops at its next look
+    assert manager.stop_if_index_changed()
+
+
+def test_an_index_is_decided_only_while_its_place_is_held(manager) -> None:
+    """The decision to reuse the index and its build are one step of the start, given the start's hold: one that is
+    not, or no longer, held is refused before the index is read, an index the start would reuse as it is included."""
+    backend = rm.open_index("lancedb", base_dir=Path(dp.get_vectors_dir()))
+    index = rm.DocumentIndex(backend, manager.embeddings_used)
+    with rm.PlaceHold(backend.manifest_dir) as hold:
+        pass
+    # the decision's own refusal, not the build's
+    decided = "held until the index is decided and built"
+    with pytest.raises(ValueError, match=decided):
+        rm._reuse_or_build(
+            index,
+            hold,
+            [],
+            [],
+            engine="lancedb",
+            label="ollama:nomic-embed-text:latest",
+            reuse=True,
+            cloud=False,
+            progress_callback=None,
+        )
+    assert manager.embeddings_used.calls == 0 and not backend.exists()
+
+    ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    index = manager.vector_store
+    built, sent = index.manifest, manager.embeddings_used.calls
+    with rm.PlaceHold(index.backend.manifest_dir) as hold:
+        pass
+    # an index the start would reuse as it is: no build, whose own check would refuse it otherwise
+    with pytest.raises(ValueError, match=decided):
+        rm._reuse_or_build(
+            index,
+            hold,
+            [],
+            built.stamps,
+            engine="lancedb",
+            label=built.embedding,
+            reuse=True,
+            cloud=False,
+            progress_callback=None,
+        )
+    assert manager.embeddings_used.calls == sent and index.manifest == built
 
 
 @ENGINES
@@ -736,22 +802,33 @@ def test_a_start_decides_to_reuse_the_index_while_it_holds_it(
 
 @ENGINES
 @pytest.mark.parametrize(
-    "cut", [None, False, True], ids=["built", "provider fails", "run cut short"]
+    "ends", ["built", "no text read", "no documents folder", "provider fails", "run cut short"]
 )
 def test_a_start_lets_the_index_go_however_it_ends(
-    manager, engine: str, cut: bool | None, monkeypatch: pytest.MonkeyPatch
+    manager, engine: str, ends: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A start holds the index from its decision to the end of its build, and lets it go when it ends: built, failed
-    half-way, or cut short by Streamlit (not an Exception). Held after one of them, no start of that place could run
-    again before the server's restart."""
+    """A start holds the index from its first look to the end of its build, and lets it go when it ends: built,
+    stopped before it builds (its documents hold no text, its library's folder is missing), failed half-way, or cut
+    short by Streamlit (not an Exception). Held after one of them, no start of that place could run again before the
+    server's restart."""
     monkeypatch.setitem(TEXTS, "protocol.pdf", PROTOCOL)
     _put(manager, "protocol.pdf")
     place = Path(dp.get_vectors_dir()) / engine
-    if cut is None:
+    if ends == "built":
         ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"])
         assert ok, message
+    elif ends == "no text read":
+        _put(manager, "scan.pdf")  # a scan of pages: no text
+        ok, message = _init(manager, engine, reuse=False, files=["scan.pdf"])
+        assert not ok and message.startswith("No text could be read"), message
+    elif ends == "no documents folder":
+        library = manager.documents_dir
+        manager.documents_dir = str(Path(library, "not there yet"))
+        ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"])
+        assert not ok and "created. Please add PDF files." in message, message
+        manager.documents_dir = library
     else:
-        _stops_half_way(manager, engine, monkeypatch, cut=cut)
+        _stops_half_way(manager, engine, monkeypatch, cut=ends == "run cut short")
     assert not being_built(place)
     ok, message = _init(manager, engine, reuse=True, files=["kidney.pdf"])
     assert ok, message
@@ -966,15 +1043,13 @@ def test_an_engine_keeps_the_manifest_its_own_start_left(
             fired[0] = _init(other, engine, reuse=False, files=["kidney.pdf", "protocol.pdf"])
 
     if when == "the place is let go":
-        building = rm.DocumentIndex.building
 
-        @contextmanager
-        def then_another_tab(index):
-            with building(index):
-                yield
-            another_tab()
+        class ThenAnotherTab(rm.PlaceHold):
+            def release(self) -> None:
+                super().release()
+                another_tab()
 
-        monkeypatch.setattr(rm.DocumentIndex, "building", then_another_tab)
+        monkeypatch.setattr(rm, "PlaceHold", ThenAnotherTab)
     else:
 
         def read_by_the_chat_model(self, texts, dataset_columns=None):

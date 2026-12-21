@@ -16,7 +16,7 @@ from __future__ import annotations
 import hashlib
 import time
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any
 
 import numpy as np
@@ -30,17 +30,15 @@ from pydantic import ConfigDict
 from core.workspace import file_name_of
 
 from .base import (
-    INDEX_BUSY,
     SEARCH_REFUSED,
     BaseVectorIndex,
     ChunkRow,
     DocumentStamp,
     Hit,
-    IndexBusy,
     IndexChanged,
     IndexManifest,
+    PlaceHold,
     VectorStoreError,
-    build_lock,
 )
 
 ProgressCallback = Callable[[int, int], None]  # (chunks done, chunks total)
@@ -132,22 +130,19 @@ class DocumentIndex:
     # ------------------------------------------------------------------ building
 
     @contextmanager
-    def building(self) -> Iterator[None]:
+    def building(self) -> Iterator[PlaceHold]:
         """
-        Hold this place's index for one start, from its decision to reuse the index to the end of its build
-        (:func:`~manage.vectorstores.base.build_lock`). While another start holds it, this one is refused at once
-        with :class:`~manage.vectorstores.base.IndexBusy`, and changes neither the index nor its manifest.
+        Hold this place's index for one start (:class:`~manage.vectorstores.base.PlaceHold`), and give the hold.
+        While another start holds it, this one is refused at once with
+        :class:`~manage.vectorstores.base.IndexBusy`, and changes neither the index nor its manifest. The engine
+        takes its hold at its first look at the place instead, before it has made this index.
 
-        The decision is held too: read while another start empties the index, a manifest still whole would be
-        reused. The lock is let go however the start ends, a failure or Streamlit stopping the run included.
+        A start's decision to reuse the index is held too: read while another start empties the index, a manifest
+        still whole would be reused. The place is let go however the start ends, a failure or Streamlit stopping the
+        run included.
         """
-        lock = build_lock(self.backend.manifest_dir)
-        if not lock.acquire(blocking=False):
-            raise IndexBusy(INDEX_BUSY)
-        try:
-            yield
-        finally:
-            lock.release()
+        with PlaceHold(self.backend.manifest_dir) as hold:
+            yield hold
 
     def _embed(self, texts: list[str], retries: int, first: int) -> list[list[float]]:
         last: Exception | None = None
@@ -173,7 +168,8 @@ class DocumentIndex:
         A start reuses an index on the word of its manifest. So the earlier manifest stops naming its documents
         before the index is emptied, and the new one names them only once every chunk is stored (:meth:`build`): a
         build that fails or is cut short in between leaves an index that no start reuses, whatever it then holds.
-        This holds for one build of a place at a time, which :meth:`building` keeps within one server process.
+        This holds for one build of a place at a time, which a hold of the place keeps within one server process: no
+        build runs outside one (:meth:`build`).
 
         The manifest is kept, not deleted, because it says where the index is: on a Qdrant server it is this
         workspace's word that it built a collection there (``QdrantIndex`` reads it to find an index an earlier
@@ -207,6 +203,7 @@ class DocumentIndex:
         pause: float = 0.0,
         retries: int = 3,
         progress: ProgressCallback | None = None,
+        hold: PlaceHold | None = None,
     ) -> IndexManifest:
         """
         Embed every chunk and replace the index; returns (and stores) the manifest.
@@ -215,11 +212,32 @@ class DocumentIndex:
         them once the last chunk is stored, and reads unfinished until then (:meth:`_start_over`). Without them
         the manifest names no document, and no start reuses the index for a selection. A build that fails before
         its first chunks are embedded changes nothing: the earlier index and its manifest stay whole.
+
+        ``hold`` is the hold of the start that builds, which must hold this place until the build ends: one of
+        another place, or let go, is refused before anything is sent. Without one the build holds its place for its
+        own length, and is refused with IndexBusy while another start holds it. No build runs outside a hold of its
+        place, so two builds of one place never run at once in this process.
         """
         # worked out before the first chunk is embedded: an argument that is not a list of stamps sends nothing
         stamps = tuple(sorted(documents))
         if not all(isinstance(stamp, DocumentStamp) for stamp in stamps):
             raise TypeError("documents: one DocumentStamp per document the chunks come from")
+        with self.building() if hold is None else nullcontext(hold) as held:
+            if not held.holds(self.backend.manifest_dir):
+                raise ValueError("hold: a hold of this index's place, held until the build ends")
+            return self._fill(chunks, embedding_label, stamps, batch_size, pause, retries, progress)
+
+    def _fill(
+        self,
+        chunks: Sequence[Document],
+        embedding_label: str,
+        stamps: tuple[DocumentStamp, ...],
+        batch_size: int,
+        pause: float,
+        retries: int,
+        progress: ProgressCallback | None,
+    ) -> IndexManifest:
+        """The body of :meth:`build`, while its place is held."""
         names = tuple(sorted({stamp.name for stamp in stamps}))
         total = len(chunks)
         dim: int | None = None

@@ -295,6 +295,52 @@ def test_a_refused_start_leaves_the_running_engine_as_it_was(monkeypatch, tmp_pa
     assert manager.withdraw_consent("gemini") is True
 
 
+def _state(manager: rm.RAGManager) -> dict[str, object]:
+    """What an engine says it is: each plain value as it is, each set, list or dict as a copy of what it holds, any
+    other object (a chat model, the index) by its identity."""
+    state: dict[str, object] = {}
+    for name, value in vars(manager).items():
+        if isinstance(value, (str, int, float, bool, type(None), tuple, frozenset)):
+            state[name] = value
+        elif isinstance(value, (set, list, dict)):
+            state[name] = value.copy()
+        else:
+            state[name] = id(value)
+    return state
+
+
+def test_a_start_refused_while_another_holds_the_index_leaves_the_running_engine_as_it_was(
+    monkeypatch, tmp_path, caplog
+) -> None:
+    """A start of an index that another tab's start holds is refused at its first look at it, before it touches
+    anything: the engine that runs keeps its provider, its recipients, its connections and why it stopped, and the
+    record has no line of a start that never ran. All of it is set further down, under the hold: a line moved above
+    it would relabel the running engine (a withdrawal of its real provider would then miss it), forget why an
+    engine stopped, or record a start that never ran."""
+    import logging
+
+    from utils.logging_config import AUDIT_LOGGER
+
+    manager = _engine(monkeypatch, tmp_path, "gemini")
+    place = manager.vector_store.backend.manifest_dir
+    manager.confirm("openai")  # the switch passes every check before the index
+    before = _state(manager)
+    with caplog.at_level(logging.INFO, logger=AUDIT_LOGGER), rm.PlaceHold(place):  # another tab's start
+        caplog.clear()  # the record so far: the confirmation and the running engine's own start
+        assert _start(manager, "openai") == (False, rm.INDEX_BUSY)
+    assert _state(manager) == before
+    assert [r for r in caplog.records if r.name == AUDIT_LOGGER] == []
+    assert manager.provider == "gemini" and manager.recipients() == {"gemini"}
+    assert manager.withdraw_consent("gemini") is True  # its own provider withdrawn: the engine stops
+
+    stopped = manager.stop_reason
+    assert stopped and not manager.initialized
+    before = _state(manager)
+    with rm.PlaceHold(place):
+        assert _start(manager, "openai") == (False, rm.INDEX_BUSY)
+    assert _state(manager) == before and manager.stop_reason == stopped  # Settings still says why it stopped
+
+
 def test_a_failed_or_interrupted_start_keeps_no_connection(monkeypatch, tmp_path) -> None:
     manager = _engine(monkeypatch, tmp_path, "gemini")
 

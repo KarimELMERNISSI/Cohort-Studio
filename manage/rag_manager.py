@@ -13,7 +13,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
 import pandas as pd
@@ -115,11 +115,13 @@ try:
         INDEX_CHANGED,
         DocumentIndex,
         DocumentStamp,
+        IndexBusy,
+        IndexManifest,
         Mismatch,
+        PlaceHold,
         VectorEngine,
         VectorStoreError,
         VectorStoreSettings,
-        being_built,
         embedding_label,
         index_mismatch,
         open_index,
@@ -183,6 +185,65 @@ def _rebuild_said(engine: str, existing: bool, renamed: bool, differs: Mismatch 
     if differs == Mismatch.ALTERED:
         return f"The {engine} index no longer holds the number of chunks its build stored: rebuilding it..."
     return f"The documents changed since the {engine} index was built: rebuilding it..."
+
+
+def _reuse_or_build(
+    index: DocumentIndex,
+    hold: PlaceHold,
+    texts: Sequence[Document],
+    read: Sequence[DocumentStamp],
+    *,
+    engine: str,
+    label: str,
+    reuse: bool,
+    cloud: bool,
+    progress_callback: Callable[[int, str], None] | None,
+) -> IndexManifest:
+    """
+    The index a start answers from, decided and then reused or built from ``texts`` while ``hold`` holds its place
+    (refused otherwise, before anything is read or sent). Returns its manifest as the start leaves it, read before
+    another start can take the place, and never None: read back, as the looks read it, or as this start found or
+    wrote it if the read gives none. The engine answers from that index; each search refuses it once another start
+    changes it, and the engine stops at its next look (``RAGManager.stop_if_index_changed``).
+    """
+    backend = index.backend
+    if not hold.holds(backend.manifest_dir):
+        raise ValueError("hold: a hold of this index's place, held until the index is decided and built")
+    # the chunks the index holds now, counted only where a start may reuse it: None where it may not ("Reuse the
+    # existing index" turned off) or where there is no index, and the start then builds
+    held = index.count() if reuse and backend.exists() else None
+    existing = bool(held)
+    # an index an earlier version built on a server under the account's name, with the paths of the PDFs: never
+    # reused, and its rebuild deletes it
+    renamed = bool(getattr(backend, "named_after_account", False))
+    # an index is reused only when it was built, to its end, from the documents of this start as they are now (their
+    # names, sizes and dates), and still holds as many chunks as that build stored. Any other is rebuilt: a document
+    # added, removed or replaced, another selection, an index that an earlier start left half-way (its chunks may be
+    # those of a document set aside since), one built before the sizes and dates were kept, one emptied, cut or added
+    # to since
+    differs = index_mismatch(index.manifest, read, held=held)
+    if existing and not renamed and differs is None:
+        if progress_callback:
+            progress_callback(60, f"Loading the existing {engine} index...")
+        left = index.check_compatible(label)
+    else:
+        if progress_callback:
+            progress_callback(60, _rebuild_said(engine, existing, renamed, differs))
+
+        def _embedding_progress(done: int, total: int) -> None:
+            if progress_callback:
+                progress_callback(60 + int(30 * done / max(total, 1)), f"Embedding chunks {done}/{total}...")
+
+        left = index.build(
+            texts,
+            embedding_label=label,
+            documents=read,
+            batch_size=8 if cloud else 16,  # cloud embedding APIs rate-limit bursts
+            pause=0.5 if cloud else 0.0,
+            progress=_embedding_progress,
+            hold=hold,
+        )
+    return index.manifest or left
 
 
 class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
@@ -556,6 +617,33 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
                 }
             }
 
+    def _read_library(
+        self, selected_files: Sequence[str] | None, progress_callback: Callable[[int, str], None] | None
+    ) -> tuple[list[Document], list[DocumentStamp]] | str:
+        """
+        The pages a start indexes, and each document that gave text as it was when it was read (what the index is
+        built from, and reused for); or why the start stops, a sentence for the page. The selection alone, whatever it
+        holds; without one, every PDF of the library's folder.
+        """
+        if progress_callback:
+            progress_callback(10, "Loading documents...")
+        if not os.path.exists(self.documents_dir):
+            os.makedirs(self.documents_dir)
+            return f"Documents directory '{self.documents_dir}' created. Please add PDF files."
+        loader = PDFDocumentLoader(self.documents_dir)
+        documents, read = _read_pdfs(loader, _pdfs_to_read(self.documents_dir, selected_files))
+        if documents:
+            return documents, read
+        if selected_files is not None:  # none of them was found, or none holds text (a scan of its pages)
+            return (
+                "No text could be read from the selected documents: under Document library, select or add a PDF "
+                "that holds text, then Initialise / reindex."
+            )
+        return (
+            "Your document library holds no PDF with text: add one under Document library > Add literature (PDF), "
+            "then Initialise / reindex."
+        )
+
     def initialize_system(
         self,
         model_name=None,
@@ -693,9 +781,7 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
             return False, f"{provider_clean.capitalize()} API Key is required."
         if separate_embeddings and embed_provider in cloud_providers() and not embed_key:
             return False, f"{embed_provider.capitalize()} API Key is required for the embeddings."
-        # the index's place, opened without a request (no connection is made, no file of the index is read): a start
-        # of a place that another start is building is refused here, and leaves the engine that runs as it is. The
-        # lock itself is taken at the decision, below: a start that takes it in between refuses this one there
+        # the index's place, opened without a request (no connection is made, no file of the index is read)
         try:
             backend = open_index(
                 engine,
@@ -708,119 +794,82 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
             return False, redact_secrets(str(e))
         except Exception as e:  # a provider's error can quote the key it refused
             return False, redact_secrets(f"Vector database error ({engine}): {e}")
-        if being_built(backend.manifest_dir):
-            return False, INDEX_BUSY
-
-        # The engine is rebuilt from here. The previous connections go first, and a failure or an interruption keeps
-        # none (Streamlit's rerun is a BaseException): connections are held only by an engine that runs, under the
-        # providers it was started with, so a withdrawn confirmation always finds and stops them. Why an
-        # earlier engine was stopped goes with it: a start that fails from here leaves an engine that is off
-        # for the reason that start gives, not for the older one (a refusal, above, changes nothing).
-        self._drop_connections()
-        self.stop_reason = None
-        self.provider, self.base_url, self.embedding_provider = provider_clean, base_url, embed_provider
-        self.embedding_base_url = own_embedding_url
-        self.model_name, self.embedding_model = model_name, embedding_model
-        self.model_remote_host = remote
-        self.qdrant_url = store_url
         succeeded = False
+        # one start of a place at a time, from its first look at the place to the end of its build: a start of a
+        # place that another start holds is refused here, before it touches anything, the engine that runs included
         try:
-            # 1. Load Documents using native PDFDocumentLoader
-            if progress_callback: progress_callback(10, "Loading documents...")
-            if not os.path.exists(self.documents_dir):
-                os.makedirs(self.documents_dir)
-                return False, f"Documents directory '{self.documents_dir}' created. Please add PDF files."
+            hold = PlaceHold(backend.manifest_dir)
+        except IndexBusy:
+            return False, INDEX_BUSY
+        # nothing between the hold and its `with`: a line that raised there would keep the place held until the
+        # server restarts
+        try:
+            # the place is let go however the start ends, a failure or Streamlit stopping the run included; the
+            # chat model's first answer (the global context, below) is waited for after it
+            with hold:
+                # The engine is rebuilt from here. The previous connections go first, and a failure or an
+                # interruption keeps none (Streamlit's rerun is a BaseException): connections are held only by an
+                # engine that runs, under the providers it was started with, so a withdrawn confirmation always finds
+                # and stops them. Why an earlier engine was stopped goes with it: a start that fails from here leaves
+                # an engine that is off for the reason that start gives, not for the older one (a refusal, above,
+                # changes nothing).
+                self._drop_connections()
+                self.stop_reason = None
+                self.provider, self.base_url, self.embedding_provider = provider_clean, base_url, embed_provider
+                self.embedding_base_url = own_embedding_url
+                self.model_name, self.embedding_model = model_name, embedding_model
+                self.model_remote_host = remote
+                self.qdrant_url = store_url
 
-            loader = PDFDocumentLoader(self.documents_dir)
-            # the selection alone, whatever it holds; without one, every PDF of the library's folder. ``read`` is
-            # each document that gave text, as it was when it was read: what the index is built from, and reused for
-            documents, read = _read_pdfs(loader, _pdfs_to_read(self.documents_dir, selected_files))
+                # 1. Load Documents using native PDFDocumentLoader
+                found = self._read_library(selected_files, progress_callback)
+                if isinstance(found, str):
+                    return False, found
+                documents, read = found
 
-            if not documents:
-                if selected_files is not None:  # none of them was found, or none holds text (a scan of its pages)
-                    return False, (
-                        "No text could be read from the selected documents: under Document library, select or add "
-                        "a PDF that holds text, then Initialise / reindex."
+                # 2. Split Text
+                if progress_callback: progress_callback(30, "Splitting text...")
+                text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
+                texts = text_splitter.split_documents(documents)
+
+                # 3. Create Connectors (Embeddings & LLM)
+                if progress_callback: progress_callback(50, "Initializing connectors & embeddings...")
+                if needed:  # from here, data may be sent to them: the documents to embed, then the chat
+                    _record(
+                        "AI engine starting for the account %s; data may be sent to: %s",
+                        self._account(account),
+                        needed,
                     )
-                return False, (
-                    "Your document library holds no PDF with text: add one under Document library > Add literature "
-                    "(PDF), then Initialise / reindex."
+                self.llm, embeddings = ConnectorFactory.create_connectors(
+                    provider=provider_clean,
+                    model_name=model_name,
+                    embedding_model=embedding_model,
+                    api_key=effective_key,
+                    base_url=base_url,
+                    temperature=temperature,
+                    embedding_provider=embed_provider if separate_embeddings else None,
+                    embedding_api_key=embed_key if separate_embeddings else None,
+                    embedding_base_url=embedding_base_url if separate_embeddings else None,
                 )
 
-            # 2. Split Text
-            if progress_callback: progress_callback(30, "Splitting text...")
-            text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
-            texts = text_splitter.split_documents(documents)
-
-            # 3. Create Connectors (Embeddings & LLM)
-            if progress_callback: progress_callback(50, "Initializing connectors & embeddings...")
-            if needed:  # from here, data may be sent to them: the documents to embed, then the chat
-                _record(
-                    "AI engine starting for the account %s; data may be sent to: %s", self._account(account), needed
-                )
-            self.llm, embeddings = ConnectorFactory.create_connectors(
-                provider=provider_clean,
-                model_name=model_name,
-                embedding_model=embedding_model,
-                api_key=effective_key,
-                base_url=base_url,
-                temperature=temperature,
-                embedding_provider=embed_provider if separate_embeddings else None,
-                embedding_api_key=embed_key if separate_embeddings else None,
-                embedding_base_url=embedding_base_url if separate_embeddings else None,
-            )
-            
-            # 4. Vector database (engine-agnostic: manage.vectorstores), chosen and opened above
-            label = embedding_label(embed_provider, embedding_model)
-            try:
+                # 4. Vector database (engine-agnostic: manage.vectorstores), chosen and opened above
                 index = DocumentIndex(backend, embeddings)
-                # one start of a place at a time, from its decision to the end of its build: a start of the same
-                # place in another tab is refused (IndexBusy, a VectorStoreError) and changes nothing
-                with index.building():
-                    # the chunks the index holds now, counted only where a start may reuse it: None where it may not
-                    # ("Reuse the existing index" turned off) or where there is no index, and the start then builds
-                    held = index.count() if use_existing_db and backend.exists() else None
-                    existing = bool(held)
-                    # an index an earlier version built on a server under the account's name, with the paths of the
-                    # PDFs: never reused, and its rebuild deletes it
-                    renamed = bool(getattr(backend, "named_after_account", False))
-                    # an index is reused only when it was built, to its end, from the documents of this start as they
-                    # are now (their names, sizes and dates), and still holds as many chunks as that build stored. Any
-                    # other is rebuilt: a document added, removed or replaced, another selection, an index that an
-                    # earlier start left half-way (its chunks may be those of a document set aside since), one built
-                    # before the sizes and dates were kept, one emptied, cut or added to since
-                    differs = index_mismatch(index.manifest, read, held=held)
-                    if existing and not renamed and differs is None:
-                        if progress_callback: progress_callback(60, f"Loading the existing {engine} index...")
-                        left = index.check_compatible(label)
-                    else:
-                        if progress_callback:
-                            progress_callback(60, _rebuild_said(engine, existing, renamed, differs))
-                        cloud = embed_provider in cloud_providers()  # cloud embedding APIs rate-limit bursts
-
-                        def _embedding_progress(done, total):
-                            if progress_callback:
-                                progress_callback(
-                                    60 + int(30 * done / max(total, 1)), f"Embedding chunks {done}/{total}..."
-                                )
-
-                        left = index.build(
-                            texts,
-                            embedding_label=label,
-                            documents=read,
-                            batch_size=8 if cloud else 16,
-                            pause=0.5 if cloud else 0.0,  # cloud embedding APIs rate-limit bursts
-                            progress=_embedding_progress,
-                        )
-                    # the manifest as this start leaves it, read before another start can take the place (read back,
-                    # as the check reads it; as this start found or wrote it if the read gives none): the engine
-                    # answers from that index, each search refuses it once another start changes it, and the engine
-                    # stops at its next look (stop_if_index_changed)
-                    started_on = index.manifest or left
-            except VectorStoreError as e:
-                return False, redact_secrets(str(e))
-            except Exception as e:  # a provider's error can quote the key it refused
-                return False, redact_secrets(f"Vector database error ({engine}): {e}")
+                try:
+                    started_on = _reuse_or_build(
+                        index,
+                        hold,
+                        texts,
+                        read,
+                        engine=engine,
+                        label=embedding_label(embed_provider, embedding_model),
+                        reuse=use_existing_db,
+                        cloud=embed_provider in cloud_providers(),
+                        progress_callback=progress_callback,
+                    )
+                except VectorStoreError as e:
+                    return False, redact_secrets(str(e))
+                except Exception as e:  # a provider's error can quote the key it refused
+                    return False, redact_secrets(f"Vector database error ({engine}): {e}")
             index.answers_for = started_on
             self.vector_store = index
             self.vector_engine = engine
