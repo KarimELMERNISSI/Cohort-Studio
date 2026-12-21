@@ -8,6 +8,7 @@ import os
 
 from manage.ai_payload import document_name
 from manage.rag.providers import file_readers
+from manage.vectorstores.base import SEARCH_REFUSED, IndexChanged
 from utils.logging_config import exception_said, redact_secrets
 
 
@@ -216,6 +217,8 @@ class DocumentsMixin:
         
         try:
             return chain.invoke(query)
+        except IndexChanged:  # a start in another tab changed the index: the chat model was sent nothing of it
+            return SEARCH_REFUSED
         except Exception as e:
             import logging
             logging.getLogger(__name__).error("RAG Chat Error: %s", exception_said(e), exc_info=True)

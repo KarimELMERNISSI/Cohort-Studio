@@ -20,8 +20,10 @@ from manage.rag.document_loader import PDFDocumentLoader
 from manage.vectorstores import (
     INDEX_BUSY,
     INDEX_CHANGED,
+    SEARCH_REFUSED,
     ChunkRow,
     DocumentStamp,
+    IndexChanged,
     IndexManifest,
     Mismatch,
     being_built,
@@ -881,6 +883,70 @@ def test_an_engine_whose_index_another_tab_changed_stops(
 
 
 @ENGINES
+def test_an_engine_whose_index_another_tab_changed_sends_none_of_it_before_it_stops(
+    manager, engine: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine looks at its index once per run of a page. Until then the Documents chat, the chat and the search
+    for formulas sent what the index held to the chat model: the passages of whatever a start in another tab had built
+    there. Each search refuses an index changed since its engine started: the Documents chat says so, the search for
+    formulas goes on without passages, and no passage of the other tab's documents reaches the chat model."""
+    monkeypatch.setitem(TEXTS, "protocol.pdf", PROTOCOL)
+    _put(manager, "protocol.pdf")
+    sent: list[str] = []
+
+    class Recording(FakeListChatModel):
+        def _call(self, messages, stop=None, run_manager=None, **kwargs):
+            sent.append("\n".join(str(m.content) for m in messages))
+            return super()._call(messages, stop, run_manager, **kwargs)
+
+    monkeypatch.setattr(
+        rm.ConnectorFactory,
+        "create_connectors",
+        classmethod(lambda cls, **kw: (Recording(responses=["{}"] * 20), manager.embeddings_used)),
+    )
+    ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    manager.chat_with_specific_doc(["kidney.pdf"], "How is kidney function estimated?")
+    # while nothing has changed, the passages reach the chat model
+    assert "[Source: kidney.pdf]" in sent[-1]
+
+    other = rm.RAGManager(documents_dir=manager.documents_dir, provider="ollama")
+    ok, message = _init(other, engine, reuse=False, files=["kidney.pdf", "protocol.pdf"])
+    assert ok, message
+    asked = len(sent)
+    said = manager.chat_with_specific_doc(["protocol.pdf"], "What does the protocol amendment say?")
+    assert said == SEARCH_REFUSED and len(sent) == asked  # the chat model was asked nothing
+    with pytest.raises(IndexChanged):
+        manager.qa_chain.invoke({"input": "Confidential protocol amendment participant code"})
+    hint = "protocol amendment participant code"
+    manager.suggest_computed_variables(["creatinine", "age"], search_hint=hint)
+    assert len(sent) > asked  # asked without passages
+    assert not any("PX0" in prompt for prompt in sent)  # no passage of the protocol
+    assert manager.initialized  # until its next look, which stops it
+    assert manager.stop_if_index_changed() and manager.stop_reason == INDEX_CHANGED
+
+
+def test_the_documents_chat_tells_its_own_errors_from_a_changed_index(
+    manager, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Only an index changed since the engine started is answered with the sentence to start the engine again: a
+    chat model that fails (a provider's time-out) is said as an error and logged by its kind, as before, since a
+    new start would not help."""
+    import logging
+
+    class Silent(FakeListChatModel):
+        def _call(self, messages, stop=None, run_manager=None, **kwargs):
+            raise TimeoutError("the provider did not answer")
+
+    ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf"])
+    assert ok, message
+    manager.llm = Silent(responses=["{}"])
+    with caplog.at_level(logging.ERROR, logger="manage.rag_documents"):
+        said = manager.chat_with_specific_doc(["kidney.pdf"], "How is kidney function estimated?")
+    assert said.startswith("System Error:") and "TimeoutError" in caplog.text
+
+
+@ENGINES
 @pytest.mark.parametrize("when", ["the place is let go", "the chat model reads the documents"])
 def test_an_engine_keeps_the_manifest_its_own_start_left(
     manager, engine: str, when: str, monkeypatch: pytest.MonkeyPatch
@@ -919,8 +985,8 @@ def test_an_engine_keeps_the_manifest_its_own_start_left(
     ok, message = _init(manager, engine, reuse=False, files=["kidney.pdf"])
     assert ok, message
     assert fired and fired[0] and fired[0][0], fired
-    assert manager.index_manifest is not None
-    assert manager.index_manifest.documents == ("kidney.pdf",)
+    started_on = manager.vector_store.answers_for
+    assert started_on is not None and started_on.documents == ("kidney.pdf",)
     assert manager.stop_if_index_changed() and manager.stop_reason == INDEX_CHANGED
 
 
@@ -978,8 +1044,9 @@ def test_an_engine_keeps_the_manifest_its_build_wrote_when_it_cannot_be_read_bac
 
     ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf"], progress=at_the_bar)
     assert ok, message
-    assert manager.index_manifest is not None
-    assert manager.index_manifest == IndexManifest.load(Path(dp.get_vectors_dir()) / "lancedb")
+    started_on = manager.vector_store.answers_for
+    assert started_on is not None
+    assert started_on == IndexManifest.load(Path(dp.get_vectors_dir()) / "lancedb")
     assert not manager.stop_if_index_changed() and manager.initialized
 
 

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import streamlit as st
 
+from manage.vectorstores.base import SEARCH_REFUSED, IndexChanged
 from ui.components.text import plain
 
 # Add parent directory to path for imports
@@ -394,6 +395,11 @@ def run_single_evaluation(evaluator, rag, query: str, eval_function: str):
             docs = rag.vector_store.similarity_search(query, k=3)
             context = "\n\n".join([d.page_content for d in docs])
             retrieved_chunks = [d.page_content for d in docs]
+        except IndexChanged:  # a start in another tab changed the index: no score of an engine that answers from it
+            progress_bar.empty()
+            status_text.empty()
+            st.error(plain(SEARCH_REFUSED))  # the chat model is asked nothing, and nothing is recorded
+            return
         except Exception:
             context = "No context retrieved"
             retrieved_chunks = []
@@ -414,7 +420,17 @@ def run_single_evaluation(evaluator, rag, query: str, eval_function: str):
         else:
             # Generic Q&A
             response = rag.llm.invoke(f"Context: {context[:2000]}\n\nQuestion: {query}").content
-        
+
+        # The suggestions search the index again inside the engine, which goes on without passages when that search
+        # is refused: the index is looked at once more, so that no answer made after another start changed it is
+        # scored or recorded
+        index = rag.vector_store
+        if index is not None and index.changed():
+            progress_bar.empty()
+            status_text.empty()
+            st.error(plain(SEARCH_REFUSED))
+            return
+
         # Step 4: Evaluate context relevance
         progress_bar.progress(60, text="Evaluating context relevance...")
         status_text.info("Assessing context quality...")
@@ -479,7 +495,8 @@ def run_test_suite_with_progress(evaluator, rag, test_cases: list, selected_ids:
     results = []
     passed = 0
     failed = 0
-    
+    refused = False
+
     for i, test in enumerate(tests_to_run):
         progress = (i + 1) / len(tests_to_run)
         progress_bar.progress(progress, text=f"Running test {i+1}/{len(tests_to_run)}: {test['id']}")
@@ -520,7 +537,10 @@ def run_test_suite_with_progress(evaluator, rag, test_cases: list, selected_ids:
                 result["status"] = "FAILED"
             
             results.append(result)
-            
+
+        except IndexChanged:  # a start in another tab changed the index: no later test is answered from it either
+            refused = True
+            break
         except Exception as e:
             failed += 1
             results.append({
@@ -528,12 +548,15 @@ def run_test_suite_with_progress(evaluator, rag, test_cases: list, selected_ids:
                 "status": "ERROR",
                 "error": str(e)
             })
-    
-    progress_bar.progress(1.0, text="Test suite complete!")
-    
+
+    progress_bar.progress(1.0, text="Test suite stopped." if refused else "Test suite complete!")
+
     # Display results
     with results_container:
-        st.markdown(f"### Results: {passed} passed, {failed} failed")
+        if refused:  # said first: why the tests that follow did not run (they asked nothing and recorded nothing)
+            st.error(plain(SEARCH_REFUSED))
+        not_run = f", {len(tests_to_run) - len(results)} not run" if refused else ""
+        st.markdown(f"### Results: {passed} passed, {failed} failed{not_run}")
         
         if PANDAS_AVAILABLE:
             df = pd.DataFrame([

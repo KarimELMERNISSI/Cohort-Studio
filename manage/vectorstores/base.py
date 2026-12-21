@@ -76,6 +76,11 @@ class IndexBusy(VectorStoreError):
     """Another start is building the index of the same place: this start is refused, and changes nothing."""
 
 
+class IndexChanged(VectorStoreError):
+    """The index a search would answer from is no longer the one its engine was started on: a start in another tab
+    or session rebuilt it, is rebuilding it or left it half-way. The search gives nothing of it."""
+
+
 # what a start refused for that reason says: before it touches the engine that runs, or at its decision
 INDEX_BUSY = (
     "Another start of yours, in another tab or session, is building this index: wait until it ends, then "
@@ -83,6 +88,13 @@ INDEX_BUSY = (
 )
 # why an engine running in one tab stopped: a start in another tab changed the index it answers from (Settings)
 INDEX_CHANGED = "its index was changed by a start in another tab or session"
+# what a search of such an index says (IndexChanged), where its answer would have been shown: the engine itself
+# stops at its next look, and Settings then says why
+SEARCH_REFUSED = (
+    "The document index changed after the AI engine started: a start in another tab or session rebuilt it, is "
+    "rebuilding it, or left it half-way. This question was not answered. Start the engine again in Settings > AI "
+    "engine (Initialise / reindex), then ask again."
+)
 
 
 @dataclass(frozen=True)
@@ -391,11 +403,13 @@ __all__ = [
     "INDEX_BUSY",
     "INDEX_CHANGED",
     "MANIFEST_NAME",
+    "SEARCH_REFUSED",
     "BaseVectorIndex",
     "ChunkRow",
     "DocumentStamp",
     "Hit",
     "IndexBusy",
+    "IndexChanged",
     "IndexManifest",
     "Mismatch",
     "VectorEngine",

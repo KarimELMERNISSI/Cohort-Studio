@@ -5,6 +5,8 @@ import json
 import math
 import os
 import re
+import traceback
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -16,10 +18,12 @@ from langchain_core.embeddings import Embeddings
 
 from core.workspace import path_lock
 from manage.vectorstores import (
+    SEARCH_REFUSED,
     ChunkRow,
     DocumentIndex,
     DocumentStamp,
     IndexBusy,
+    IndexChanged,
     IndexManifest,
     MachineProfile,
     Mismatch,
@@ -550,6 +554,139 @@ def test_a_place_is_held_by_one_start_at_a_time(index: DocumentIndex) -> None:
     with other.building():  # let go after the cut
         assert being_built(place)
     assert not being_built(place)
+
+
+class Asked(WordHashEmbeddings):
+    """Counts the questions it embeds too: a search refused before its query sends the provider nothing."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.questions = 0
+
+    def embed_query(self, text: str) -> list[float]:
+        self.questions += 1
+        return super().embed_query(text)
+
+
+QUESTION = "protocol amendment participant code kidney eGFR"
+
+
+def _searches(index: DocumentIndex) -> dict[str, Callable[[], list[Document]]]:
+    """Each way the engine searches its index: the chats' retriever goes through the search of marginal relevance."""
+    return {
+        "similarity": lambda: index.similarity_search(QUESTION, k=10),
+        "marginal relevance": lambda: index.max_marginal_relevance_search(QUESTION, k=2, fetch_k=10),
+        "retriever": lambda: index.as_retriever(search_type="mmr", search_kwargs={"k": 2, "fetch_k": 10}).invoke(
+            QUESTION
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    "changed_by", ["a rebuild", "a build left half-way", "its manifest removed", "its manifest unreadable"]
+)
+def test_a_search_of_an_index_changed_since_its_engine_started_is_refused(
+    index: DocumentIndex, monkeypatch: pytest.MonkeyPatch, changed_by: str
+) -> None:
+    """An engine answered from whatever a start in another tab built in the one index of the place, and sent it to its
+    chat model, until its next look stopped it (once per run of a page). Each search compares the manifest with the
+    one its engine started on: an index changed since is sent nothing, not even the question, and gives nothing."""
+    monkeypatch.setattr("manage.vectorstores.document_index.time.sleep", lambda seconds: None)
+    embeddings = Asked()
+    engine = DocumentIndex(index.backend, embeddings)  # the index of the engine, in this tab
+    engine.answers_for = index.build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))
+    for search in _searches(engine).values():
+        assert search()  # nothing changed: found as before
+    assert not engine.changed()
+
+    if changed_by == "a rebuild":  # by another tab's start, through its own DocumentIndex over the place
+        index.build(PROTOCOL + KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf", "protocol.pdf"))
+    elif changed_by == "a build left half-way":
+        _half_built(index, cut=False)
+    elif changed_by == "its manifest removed":
+        (index.backend.manifest_dir / "manifest.json").unlink()
+    else:
+        (index.backend.manifest_dir / "manifest.json").write_text("{", encoding="utf-8")
+    assert engine.changed()
+    asked = embeddings.questions
+    for way, search in _searches(engine).items():
+        with pytest.raises(IndexChanged) as refused:
+            search()
+        assert str(refused.value) == SEARCH_REFUSED, way
+        assert isinstance(refused.value, VectorStoreError), way  # what catches a store's error catches it
+    assert embeddings.questions == asked  # the question itself was not sent
+
+
+@pytest.mark.parametrize("way", ["similarity", "marginal relevance", "retriever"])
+def test_a_search_gives_nothing_it_found_once_another_start_has_changed_the_index(
+    index: DocumentIndex, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """A start in another tab can rebuild the index while a search's query runs, and the query then reads that start's
+    passages. The search looks at the manifest again once its query has run, and gives none of them."""
+    engine = DocumentIndex(index.backend, WordHashEmbeddings())
+    engine.answers_for = index.build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))
+    query, read = index.backend.query, []
+
+    def while_another_tab_rebuilds(vector: list[float], k: int, sources: list[str] | None = None):
+        if not read:  # the first query: another tab's start rebuilds the index before it reads
+            index.build(PROTOCOL, embedding_label="fake:words", documents=_stamps("protocol.pdf"))
+        hits = query(vector, k, sources)
+        read.append({hit.metadata["source"] for hit in hits})
+        return hits
+
+    monkeypatch.setattr(index.backend, "query", while_another_tab_rebuilds)
+    with pytest.raises(IndexChanged):
+        _searches(engine)[way]()
+    assert read == [{"protocol.pdf"}]  # what the query read, and the search did not give
+
+
+@pytest.mark.parametrize("way", ["similarity", "marginal relevance", "retriever"])
+def test_a_search_whose_query_fails_as_another_start_empties_the_index_is_refused(
+    index: DocumentIndex, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """A start in another tab can empty the index under a search's query (LanceDB drops the table the query opened,
+    Qdrant deletes the collection it named), and the query then fails with the store's own error, whose words can
+    name the account's folder. The search looks at the index again and refuses, as after a query that ran; a query
+    that fails on an index nobody changed raises its own error, as before."""
+    engine = DocumentIndex(index.backend, WordHashEmbeddings())
+    engine.answers_for = index.build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))
+
+    def emptied_under_it(vector: list[float], k: int, sources: list[str] | None = None):
+        index.build(PROTOCOL, embedding_label="fake:words", documents=_stamps("protocol.pdf"))
+        raise RuntimeError("lance error: Not found")  # the table the query had opened
+
+    monkeypatch.setattr(index.backend, "query", emptied_under_it)
+    with pytest.raises(IndexChanged) as refused:
+        _searches(engine)[way]()
+    assert str(refused.value) == SEARCH_REFUSED
+    # without the store's error: a traceback of the refusal shows none of its words
+    assert refused.value.__cause__ is None and refused.value.__suppress_context__
+    assert "lance error" not in "".join(traceback.format_exception(refused.value))
+
+    def fails(vector: list[float], k: int, sources: list[str] | None = None):
+        raise RuntimeError("the store's own failure")
+
+    engine.answers_for = index.manifest  # an engine started on the index as it is now
+    monkeypatch.setattr(index.backend, "query", fails)
+    with pytest.raises(RuntimeError, match="the store's own failure"):
+        _searches(engine)[way]()
+
+
+def test_an_index_no_engine_answers_from_is_searched_without_a_look(
+    index: DocumentIndex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An index no engine was started on (``answers_for`` is None: Settings and the tests open one) is searched as it
+    is: its manifest is not read, and a rebuild changes nothing for its searches."""
+    index.build(KIDNEY, embedding_label="fake:words")
+    index.build(PROTOCOL, embedding_label="fake:words")
+
+    def not_read() -> IndexManifest | None:
+        pytest.fail("the manifest of an index no engine answers from was read")
+
+    monkeypatch.setattr(index.backend, "manifest", not_read)
+    assert index.answers_for is None and not index.changed()
+    for search in _searches(index).values():
+        assert search()
 
 
 def test_an_index_that_no_manifest_describes_is_not_reused(index: DocumentIndex) -> None:

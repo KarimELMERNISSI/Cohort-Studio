@@ -31,11 +31,13 @@ from core.workspace import file_name_of
 
 from .base import (
     INDEX_BUSY,
+    SEARCH_REFUSED,
     BaseVectorIndex,
     ChunkRow,
     DocumentStamp,
     Hit,
     IndexBusy,
+    IndexChanged,
     IndexManifest,
     VectorStoreError,
     build_lock,
@@ -91,6 +93,10 @@ class DocumentIndex:
     def __init__(self, backend: BaseVectorIndex, embeddings: Embeddings) -> None:
         self.backend = backend
         self.embeddings = embeddings
+        # the manifest of this index as the start of the engine that answers from it left it, read while that start
+        # held the place (None: no engine answers from it, as in Settings and in tests). Each search compares the
+        # manifest with it, and so does the engine's own look (RAGManager.stop_if_index_changed)
+        self.answers_for: IndexManifest | None = None
 
     # ------------------------------------------------------------------ information
 
@@ -108,6 +114,20 @@ class DocumentIndex:
 
     def count(self) -> int:
         return self.backend.count()
+
+    def changed(self) -> bool:
+        """
+        Whether this index is no longer the one its engine was started on (``answers_for``): a start in another tab
+        or session rebuilt it, is rebuilding it or left it half-way, or its manifest is gone or cannot be read.
+        Read in the workspace, from the manifest that every start writes before it empties the index: no request is
+        made. False for an index no engine answers from.
+        """
+        return self.answers_for is not None and self.manifest != self.answers_for
+
+    def _refuse_if_changed(self) -> None:
+        """Raise :class:`~manage.vectorstores.base.IndexChanged` when the index has changed (:meth:`changed`)."""
+        if self.changed():
+            raise IndexChanged(SEARCH_REFUSED)
 
     # ------------------------------------------------------------------ building
 
@@ -260,13 +280,35 @@ class DocumentIndex:
         return manifest
 
     # ------------------------------------------------------------------ searching
+    #
+    # What a search finds goes to the engine's chat model. An index whose engine runs (``answers_for``) is looked at
+    # before the query, so that a changed one is sent nothing, not even the question to embed, and again after it:
+    # a start writes the manifest of an emptied index before it empties the index, so a query that read anything
+    # another start stored finds the manifest changed once it has run. A query that fails is looked at again too: a
+    # start that empties the index under it (LanceDB drops the table, Qdrant deletes the collection) makes it fail
+    # with the store's own error. Either way the search raises IndexChanged, and gives nothing it found.
+
+    def _query(self, vector: list[float], k: int, sources: list[str] | None) -> list[Hit]:
+        """The query between a search's two looks: what it found, once the index is known not to have changed."""
+        try:
+            hits = self.backend.query(vector, k, sources)
+        except Exception:
+            # emptied under the query by another start: its refusal, without the store's error, whose words (a path
+            # of the index among them) a traceback of the refusal would show
+            if self.changed():
+                raise IndexChanged(SEARCH_REFUSED) from None
+            raise
+        self._refuse_if_changed()
+        return hits
 
     def similarity_search(
         self, query: str, k: int = 4, sources: list[str] | None = None, **kwargs: Any
     ) -> list[Document]:
+        """The ``k`` chunks nearest to ``query``; an index that changed since its engine started is refused."""
+        self._refuse_if_changed()
         sources = _matching(sources, remote=self.backend.remote)
         vector = self.embeddings.embed_query(query)
-        return [_to_document(h) for h in self.backend.query(vector, k, sources)]
+        return [_to_document(h) for h in self._query(vector, k, sources)]
 
     def max_marginal_relevance_search(
         self,
@@ -277,10 +319,12 @@ class DocumentIndex:
         sources: list[str] | None = None,
         **kwargs: Any,
     ) -> list[Document]:
-        """Relevant and diverse chunks: the ``k`` best of the ``fetch_k`` nearest, penalising near-duplicates."""
+        """Relevant and diverse chunks: the ``k`` best of the ``fetch_k`` nearest, penalising near-duplicates. An index
+        that changed since its engine started is refused."""
+        self._refuse_if_changed()
         sources = _matching(sources, remote=self.backend.remote)
         vector = self.embeddings.embed_query(query)
-        hits = self.backend.query(vector, max(fetch_k, k), sources)
+        hits = self._query(vector, max(fetch_k, k), sources)
         candidates = [h for h in hits if h.vector is not None]
         if len(candidates) <= k or len(candidates) != len(hits):
             return [_to_document(h) for h in hits[:k]]

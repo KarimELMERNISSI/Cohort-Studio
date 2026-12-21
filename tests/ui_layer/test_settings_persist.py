@@ -137,7 +137,7 @@ def test_unticking_the_consent_stops_the_engine_that_runs(
     manager.initialized = True
     manager.confirm("mistral")
     manager.llm = SimpleNamespace(config=SimpleNamespace(model_name="mistral-large-latest"))
-    manager.vector_store = SimpleNamespace()
+    manager.vector_store = SimpleNamespace(changed=lambda: False)  # its index, unchanged
     signed_in.session_state["rag_manager"] = manager
     _visit(signed_in, "settings")
 
@@ -166,19 +166,22 @@ def test_an_engine_whose_index_another_tab_changed_stops_at_its_next_run(
     place. The next run of any page stops it, and Settings says why and what starts it again."""
     pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
     from manage.rag_manager import RAGManager
-    from manage.vectorstores import INDEX_CHANGED
+    from manage.vectorstores import INDEX_CHANGED, DocumentIndex
 
     manager = RAGManager(documents_dir=str(tmp_path / "documents"), provider="mistral")
     manager.initialized = True
     manager.confirm("mistral")
     manager.llm = SimpleNamespace(config=SimpleNamespace(model_name="mistral-large-latest"))
-    manager.vector_store = SimpleNamespace(manifest="the manifest its start left")
-    manager.index_manifest = "the manifest its start left"
+    # the index of its place, whose manifest a start in another tab writes
+    place = {"manifest": "the manifest its start left"}
+    backend = SimpleNamespace(manifest=lambda: place["manifest"])
+    manager.vector_store = DocumentIndex(backend, embeddings=None)
+    manager.vector_store.answers_for = "the manifest its start left"
     signed_in.session_state["rag_manager"] = manager
     _visit(signed_in, "settings")
     assert signed_in.session_state["rag_manager"].initialized  # its index as its start left it
 
-    manager.vector_store.manifest = "the manifest of another tab's start"
+    place["manifest"] = "the manifest of another tab's start"
     _visit(signed_in, "start")  # any page: the engine is checked before the page is drawn
     stopped = signed_in.session_state["rag_manager"]
     assert not stopped.initialized and not stopped.holds_connections()
@@ -205,7 +208,7 @@ def _running_mistral(at: AppTest, tmp_path: Path):
     manager.initialized = True
     manager.confirm("mistral")
     manager.llm = SimpleNamespace(config=SimpleNamespace(model_name="mistral-large-latest"))
-    manager.vector_store = SimpleNamespace()
+    manager.vector_store = SimpleNamespace(changed=lambda: False)  # its index, unchanged
     at.session_state["rag_manager"] = manager
     _visit(at, "settings")
 
@@ -2151,7 +2154,7 @@ def test_the_saved_model_takes_the_place_of_one_that_left_the_list(
     manager.initialized = True
     manager.confirm("gemini")
     manager.llm = SimpleNamespace(config=SimpleNamespace(model_name=models[1]))
-    manager.vector_store = SimpleNamespace()
+    manager.vector_store = SimpleNamespace(changed=lambda: False)  # its index, unchanged
     at.session_state["rag_manager"] = manager
     _visit(at, "settings")
     assert at.selectbox(key="rag_gemini_model_select").value == models[1]  # the engine's
@@ -2317,7 +2320,7 @@ def test_withdraw_and_stop_asks_the_provider_nothing(
     manager.initialized = True
     manager.confirm("gemini")
     manager.llm = SimpleNamespace(config=SimpleNamespace(model_name=_gemini_models()[1]))
-    manager.vector_store = SimpleNamespace()
+    manager.vector_store = SimpleNamespace(changed=lambda: False)  # its index, unchanged
     signed_in.session_state["rag_manager"] = manager
     _visit(signed_in, "settings")
     assert listing.asked == [("gemini", None)]  # the engine's provider, confirmed in this session
