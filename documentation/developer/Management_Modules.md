@@ -676,6 +676,35 @@ Streamlit server runs; two servers over one data root are not, and there the las
 
 Why an index does not stand for the documents of a start: it is then rebuilt, never reused.
 
+### class `PlaceHold` (base.py)
+
+One start's hold of a place's index (:func:`build_lock`), from its first look at the place to the end of its
+build: taken without waiting, and let go once, however the start ends.
+
+What the start decides and builds under it, the index and its manifest, no other start of the place changes
+meanwhile, in this process; and a start stops the engine that runs in its own tab only once it holds the place,
+so that a refused start leaves that engine as it was. A build is given the hold of its start, and refuses one
+that is not of its place or no longer held (``DocumentIndex.build``). A caller that holds the place passes its
+hold: a build given none holds its place itself, and is refused while any hold, its caller's own included, holds
+it.
+
+**Methods:**
+
+- **__init__**(`self, place: Path`) -> `None`
+  > The place held for one start; :class:`IndexBusy`, and nothing held, while another start holds it.
+
+- **holds**(`self, place: Path`) -> `bool`
+  > Whether this hold is held now, and of ``place`` (one place however its folder is written).
+
+- **release**(`self`) -> `None`
+  > Let the place go; once, a second call does nothing.
+
+- **__enter__**(`self`) -> `PlaceHold`
+  > No description available.
+
+- **__exit__**(`self`) -> `None`
+  > No description available.
+
 ### class `BaseVectorIndex` (base.py)
 
 Storage of chunks in one engine, a connector of :data:`manage.vectorstores.VECTOR_STORES`. Implementations:
@@ -791,7 +820,7 @@ added to the library, removed from it or replaced in it, the index must be rebui
 - **Returns**: `threading.Lock`
 
 The lock of one place's index: its folder, an engine's in the workspace or a Qdrant server's. A start holds it
-from its decision to reuse the index until its build ends (``DocumentIndex.building``).
+from its first look at the place to the end of its build (:class:`PlaceHold`).
 
 The lock is shared by the sessions of this process, and Streamlit runs every tab of every user in one process:
 two starts of one place at once, from two tabs, are kept apart. Two server processes over one data root are
@@ -803,8 +832,7 @@ not; that would need a lock of the file system.
 
 - **Returns**: `bool`
 
-Whether a start holds the lock of this place's index now; the lock is read, never taken (a start's first
-look; Settings).
+Whether a start holds the lock of this place's index now; the lock is read, never taken (Settings).
 
 ---
 
@@ -1459,7 +1487,7 @@ the path names the user's account and the server's folders. A filter sent to a s
 index built by an earlier version, which stored paths, is matched by path too (the paths stay on this machine)._
 
 **Imports**:
-`__future__.annotations`, `hashlib`, `time`, `collections.abc.Callable`, `collections.abc.Iterator`, `collections.abc.Sequence`, `contextlib.contextmanager`, `typing.Any`, `numpy`, `langchain_core.callbacks.CallbackManagerForRetrieverRun`, `langchain_core.documents.Document`, `langchain_core.embeddings.Embeddings`, `langchain_core.retrievers.BaseRetriever`, `langchain_core.vectorstores.utils.maximal_marginal_relevance`, `pydantic.ConfigDict`, `core.workspace.file_name_of`, `base.INDEX_BUSY`, `base.SEARCH_REFUSED`, `base.BaseVectorIndex`, `base.ChunkRow`, `base.DocumentStamp`, `base.Hit`, `base.IndexBusy`, `base.IndexChanged`, `base.IndexManifest`, `base.VectorStoreError`, `base.build_lock`
+`__future__.annotations`, `hashlib`, `time`, `collections.abc.Callable`, `collections.abc.Iterator`, `collections.abc.Sequence`, `contextlib.contextmanager`, `contextlib.nullcontext`, `typing.Any`, `numpy`, `langchain_core.callbacks.CallbackManagerForRetrieverRun`, `langchain_core.documents.Document`, `langchain_core.embeddings.Embeddings`, `langchain_core.retrievers.BaseRetriever`, `langchain_core.vectorstores.utils.maximal_marginal_relevance`, `pydantic.ConfigDict`, `core.workspace.file_name_of`, `base.SEARCH_REFUSED`, `base.BaseVectorIndex`, `base.ChunkRow`, `base.DocumentStamp`, `base.Hit`, `base.IndexChanged`, `base.IndexManifest`, `base.PlaceHold`, `base.VectorStoreError`
 
 ### class `DocumentIndex` (document_index.py)
 
@@ -1491,13 +1519,15 @@ Chunks of the user's documents in the selected engine, searched with the selecte
 - **_refuse_if_changed**(`self`) -> `None`
   > Raise :class:`~manage.vectorstores.base.IndexChanged` when the index has changed (:meth:`changed`).
 
-- **building**(`self`) -> `Iterator[None]`
-  > Hold this place's index for one start, from its decision to reuse the index to the end of its build
-  > (:func:`~manage.vectorstores.base.build_lock`). While another start holds it, this one is refused at once
-  > with :class:`~manage.vectorstores.base.IndexBusy`, and changes neither the index nor its manifest.
+- **building**(`self`) -> `Iterator[PlaceHold]`
+  > Hold this place's index for one start (:class:`~manage.vectorstores.base.PlaceHold`), and give the hold.
+  > While another start holds it, this one is refused at once with
+  > :class:`~manage.vectorstores.base.IndexBusy`, and changes neither the index nor its manifest. The engine
+  > takes its hold at its first look at the place instead, before it has made this index.
   >
-  > The decision is held too: read while another start empties the index, a manifest still whole would be
-  > reused. The lock is let go however the start ends, a failure or Streamlit stopping the run included.
+  > A start's decision to reuse the index is held too: read while another start empties the index, a manifest
+  > still whole would be reused. The place is let go however the start ends, a failure or Streamlit stopping the
+  > run included.
 
 - **_embed**(`self, texts: list[str], retries: int, first: int`) -> `list[list[float]]`
   > No description available.
@@ -1508,7 +1538,8 @@ Chunks of the user's documents in the selected engine, searched with the selecte
   > A start reuses an index on the word of its manifest. So the earlier manifest stops naming its documents
   > before the index is emptied, and the new one names them only once every chunk is stored (:meth:`build`): a
   > build that fails or is cut short in between leaves an index that no start reuses, whatever it then holds.
-  > This holds for one build of a place at a time, which :meth:`building` keeps within one server process.
+  > This holds for one build of a place at a time, which a hold of the place keeps within one server process: no
+  > build runs outside one (:meth:`build`).
   >
   > The manifest is kept, not deleted, because it says where the index is: on a Qdrant server it is this
   > workspace's word that it built a collection there (``QdrantIndex`` reads it to find an index an earlier
@@ -1524,6 +1555,14 @@ Chunks of the user's documents in the selected engine, searched with the selecte
   > them once the last chunk is stored, and reads unfinished until then (:meth:`_start_over`). Without them
   > the manifest names no document, and no start reuses the index for a selection. A build that fails before
   > its first chunks are embedded changes nothing: the earlier index and its manifest stay whole.
+  >
+  > ``hold`` is the hold of the start that builds, which must hold this place until the build ends: one of
+  > another place, or let go, is refused before anything is sent. Without one the build holds its place for its
+  > own length, and is refused with IndexBusy while another start holds it. No build runs outside a hold of its
+  > place, so two builds of one place never run at once in this process.
+
+- **_fill**(`self, chunks: Sequence[Document], embedding_label: str, stamps: tuple[ComplexType], batch_size: int, pause: float, retries: int, progress: ComplexType`) -> `IndexManifest`
+  > The body of :meth:`build`, while its place is held.
 
 - **check_compatible**(`self, embedding_label: str`) -> `IndexManifest`
   > Refuse to reuse an index built with another embedding model (its vectors are not comparable), and one that
@@ -4838,7 +4877,7 @@ The mixin pattern allows splitting a large class into focused modules
 while maintaining a single class interface for existing code._
 
 **Imports**:
-`json`, `logging`, `os`, `re`, `collections.abc.Iterable`, `collections.abc.Sequence`, `pathlib.Path`, `pandas`, `rapidfuzz.process`, `core.workspace.UserScope`, `core.workspace.library_pdfs`, `manage.ai_payload.OLLAMA`, `manage.ai_payload.column_profile`, `manage.ai_payload.document_name`, `manage.ai_payload.frequent_values`, `manage.ai_payload.provider_label`, `manage.ai_payload.recipient`, `manage.ai_payload.safe_stats`, `manage.ai_payload.server_recipient`, `manage.ai_payload.store_recipient`, `manage.ai_payload.taxonomy_for_prompt`, `manage.rag.providers.AI_PROVIDERS`, `manage.rag.providers.cloud_providers`, `manage.rag.providers.declared`, `manage.rag.providers.default_models`, `manage.rag.providers.default_provider`, `manage.rag.providers.embedding_providers`, `manage.rag.providers.server_key`, `manage.server_addresses.ADDRESS_REMOVED`, `prompts.anomaly_criteria_prompt`, `prompts.context_analysis`, `prompts.refine_taxonomy`, `prompts.wise_enrichment`, `utils.llm_utils.ProviderError`, `utils.llm_utils.StructuredOutputHelper`, `utils.llm_utils.clean_json_response`, `utils.llm_utils.parse_json_safe`, `utils.llm_utils.provider_error`, `utils.logging_config.audit_logger`, `utils.logging_config.redact_secrets`, `utils.logging_config.single_line`, `rag_computed_vars.ComputedVarsMixin`, `rag_documents.DocumentsMixin`, `rag_taxonomy.TaxonomyMixin`
+`json`, `logging`, `os`, `re`, `collections.abc.Callable`, `collections.abc.Iterable`, `collections.abc.Sequence`, `pathlib.Path`, `pandas`, `rapidfuzz.process`, `core.workspace.UserScope`, `core.workspace.library_pdfs`, `manage.ai_payload.OLLAMA`, `manage.ai_payload.column_profile`, `manage.ai_payload.document_name`, `manage.ai_payload.frequent_values`, `manage.ai_payload.provider_label`, `manage.ai_payload.recipient`, `manage.ai_payload.safe_stats`, `manage.ai_payload.server_recipient`, `manage.ai_payload.store_recipient`, `manage.ai_payload.taxonomy_for_prompt`, `manage.rag.providers.AI_PROVIDERS`, `manage.rag.providers.cloud_providers`, `manage.rag.providers.declared`, `manage.rag.providers.default_models`, `manage.rag.providers.default_provider`, `manage.rag.providers.embedding_providers`, `manage.rag.providers.server_key`, `manage.server_addresses.ADDRESS_REMOVED`, `prompts.anomaly_criteria_prompt`, `prompts.context_analysis`, `prompts.refine_taxonomy`, `prompts.wise_enrichment`, `utils.llm_utils.ProviderError`, `utils.llm_utils.StructuredOutputHelper`, `utils.llm_utils.clean_json_response`, `utils.llm_utils.parse_json_safe`, `utils.llm_utils.provider_error`, `utils.logging_config.audit_logger`, `utils.logging_config.redact_secrets`, `utils.logging_config.single_line`, `rag_computed_vars.ComputedVarsMixin`, `rag_documents.DocumentsMixin`, `rag_taxonomy.TaxonomyMixin`
 
 ### class `RAGManager` (rag_manager.py)
 
@@ -5003,6 +5042,11 @@ Computed Variable Methods (from ComputedVarsMixin):
 - **_analyze_global_context**(`self, texts, dataset_columns`) -> `None`
   > Analyzes a sample of the documents and dataset columns to determine the global context.
 
+- **_read_library**(`self, selected_files: ComplexType, progress_callback: ComplexType`) -> `ComplexType`
+  > The pages a start indexes, and each document that gave text as it was when it was read (what the index is
+  > built from, and reused for); or why the start stops, a sentence for the page. The selection alone, whatever it
+  > holds; without one, every PDF of the library's folder.
+
 - **initialize_system**(`self, model_name, adherence_score, temperature, dataset_columns, use_existing_db, progress_callback, selected_files, embedding_model, provider, base_url, vector_engine, qdrant_url, qdrant_api_key, embedding_provider, embedding_api_key, embedding_base_url, account`) -> `None`
   > Initialize the RAG system with documents, embeddings, the vector database and the LLM.
   >
@@ -5105,6 +5149,18 @@ the next start, and is read again. A file that can no longer be reached is left 
 - **Returns**: `str`
 
 The step a start reports as it builds the index: for an index that exists, why it is not reused.
+
+### def `_reuse_or_build` (rag_manager.py)
+
+- **Arguments**: `index: DocumentIndex, hold: PlaceHold, texts: Sequence[Document], read: Sequence[DocumentStamp]`
+
+- **Returns**: `IndexManifest`
+
+The index a start answers from, decided and then reused or built from ``texts`` while ``hold`` holds its place
+(refused otherwise, before anything is read or sent). Returns its manifest as the start leaves it, read before
+another start can take the place, and never None: read back, as the looks read it, or as this start found or
+wrote it if the read gives none. The engine answers from that index; each search refuses it once another start
+changes it, and the engine stops at its next look (``RAGManager.stop_if_index_changed``).
 
 ---
 
