@@ -4995,8 +4995,12 @@ Computed Variable Methods (from ComputedVarsMixin):
   > being rebuilt, or left half-way: one index per place and user) stops before it answers from it, and returns
   > whether it stopped. What the index holds is then no longer what this engine was started on: each search
   > refuses it meanwhile (``DocumentIndex.changed``, the same comparison). Read in the workspace, from the
-  > manifest that every start writes before it empties the index: no request is made. The session's pages call
-  > it once per run (ui.services), as they call ``stop_if_address_withdrawn``.
+  > manifest that every start writes before it empties the index: no request is made. The session calls it
+  > before each page, and before it gives the engine to a dialog or a fragment (ui.services), as it calls
+  > ``stop_if_address_withdrawn``.
+  >
+  > A look that fails (never expected: a manifest that cannot be read is read as none) stops the engine too, for a
+  > reason of its own: its index is then not known to be the one it started on.
 
 - **withdraw_consent**(`self`) -> `bool`
   > The user withdraws the confirmation of ``recipients`` (all of them when none is named): every confirmation
