@@ -364,6 +364,75 @@ def test_a_failed_or_interrupted_start_keeps_no_connection(monkeypatch, tmp_path
     assert not manager.holds_connections()
 
 
+def _concept_chats(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Each start's chat model records what it is sent, one list per start. Asked for concepts, it names one for each
+    participant code of the protocol among the passages it is given, as a model may name a protocol's own score."""
+    import json
+    import re
+
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+    from tests.test_vectorstores import WordHashEmbeddings
+
+    sent: list[list[str]] = []
+
+    def create(cls, **kwargs):
+        prompts: list[str] = []
+        sent.append(prompts)
+
+        class Concepts(FakeListChatModel):
+            def _call(self, messages, stop=None, run_manager=None, **kw):
+                text = "\n".join(str(m.content) for m in messages)
+                prompts.append(text)
+                if text.startswith("Role: Expert Data Engineer."):  # the mapping (prompts/map_formulas.py)
+                    return json.dumps({"suggestions": []})
+                codes = sorted(set(re.findall(r"participant code (PX\d{3})", text)))
+                return json.dumps([{"name": f"Composite score of {c}", "formula": "2 * creatinine + age"} for c in codes])
+
+        return Concepts(responses=["{}"]), WordHashEmbeddings()
+
+    monkeypatch.setattr(rm.ConnectorFactory, "create_connectors", classmethod(create))
+    return sent
+
+
+def test_a_start_sends_no_concept_an_earlier_run_drew_from_its_documents(monkeypatch, tmp_path) -> None:
+    """The AI suggestions keep the concepts a chat model draws from the library's passages, so that the same request
+    does not ask for them twice. Nothing dropped them: after a start with the protocol, a start in the same tab with
+    the protocol set aside (another chat model, a cloud one perhaps) answered the same request from the concepts
+    kept, and sent its chat model what the first had drawn from the protocol. Each stop and each start drops them."""
+    from tests.test_rag_vector_integration import PROTOCOL, TEXTS
+
+    manager = _engine(monkeypatch, tmp_path, "ollama")
+    monkeypatch.setitem(TEXTS, "protocol.pdf", PROTOCOL)
+    (tmp_path / "docs" / "protocol.pdf").write_text("%PDF protocol.pdf", encoding="utf-8")
+    chats = _concept_chats(monkeypatch)
+
+    def started_on(files: list[str]) -> list[str]:
+        ok, message = manager.initialize_system(
+            provider="ollama", model_name="model", vector_engine="lancedb", selected_files=files
+        )
+        assert ok, message
+        return chats[-1]
+
+    def concepts_asked(prompts: list[str]) -> int:
+        return sum("Context from Documents:" in prompt for prompt in prompts)
+
+    first = started_on(["kidney.pdf", "protocol.pdf"])
+    assert manager.suggest_computed_variables(["creatinine", "age"])[1] is None
+    assert concepts_asked(first) == 1 and "participant code PX" in first[0]
+    assert "Composite score of PX" in first[-1]  # the protocol's concepts, sent to be mapped
+
+    second = started_on(["kidney.pdf"])  # the protocol set aside
+    assert manager.suggest_computed_variables(["creatinine", "age"])[1] is None
+    assert concepts_asked(second) == 1  # asked again, from this run's passages
+    assert not any("PX0" in prompt for prompt in second)  # nothing of the protocol: no passage, no concept of it
+    manager.suggest_computed_variables(["creatinine", "age"])
+    assert concepts_asked(second) == 1  # kept while the run lasts
+
+    manager.stop("the data-sharing confirmation was withdrawn")
+    assert manager.concept_cache == {}
+
+
 def test_an_unknown_provider_needs_the_confirmation(tmp_path) -> None:
     manager = rm.RAGManager(documents_dir=str(tmp_path), provider="custom")
     ok, message = manager.initialize_system(

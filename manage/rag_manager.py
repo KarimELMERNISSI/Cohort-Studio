@@ -308,8 +308,12 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
         self.current_role = "Medical Researcher"
         self.adherence_score = 0.5
         
-        # Cache for theoretical concepts
-        self.concept_cache = {} 
+        # The concepts the chat model drew for the AI suggestions from the library's passages, by search term, mode,
+        # adherence, columns and taxonomy setting: kept while one run of the engine lasts, and dropped at its stop
+        # and at the next start (_drop_connections), so that the cache sends no chat model what an earlier run drew
+        # from its documents, one of which may have been set aside since. What a page still shows of an earlier run
+        # (Enrich's cards, the variable map) is the session's, and is sent only at a click of the user.
+        self.concept_cache = {}
         
         # Variable Taxonomy
         self.variable_taxonomy = {}
@@ -424,6 +428,8 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
         self.vector_store = None  # it holds the embedding connection, which embeds every question
         self.client = None
         self._output_helper = None
+        # what a chat model drew from this run's passages goes with it: every stop and every start runs this
+        self.concept_cache = {}
 
     def stop(self, reason: str) -> None:
         """
