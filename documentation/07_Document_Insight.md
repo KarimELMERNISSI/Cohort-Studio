@@ -99,9 +99,9 @@ text of your documents and the column summaries, and the page shows its host:
 
 An Ollama or a Qdrant server on this machine or on your network is asked straight, never through a proxy named in the
 server's environment (`HTTP_PROXY`, `ALL_PROXY`). The requests to a cloud provider follow the administrator's proxy, if
-there is one (`HTTPS_PROXY`): they are encrypted, and the proxy learns the provider's address, not what is sent, unless the
-server was told to trust the proxy's own certificate. An Ollama or a Qdrant server outside your network follows that proxy
-too: over http, the proxy reads what is sent.
+there is one (`HTTPS_PROXY`): they are encrypted, and the proxy learns the provider's address, not what is sent, unless it
+is one that opens encrypted connections, which the server must have been set to accept. An Ollama or a Qdrant server
+outside your network follows that proxy too: over http, the proxy reads what is sent.
 
 **You choose the Ollama address from the server's list**; you do not type it: on a shared server, a typed address
 would let anyone make the server send requests to a machine of its network. The deployment sets the list
