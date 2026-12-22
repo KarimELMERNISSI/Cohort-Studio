@@ -3666,10 +3666,11 @@ said by the next run of the page.
 
 - **Returns**: `tuple[ComplexType]`
 
-The scan's table as the page shows it, with the sentence and the note above it. ``correction`` is the choice of
-``SCAN_CORRECTIONS``. The engine's "Significant" becomes "Adjusted p < 0.05", or "p < 0.05" when no correction was
-asked for, and the sentence says which: it read "significant dependencies (Adjusted p < 0.05)" whatever the
-choice, "None" included. Without a correction it also says how many tests fall under 0.05 by chance alone.
+The scan's table as the page shows it and the downloaded file holds it, with the sentence and the note above it.
+``correction`` is the choice of ``SCAN_CORRECTIONS``. The engine's "Significant" becomes ``UNDER``, and a column
+"Correction" says on every row which correction was made, over how many tests: the file is read without the page's
+sentence. The sentence says it too: it read "significant dependencies (Adjusted p < 0.05)" whatever the choice,
+"None" included. Without a correction it also says how many tests fall under 0.05 by chance alone.
 The note gives one paragraph a subject (it was one of five subjects, 108 words on the tutorial, what was left out
 fourth): what the table holds and what was not tested (``not_tested``, from :func:`not_tested_said`); the columns
 read as dates (``dates``, from :func:`dates_said`); how many tables have a Monte Carlo p-value; and the caution,
@@ -3683,8 +3684,9 @@ with ``NO_PROOF`` when no test of the values is under 0.05 (a row of gaps under 
 
 The scan's table on screen, in the order of ``SCAN_SHOWN``: a Monte Carlo row's test by its short name (the note
 gives its tables and seed, the downloaded file the engine's name), the way in the introduction's words (the table
-said "Value association" where the introduction and the list say "Values"), the counts by what they count,
-p-values as the house writes them ("< 0.001" where "0.0000" stood), "Test Used", "Effect" and "Direction" given
+said "Value association" where the introduction and the list say "Values"), the counts by what they count, the
+p-value it speaks of in the header of ``UNDER``, p-values as the house writes them ("< 0.001" where "0.0000"
+stood), "Test Used", "Effect" and "Direction" given
 room (the grid sized them on their first rows and cut them: "Cramer's V (bias-corrected) = 0.33" lost its value
 under a first row's "phi = 0.54"), no index. The p-values are formatted, not turned into text, so that a click on
 their header still sorts them by value. A Styler draws at most pandas' "styler.render.max_elements" cells (262,144
