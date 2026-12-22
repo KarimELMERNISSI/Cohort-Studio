@@ -426,8 +426,27 @@ RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin)
 ├── rag_taxonomy.py      # Taxonomy generation & refinement
 ├── rag_documents.py     # PDF processing, summarisation, knowledge graphs
 ├── rag_computed_vars.py # Variable suggestion & imputation formulas
+├── rag_library.py       # LibrarySearchMixin: a request's search of the document library, and what the pages say of it
 └── rag_manager.py       # Orchestrator: initialisation, vector index, shared utilities
 ```
+
+`TaxonomyMixin` and `ComputedVarsMixin` are both `LibrarySearchMixin`s: a request that searches the library before
+it asks the chat model goes through `_library_passages`, which records in `library_searched` whether the search
+answered (see *Each search looks twice*, below).
+
+**A request of the engine returns what it finds, and writes nothing of it on the engine.** When the user touches a
+page, Streamlit stops the page's script and runs it again at once, in another thread. The stopped script ends at
+its next look at the page or the session: a request that waits for the chat model goes on until then, beside the
+new run and on the same engine. What it wrote there would mix with what the user opened meanwhile. So:
+
+- `generate_variable_taxonomy` returns a taxonomy with its formulas, `refine_variable_taxonomy` another taxonomy
+  than the one it was given. The Variable map opens them once the request has answered, after a look at the
+  session, where a stopped script ends. One function opens a taxonomy, generated or loaded (`_open_taxonomy` in
+  `app_pages/data_insight.py`): the session and the engine, running or stopped, hold the same one, with its note;
+  an engine built later takes the session's (`ui.services.ai_engine`).
+- `library_searched` is kept for each thread: the page reads what its own request's search did.
+- The AI suggestions keep the concepts in the `concept_cache` that was the engine's before their search: a start
+  of the engine meanwhile puts another in its place.
 
 ### Key Design Decisions
 
@@ -500,17 +519,23 @@ RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin)
       `emptied()` before it empties the index, and its unfinished manifest before it stores its first chunk). A
       query that fails is looked at again (`DocumentIndex._query`): one that another start broke off by emptying the
       index (LanceDB drops the table, Qdrant deletes the collection) is refused too, not said as the store's error.
-      The callers catch what a search raises: the suggestions of Enrich and the Variable map's concept suggestions
-      (`suggest_computed_variables`) go on without passages, log the error by `exception_said` and set
-      `library_searched` to False (a page then shows `LIBRARY_NOT_SEARCHED` under them, kept in the session beside
-      the suggestions it is about; concepts drawn without passages are not kept in `concept_cache`), the column
-      renaming and the Variable map's taxonomy features go on without passages and say nothing, the AI quality
-      page's evaluation and test suite show `SEARCH_REFUSED` and record no score (the evaluation also calls
-      `changed()` once its answer is made: a suggestion's own search goes on without passages when it is refused;
-      one whose search failed, unrefused, is scored, and its record holds `"library_searched": false`), and the
-      Documents chat returns `SEARCH_REFUSED` (any other error its chain raises: `CHAT_FAILED`, the error logged by
-      `exception_said`; the text a chat connector answers for its own failure is returned as it is). The search
-      does not stop the engine: the index knows nothing of it.
+      The callers catch what a search raises. The engine's requests search through
+      `LibrarySearchMixin._library_passages` (`manage/rag_library.py`): the suggestions of Enrich and the Variable
+      map's concept suggestions (`suggest_computed_variables`), the column renaming, the taxonomy's generation and
+      Enrich Taxonomy go on without passages, log the error by `exception_said` and set `library_searched` to False
+      (None at the request's start). A page then shows `LIBRARY_NOT_SEARCHED` under what came back, kept in the
+      session beside the suggestions it is about (a key named `..._unsearched`, declared in `ui/keys.py` with the
+      lifetime of what it goes with), or `TAXONOMY_NOT_SEARCHED` above a generated taxonomy, kept with its saved
+      version (`generation_metadata.json`); concepts drawn without passages are not kept in `concept_cache`. A new
+      request that searches the library does the same: through the helper, with a line on its page. The AI quality
+      page's evaluation and test suite show `SEARCH_REFUSED` and record no score; an evaluation whose own search
+      fails otherwise shows `NOT_SCORED`, asks the chat model nothing and records nothing, and a test of the suite
+      then reads `ERROR`, without a score (the evaluation also calls `changed()` once its answer is made: a
+      suggestion's own search goes on without passages when it is refused; one whose search failed, unrefused, is
+      scored, and its record holds `"library_searched": false`), and the Documents chat returns `SEARCH_REFUSED`
+      (any other error its chain raises: `CHAT_FAILED`, the error logged by `exception_said`; the text a chat
+      connector answers for its own failure is returned as it is). The search does not stop the engine: the index
+      knows nothing of it.
     - **What a run keeps.** `concept_cache`, the concepts the chat model drew from the library's passages for the
       AI suggestions, lasts one run of the engine: `_drop_connections()`, which every stop and every start runs,
       drops it, so that the cache sends no chat model what an earlier run drew from a document set aside since.

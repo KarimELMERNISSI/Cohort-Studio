@@ -239,7 +239,7 @@ worker: the page says so.
 | --- | --- |
 | B.1 | Review the **quality scores** an LLM judge gives the AI answers: context relevance, faithfulness and answer relevance (0–10), the JSON success rate and a 7-day trend. |
 | B.2 | Keep a **test suite** of queries and their expected concepts (Embedding Health tab). |
-| B.3 | Run **manual evaluations** (one query or the test suite) and download the results as JSON. |
+| B.3 | Run **manual evaluations** (one query or the test suite) and download the results as JSON. When the search of your document library fails, an evaluation of one query scores and records nothing, and the page says so; a test of the suite reads "ERROR", without a score. |
 
 ---
 

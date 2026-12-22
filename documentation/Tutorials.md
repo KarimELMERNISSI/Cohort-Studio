@@ -104,12 +104,13 @@ deletes no row.
 1. Optionally add research PDFs in Settings > AI engine > *Document library* for richer context, and click **Initialise / reindex** (generation needs an initialised AI engine).
 2. Go to **Knowledge > Variable map**.
 3. Click **Generate Taxonomy** (or load a saved version from the sidebar).
-4. Wait for the AI to analyse your variables and generate the graph.
+4. Wait for the AI to analyse your variables and generate the graph: a click, or opening another page, stops it.
 5. Explore the interactive graph:
 - Select nodes to view their details below the graph.
 - Use **Search Variables** in the sidebar to find specific variables.
 6. **Refine** the taxonomy:
 - Use **Enrich Taxonomy** (sidebar, *Graph Actions*) to find related external variables and formulas, then review them in the **Overview** tab and click **Merge Selected**.
+- If a line says that your document library was not searched (above the tabs for the taxonomy, under *Enrichment Proposals* for the proposals), they were drawn without its passages: generate them again once the library answers (**New Taxonomy** replaces the open taxonomy: save it first to keep it).
 - Use **Refine Existing Variable (AI)** (**Refinement** tab) to correct definitions with your feedback.
 - Use **Add Missing Concept Node (AI)** (**Refinement** tab) to add implied clinical indices such as HOMA-IR.
 7. Click **Save New (vN)** in the sidebar to save the taxonomy as the next numbered version.
@@ -223,7 +224,8 @@ Administrator accounts cannot be deactivated or deleted from this page.
 - Go to the **Run Evaluation** tab (the AI engine must be initialised in Settings > AI engine).
 - Under *Quick Evaluation*, select the function to test, enter a test question (e.g. "How is BMI calculated?") and click **Run Evaluation**.
 - The system retrieves context, generates an answer and scores it automatically.
-- When the document library could not be searched for a suggestion (`suggest_computed_variables`), a line under the score says so, and the table of **Evaluation Details** marks that score later: "no" under **Library searched**.
+- The page first searches the document library, to give the judge its context. When that search fails, nothing is scored or recorded, and the page says so: run the evaluation again. If it fails again, the server's log names the error (under Docker, what `docker compose logs cohortstudio` shows; started with `streamlit run`, the terminal where it runs).
+- The two suggestion functions (`suggest_computed_variables`, `suggest_column_renaming`) search the library again themselves. When that second search fails, a line under the score says so, and the table of **Evaluation Details** reads "no" under **Library searched** for that score.
 - Add test cases in the **Embedding Health** tab and run them with **Run Test Suite**.
 4. **Review Metrics**:
 - Check the scores in **Quality Overview** and **Evaluation Details** to see if the RAG system needs re-indexing or prompt tuning. What the index holds (chunks, documents, embedding model) is shown in Settings > AI engine > *Vector database*.

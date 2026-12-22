@@ -61,6 +61,8 @@ Rename columns for clarity and consistency. Two approaches are available:
 ### AI-Assisted Renaming (RAG)
 - The AI engine suggests clearer, standardised names. The suggestions come from the language model; they are not checked against a terminology (UMLS, SNOMED CT or LOINC are not loaded).
 - Suggestions can be reviewed, accepted, or modified before applying.
+- The engine first searches your document library for passages about your columns. If the library could not be searched, a line under "AI Suggestions available." says so: the names were drawn without its passages. Generate them again; if the line comes back, ask a CohortStudio administrator: the server's log names the error (under Docker, what `docker compose logs cohortstudio` shows; started with `streamlit run`, the terminal where it runs).
+- An answer that gives no column another name reads "No new name was suggested."; if names are kept from an earlier request, the page says so, and they stay as they were with their own line.
 - Requires the AI engine (Settings > AI engine). The default is a local Ollama model, which needs no API key; the cloud providers need an API key and your confirmation that data may be sent to them, and so does an Ollama cloud model, which runs on ollama.com.
 
 ---

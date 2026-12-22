@@ -37,8 +37,9 @@ retrieval. On the Documents page, choose the documents in the sidebar (*Choose D
   Vector database card reads "being built", and a click here is refused until that start ends. An engine that runs
   in another tab answers from no index but the one its own start left: once a start here has rebuilt that index,
   while it rebuilds it, or once it has left it half-way, a search there finds nothing in it and sends nothing of it
-  to the chat model (the chat with a document says that the index changed; the suggestions of Enrich and the
-  Variable map's concept suggestions go on without passages of your library, and a line under them says so). That
+  to the chat model (the chat with a document says that the index changed; the AI suggestions of Enrich, the
+  renaming suggestions and the Variable map's requests go on without passages of your library, and a line on the
+  page says so). That
   engine stops at the next action there, before it is used: its card says why, and **Initialise / reindex** there
   starts it again on the documents selected there. Run the AI engine in one tab at a time.
 - **If your preferences cannot be saved or read,** a line under the list says so. If they cannot be saved, look at

@@ -6,6 +6,102 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### AI engine: the renaming suggestions, the variable map and AI quality say when your library was not searched
+
+- **What was so.** Like the AI suggestions (the section "each start forgets the concepts drawn before", below),
+  four more requests search your document library before they ask the chat model: **AI Renaming Suggestions
+  (RAG)**, the Variable map's **Generate Taxonomy** and **New Taxonomy**, its **Enrich Taxonomy**, and a **Quick
+  Evaluation** on Admin > AI quality. When that search failed (the embedding provider or the vector database did
+  not answer), the request went on without passages, and what came back was shown with no word of it: the first
+  three in every version since 2.0.0, AI quality since 2.1.0, which brought the page. Each now says so, and the
+  server's log names the error, by its kind and its words without quoted strings or paths. The first three say so
+  too when their search is refused because a start in another tab changed the index, which is new in this version
+  (the section "one start of an index at a time", below).
+- **AI Renaming Suggestions (RAG)** (Explore > Statistics & correlations, **Columns Renaming**). "Your document
+  library was not searched for these suggestions." stands under "AI Suggestions available.", for as long as these
+  suggestions are kept. An answer that gives no column another name now reads "No new name was suggested."; it
+  read "Suggestions received!" over a list with nothing to apply. The names kept from an earlier request stay as
+  they were, with their own line when they have one, and the page says that they are an earlier request's. The
+  line also stands under an answer that is no list of names, which is shown as the chat model wrote it.
+- **A generated taxonomy** (Knowledge > Variable map). "Your document library was not searched when this taxonomy
+  was generated." stands above the tabs for as long as that taxonomy is open. The line is saved with the version,
+  by **Save New (vN)** and **Overwrite**, in a small file beside the taxonomy's and the formulas',
+  `generation_metadata.json`: **Load** shows it again. **Export JSON** stays the taxonomy alone. A version saved
+  by an earlier release has no such file and shows no line, however it was generated.
+- **Enrich Taxonomy.** "Your document library was not searched for these suggestions." stands in the sidebar under
+  the request's message ("Found N vars & M formulas!" or "No new candidates found."), and in the Overview under
+  **Enrichment Proposals** for as long as the proposals are kept. A request that finds nothing while an earlier
+  one's proposals are kept says whose they are.
+- **The enrichment proposals go with their taxonomy.** They stayed on the page when another taxonomy was generated
+  or loaded, and were then offered for merging into a taxonomy they were not drawn for: a new or loaded taxonomy
+  now clears them, and the concepts suggested under **Refinement** too; the page says so beside the proposals.
+  **Discard All** cleared the proposed variables and left the proposed formulas, so the heading and the formulas
+  stayed with no way to discard them (since 2.0.0): it now clears both.
+- **The Overview's column "Context" is named "Clinical usage"** and reads "yes" or "no"; it read "Documented" or
+  "None" (since 2.3.0). A generated taxonomy's notes on clinical usage are written by the chat model, in a step
+  that searches no document. In the CSV downloaded from that table's toolbar, the column's name and its two values
+  change the same way: a script that reads it needs the new ones.
+- **AI quality: a Quick Evaluation scores nothing when its own search fails.** The page searches your library
+  itself, to give the judge its context. When that search failed, the answer was scored against the words "No
+  context retrieved", recorded, and counted in the averages of the **Quality Overview**. Now the chat model is
+  asked nothing, nothing is scored or recorded, and the page says: "Your document library could not be searched,
+  so nothing was scored or recorded. Run the evaluation again; if it fails again, ask a CohortStudio
+  administrator: the server's log names the error." The records made before are not changed. To look for them: a
+  record of such an evaluation has no `chunks_evaluated` field. A record whose search found no passage, or whose
+  judge failed on the context, has none either.
+- **AI quality: Run Test Suite.** A test whose search of the library failed read "ERROR" with a score of 0, which
+  nothing had given it, and neither the page nor the server's log said why (since 2.1.0). Such a test now has no
+  score ("N/A"), the server's log names its error, and a line under the results counts these tests.
+- **AI quality: a Quick Evaluation of `suggest_column_renaming`.** The renaming searches the library again by
+  itself. When that second search fails, the evaluation is scored as before, with the line under its score and
+  `"library_searched": false` in its record, as for `suggest_computed_variables`.
+- For developers: the search of the library and its record are in one place, `manage/rag_library.py`
+  (`LibrarySearchMixin._library_passages`, with the three sentences the pages show); each request sets
+  `library_searched` to None at its start. The simple taxonomy built its search query inside the `try` that
+  swallowed the search's errors, so a column name that was not text stopped the search with no word: the query is
+  now built first, from the names as text.
+
+### Variable map: a taxonomy opens whole, and the page and the AI engine hold the same one
+
+- **A generation that is stopped changes nothing.** A click, or opening another page, stops a request of the AI
+  engine that is still running. The engine opened the new taxonomy from the first of its five steps on: a **New
+  Taxonomy** stopped after that step left an unfinished taxonomy in place of the one that was open, as if it were
+  the version loaded before, and **Overwrite** wrote it over that version (every version since 2.0.0). A new
+  taxonomy now opens once its generation has ended; until then the open one stays, with its formulas and its
+  proposals. The page now says, while a generation runs, that a click stops it, and afterwards that it was
+  stopped or that the new taxonomy is open.
+- **Nor does it change what you open in the meantime.** A stopped request still finishes, on the server, the step
+  it was in, while the page already answers you. The formulas of a **New Taxonomy** stopped that way were added to
+  those of a version loaded in the meantime, that version's own formulas could be rewritten with other variables,
+  and **Overwrite** wrote both to it. The taxonomy of a stopped **Refine Selected Variables** took the place of
+  that version, under its name, or of the taxonomy you had merged proposals into (every version since 2.0.0). What
+  a stopped generation or refinement finds is now dropped.
+- **A Refine that fails changes nothing.** When its answer could be read only in part, the first variables were
+  changed on the page under "Refinement failed" (every version since 2.0.0). The open taxonomy now stays as it
+  was.
+- **A concept added keeps the others.** After **Generate Taxonomy**, the first concept added with **Add to Graph**
+  took the place of the whole taxonomy: the map held that one concept, and **Save New (vN)** saved it alone (since
+  2.2.0, which brought **Add to Graph**). It now joins the others.
+- **A stop and a start of the AI engine keep the open taxonomy.** The engine is stopped by a start that fails
+  (since 2.4.1) and, new in this version, when a start in another tab changes its index (below). A taxonomy made
+  with **Generate Taxonomy** then left the page; a version loaded in the meantime gave way, at the next start, to
+  the taxonomy the engine had held before, and **Overwrite** wrote that one over the version loaded. The open
+  taxonomy now stays.
+- **A version loaded before the AI engine is started serves the AI suggestions.** Only a running engine received
+  the version. With **Use Variable Taxonomy** ticked, the AI suggestions of Enrich went without it and did not
+  say so (every version since 2.0.0), and so did the concepts suggested under **Refinement** (since 2.2.0).
+- **New Taxonomy starts with no formula.** It kept those of the taxonomy it replaced, and they were saved with the
+  new version (since 2.0.0), where the handbook says that a new generation does not start from an earlier
+  taxonomy. An answer that holds no variable is now an error and leaves the open taxonomy in place, where it put
+  an empty one.
+- **Save New (vN)** and **Overwrite** replace each file of a version in one step, the taxonomy's last: a save that
+  broke off, on a full disk for example, could leave a file cut short, or a version without its formulas.
+- For developers: `generate_variable_taxonomy` returns `(taxonomy, formulas, error)`, it returned `(taxonomy,
+  error)`; neither it nor `refine_variable_taxonomy` sets `RAGManager.variable_taxonomy` any more, and
+  `RAGManager.formulas_registry` is gone. The page opens a taxonomy, generated or loaded (`_open_taxonomy` in
+  `app_pages/data_insight.py`), in the session and in the engine, running or stopped; an engine built later
+  takes the session's (`ui.services.ai_engine`).
+
 ### The server's log: an Ollama server's error reply and a chat model's reply are no longer written to it
 
 - **A chat request.** When an Ollama server answered a chat request with an error (any status but 200), the
@@ -113,8 +209,7 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   its kind and its words without quoted strings or paths.
   **AI Renaming Suggestions (RAG)** (Explore > Statistics & correlations), the Variable map's **Generate
   Taxonomy**, **New Taxonomy** and **Enrich Taxonomy**, and a **Quick Evaluation** of `suggest_column_renaming`,
-  `query (Q&A)` or `custom` also go on without passages when the library cannot be searched, and say nothing of
-  it.
+  `query (Q&A)` or `custom` went on without passages too: they have their own section, above.
 - **The AI quality record.** A **Quick Evaluation** of a suggestion drawn without your library is scored as
   before, and its record now holds a new field, `"library_searched": false`. **Evaluation Details** marks that
   score in its table: "no" under **Library searched**, a column drawn beside **Overall** only when a listed score
@@ -132,7 +227,7 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 - For developers: `RAGManager._drop_connections()`, which every stop and every start runs, drops `concept_cache`.
   `ComputedVarsMixin.suggest_computed_variables` sets `library_searched` (None before a search; False when the
   search raised, which it logs by `exception_said`) and keeps in `concept_cache` only concepts drawn from a search
-  that answered; the pages show `manage.rag_computed_vars.LIBRARY_NOT_SEARCHED` when it is False, and nothing for
+  that answered; the pages show `manage.rag_library.LIBRARY_NOT_SEARCHED` when it is False, and nothing for
   an engine of older code that lacks it. The session keeps that fact beside the suggestions it is about, with
   their lifetime (`ai_suggestions_unsearched`, `refine_suggestions_unsearched`; `ui/keys.py` now declares
   `refine_suggestions_text` too, and the ceiling of undeclared session keys falls from 31 to 30). The Documents

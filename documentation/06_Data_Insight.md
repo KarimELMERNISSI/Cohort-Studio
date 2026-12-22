@@ -27,7 +27,7 @@ Edges link a variable to its category, the input variables of a formula to the f
 
 1. **Load or Create** — Load a saved version (choose it in the sidebar, then **Load**; while no taxonomy is open,
    the page also offers **Load vN**), or generate a new taxonomy from the current dataset with **Generate Taxonomy** (shown while no taxonomy is open) or **New Taxonomy** (sidebar, *Graph Actions*). Generation needs a loaded dataset and an initialised AI engine.
-2. **AI Generation** — The AI engine analyses the column names (with simple summaries of their values when you start from **Generate Taxonomy**) and passages retrieved from your indexed documents, to infer standard names, categories, clinical usage and formulas.
+2. **AI Generation** — The AI engine analyses the column names (with simple summaries of their values when you start from **Generate Taxonomy**) and passages retrieved from your indexed documents, to infer standard names and categories. The clinical usage notes and the formulas then come from the language model alone: no document is searched for them.
 3. **Review** — Inspect the generated graph in the interactive visualisation (offline Plotly engine by default; yFiles optional).
 4. **Iterate** — Enrich or refine the taxonomy as needed, then save it as a version.
 
@@ -39,6 +39,12 @@ Edges link a variable to its category, the input variables of a formula to the f
 
 A new generation does not start from an earlier taxonomy. To build on a saved version, load it and use the refinement tools below.
 
+The new taxonomy opens once its generation has ended. A click, or opening another page, stops the generation: the taxonomy that was open stays, and the page says that the generation was stopped. Leave the page as it is until the end.
+
+If your document library was not searched, a line above the tabs says so (see *When your document library was not searched*, below).
+
+In the **Overview** tab, the column **Clinical usage** reads "yes" for a variable that has a note on its clinical usage (shown in **Variable Details**), and "no" otherwise.
+
 ---
 
 ## Taxonomy Refinement
@@ -47,9 +53,21 @@ After initial generation, several tools are available to improve the taxonomy. T
 
 ### Enrich
 
-- **Enrich Taxonomy** (sidebar, *Graph Actions*) — The AI looks for related external variables and formulas, up to the chosen *Neighborhood Distance* (1 to 3). The proposals appear in the **Overview** tab under *Enrichment Proposals*: tick **Keep?** for the variables to add, then click **Merge Selected**, or **Discard All**.
+- **Enrich Taxonomy** (sidebar, *Graph Actions*) — The AI looks for related external variables and formulas, up to the chosen *Neighborhood Distance* (1 to 3). The proposals appear in the **Overview** tab under *Enrichment Proposals*: tick **Keep?** for the variables to add, then click **Merge Selected**, or **Discard All**, which discards the proposed variables and formulas. The proposals belong to the taxonomy that was open: generating or loading another taxonomy clears them. A line says so when your document library was not searched (see below).
 - **Refine Existing Variable (AI)** (**Refinement** tab) — Select variables, write feedback on their definitions, and click **Refine Selected Variables**: the AI updates them.
-- **Add Missing Concept Node (AI)** (**Refinement** tab) — Name a concept or score (e.g. HOMA-IR), optionally restrict the AI to some variables (*Involved Variables*; else it is asked about the columns of the open dataset or, with none open, the variables of the map) and choose a *Target Category* (*Auto (AI)* lets the AI choose, and sends it the names of the map's categories), click **Generate Concept Suggestions**, then **Add to Graph** for each suggestion you keep. The concept is added with its formula and linked to its input variables. If your document library could not be searched, a line under **Suggested Concepts** (or under "No suggestions returned.") says so: they were drawn without its passages. Generate them again; if the line comes back, ask a CohortStudio administrator: the server's log names the error (under Docker, what `docker compose logs cohortstudio` shows; started with `streamlit run`, the terminal where it runs).
+- **Add Missing Concept Node (AI)** (**Refinement** tab) — Name a concept or score (e.g. HOMA-IR), optionally restrict the AI to some variables (*Involved Variables*; else it is asked about the columns of the open dataset or, with none open, the variables of the map) and choose a *Target Category* (*Auto (AI)* lets the AI choose, and sends it the names of the map's categories), click **Generate Concept Suggestions**, then **Add to Graph** for each suggestion you keep. The concept is added with its formula and linked to its input variables. Another taxonomy, generated or loaded, clears the suggestions. A line says so when your document library was not searched (see below).
+
+### When your document library was not searched
+
+A generation, **Enrich Taxonomy** and **Generate Concept Suggestions** first search your document library. When that search fails (the vector database or the embedding provider did not answer, or a start in another tab changed the index), the request goes on without its passages, and a line says so:
+
+| Where the line stands | What then comes from the language model alone | Once the library answers |
+| --- | --- | --- |
+| Above the tabs, for as long as the taxonomy is open | The taxonomy's names and categories | Click **New Taxonomy**. It replaces the open taxonomy, with what you merged, refined or added: save a version first to keep it. |
+| In the sidebar, under the request's message, and under *Enrichment Proposals* | The proposals | Click **Enrich Taxonomy** again: new proposals replace these. |
+| Under **Suggested Concepts** (or under "No suggestions returned.") | The suggestions | Click **Generate Concept Suggestions** again. |
+
+If the line comes back, ask a CohortStudio administrator: the server's log names the error (under Docker, what `docker compose logs cohortstudio` shows; started with `streamlit run`, the terminal where it runs).
 
 ### Link repair on load
 
@@ -66,7 +84,7 @@ each variable to the saved formulas that use or produce it, in one click. There 
 | **Overwrite** | Replaces the loaded version with the current taxonomy and formulas. |
 | **Load** | Restores a saved version chosen in the sidebar list. |
 
-Versions are stored in your workspace, per user; they are not tied to a dataset. There is no comparison between versions.
+Versions are stored in your workspace, per user; they are not tied to a dataset. There is no comparison between versions. The line of a taxonomy generated without your document library is saved with the version, in a small file beside the taxonomy and the formulas, `generation_metadata.json`, and shown again when you load it. A version saved by CohortStudio 2.4.1 or before has no such file: it shows no line, even when your library was not searched for it.
 
 ---
 
