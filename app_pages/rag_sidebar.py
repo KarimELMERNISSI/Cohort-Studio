@@ -23,9 +23,6 @@ from core.registry import Selection, as_code
 from core.workspace import library_pdfs, remove_pdf, safe_filename
 from manage.ai_payload import (
     cloud_model,
-    host_of,
-    on_this_machine,
-    outside_private_network,
     provider_label,
     recipient,
     server_recipient,
@@ -52,6 +49,9 @@ from manage.server_addresses import (
     AddressList,
     NotAllowed,
     address_name,
+    host_of,
+    on_this_machine,
+    outside_private_network,
 )
 from manage.vectorstores import (
     INDEX_CHANGED,

@@ -404,8 +404,8 @@ MECHANISMS = [
 ]
 
 # Where a connector runs, which no registry says. The line between the second zone and the third is the code's own
-# (manage.ai_payload.outside_private_network): this machine and the private network on one side, everything else on
-# the other.
+# (manage.server_addresses.outside_private_network): this machine and the private network on one side, everything
+# else on the other.
 PLACES = {
     "server": {
         "label": "On your server",

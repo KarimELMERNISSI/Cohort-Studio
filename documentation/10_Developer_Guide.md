@@ -319,7 +319,7 @@ the bricks it touches.
    `utils/settings.py` and `.env.example`, and its chat and embedding connectors as `"module:Class"`, written in
    `manage/rag/providers/<name>.py`), and its member in `ProviderType` (`manage/rag/schemas.py`), through which the
    factory builds every engine. A provider declared not cloud is sent data with no confirmation whenever its address
-   reads as this machine or the private network (`manage/ai_payload.py`). An identity provider: its name in
+   reads as this machine or the private network (`manage/server_addresses.py`). An identity provider: its name in
    `IAMProviderType` (`manage/iam/schemas.py`) and its settings. Then the setting accepts the name, and Settings offers
    it where it can run (not an identity provider, which the setting alone chooses).
 5. Say where it runs in the architecture explorer's words (`FAMILIES` in

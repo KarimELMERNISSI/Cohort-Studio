@@ -88,12 +88,11 @@ from enrich.recode import (
 from manage.ai_payload import (
     MIN_COUNT,
     category_values,
-    host_of,
-    on_this_machine,
     provider_label,
     recipient,
     server_recipient,
 )
+from manage.server_addresses import host_of, on_this_machine
 from ui.components.levels import show_level
 from ui.components.text import plain
 from ui.quality_charts import chart_config

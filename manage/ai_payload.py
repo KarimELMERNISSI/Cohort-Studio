@@ -22,21 +22,19 @@ user's confirmation.
 
 from __future__ import annotations
 
-import ipaddress
 import logging
 import math
 import os
 import re
-import socket
 from collections.abc import Iterable, Mapping
 from typing import Any
-from urllib.parse import urlparse
 
 import pandas as pd
 
 from core.workspace import file_name_of
 from enrich.recode import free_text, level_counts
 from manage.rag.providers import AI_PROVIDERS, declared
+from manage.server_addresses import host_of, on_this_machine, outside_private_network
 
 logger = logging.getLogger(__name__)
 
@@ -82,8 +80,6 @@ TRACING_VARIABLES = (
     "LANGCHAIN_TRACING",
     "LANGCHAIN_HANDLER",
 )
-THIS_MACHINE = frozenset({"", "localhost", "127.0.0.1", "::1"})
-PRIVATE_SUFFIXES = (".local", ".lan", ".internal", ".home.arpa", ".localdomain")
 
 
 def _frequent_values(series: pd.Series) -> dict[str, int]:
@@ -331,42 +327,6 @@ def category_values(
     return sent, len(counts) - len(sent)
 
 
-def host_of(url: str | None) -> str:
-    """The host of a service address ("" when there is none), as an HTTP client reads it: a backslash counts as a
-    slash, so a name and an "@" before it cannot hide the host the client connects to."""
-    url = (url or "").strip().replace("\\", "/")
-    return urlparse(url if "//" in url else f"//{url}").hostname or ""
-
-
-def _numeric_address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-    """The address a numeric host stands for, as the system's resolver reads it without a lookup (134744072 and
-    0x08.0x08.0x08.0x08 are 8.8.8.8), or None for a name."""
-    try:
-        found = socket.getaddrinfo(host, None, flags=socket.AI_NUMERICHOST)
-    except OSError, UnicodeError, ValueError:
-        return None
-    return ipaddress.ip_address(str(found[0][4][0]).split("%")[0]) if found else None
-
-
-def on_this_machine(url: str | None) -> bool:
-    return host_of(url).lower() in THIS_MACHINE
-
-
-def outside_private_network(url: str | None) -> bool:
-    """
-    Whether an address may be anywhere: neither this machine nor a private network (the private and link-local
-    address ranges, a single-label name such as a Docker service, a .local, .lan or .internal name). Data sent
-    there may leave the user's organisation.
-    """
-    host = host_of(url).lower()
-    if host in THIS_MACHINE:
-        return False
-    address = _numeric_address(host)
-    if address is None:
-        return "." in host and not host.endswith(PRIVATE_SUFFIXES)
-    return not (address.is_private or address.is_loopback or address.is_link_local)
-
-
 def recipient(
     provider: str | None, base_url: str | None, model: str | None, *, remote_host: str | None = None
 ) -> str | None:
@@ -490,11 +450,8 @@ __all__ = [
     "document_name",
     "drop_library_variables",
     "frequent_values",
-    "host_of",
     "local_providers",
     "meaning_of",
-    "on_this_machine",
-    "outside_private_network",
     "provider_label",
     "recipient",
     "store_recipient",

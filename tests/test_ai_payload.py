@@ -278,7 +278,8 @@ def test_a_qdrant_server_outside_the_network_is_a_recipient(url: str | None, fou
 )
 def test_an_address_is_read_as_the_client_connects_to_it(url: str) -> None:
     """Each passed a public server for a local one, so an Ollama or a Qdrant server there skipped the confirmation."""
-    from manage.ai_payload import outside_private_network, recipient, store_recipient
+    from manage.ai_payload import recipient, store_recipient
+    from manage.server_addresses import outside_private_network
 
     assert outside_private_network(url)
     assert store_recipient(url) is not None and recipient("ollama", url, None) is not None

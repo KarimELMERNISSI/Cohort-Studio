@@ -16,16 +16,22 @@ user sees: no "@" nor "://", and no two alike); it is read whole and written who
 atomically, under a lock. A missing, unreadable or oversized file, or an entry that is not an address, adds nothing:
 the deployment's addresses are still offered. Who added, renamed or removed an address is logged too (never a name's
 text), since the file forgets an address once removed. The file outlives a deleted account: it is one of the server's stores of account names.
+
+The module also says where any address is: on this machine (:func:`on_this_machine`), on the private network, or anywhere
+(:func:`outside_private_network`). It loads no AI package, so the sign-in and the command line may ask it.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
+import socket
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 from core.workspace import UserScope, data_root, path_lock, write_atomic
 from utils.logging_config import single_line
@@ -38,6 +44,8 @@ VERSION = 1
 ADDRESS_REMOVED = "removed from CohortStudio's list"
 MAX_ADDED = 50  # an administrator's list, not a directory
 MAX_BYTES = 64 * 1024  # a list of 50 addresses holds a few kilobytes: a larger file is not read
+THIS_MACHINE = frozenset({"", "localhost", "127.0.0.1", "::1"})
+PRIVATE_SUFFIXES = (".local", ".lan", ".internal", ".home.arpa", ".localdomain")
 
 
 class NotAllowed(PermissionError):
@@ -311,6 +319,42 @@ def _qdrant_deployment() -> list[str]:
     return get_settings().vector_store.qdrant_address_list()
 
 
+def host_of(url: str | None) -> str:
+    """The host of a service address ("" when there is none), as an HTTP client reads it: a backslash counts as a
+    slash, so a name and an "@" before it cannot hide the host the client connects to."""
+    url = (url or "").strip().replace("\\", "/")
+    return urlparse(url if "//" in url else f"//{url}").hostname or ""
+
+
+def _numeric_address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """The address a numeric host stands for, as the system's resolver reads it without a lookup (134744072 and
+    0x08.0x08.0x08.0x08 are 8.8.8.8), or None for a name."""
+    try:
+        found = socket.getaddrinfo(host, None, flags=socket.AI_NUMERICHOST)
+    except OSError, UnicodeError, ValueError:
+        return None
+    return ipaddress.ip_address(str(found[0][4][0]).split("%")[0]) if found else None
+
+
+def on_this_machine(url: str | None) -> bool:
+    return host_of(url).lower() in THIS_MACHINE
+
+
+def outside_private_network(url: str | None) -> bool:
+    """
+    Whether an address may be anywhere: neither this machine nor a private network (the private and link-local
+    address ranges, a single-label name such as a Docker service, a .local, .lan or .internal name). Data sent
+    there may leave the user's organisation.
+    """
+    host = host_of(url).lower()
+    if host in THIS_MACHINE:
+        return False
+    address = _numeric_address(host)
+    if address is None:
+        return "." in host and not host.endswith(PRIVATE_SUFFIXES)
+    return not (address.is_private or address.is_loopback or address.is_link_local)
+
+
 # The Ollama services (chat, embeddings): OLLAMA_BASE_URL first, then CMP_OLLAMA_ADDRESSES, then those added
 OLLAMA_ADDRESSES = AddressList("ollama", "Ollama", _ollama_deployment)
 # The Qdrant servers that keep the index (no server: the embedded mode): CMP_QDRANT_URL, then those added
@@ -327,4 +371,7 @@ __all__ = [
     "AddressList",
     "NotAllowed",
     "address_name",
+    "host_of",
+    "on_this_machine",
+    "outside_private_network",
 ]

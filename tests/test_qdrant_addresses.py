@@ -184,7 +184,7 @@ def test_the_client_reaches_the_host_the_badge_names(written: str) -> None:
 
     from qdrant_client import QdrantClient
 
-    from manage.ai_payload import host_of
+    from manage.server_addresses import host_of
 
     offered = qdrant_address(written)
     client = QdrantClient(url=offered, check_compatibility=False)
