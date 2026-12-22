@@ -314,14 +314,13 @@ the bricks it touches.
 4. What else its family needs. A graph engine: nothing. A vector database: its member in `VectorEngine`
    (`manage/vectorstores/base.py`) and, when it has a server, its list of addresses (`manage/server_addresses.py`)
    and its recipient for the confirmation (`manage.ai_payload.store_recipient`). An AI provider: its declaration
-   (`manage/rag/providers/declarations.py`: cloud or not, its SDK, the setting of its key, which also goes into
-   `utils/settings.py` and `.env.example`, and its chat and embedding connectors as `"module:Class"`, written in
-   `manage/rag/providers/<name>.py`), and its member in `ProviderType` (`manage/rag/schemas.py`), through which the
-   factory builds every engine. A provider declared not cloud is sent data with no confirmation whenever its
-   address reads as this machine or the private network (`manage/ai_payload.py`). An identity provider: its name in
-   `IAMProviderType`
-   (`manage/iam/schemas.py`) and its settings. Then the setting accepts the name, and Settings offers it where it can
-   run (not an identity provider, which the setting alone chooses).
+   (`manage/rag/providers/declarations.py`: cloud or not, the address where a cloud one is asked, its SDK, the
+   setting of its key, which also goes into `utils/settings.py` and `.env.example`, and its chat and embedding
+   connectors as `"module:Class"`, written in `manage/rag/providers/<name>.py`), and its member in `ProviderType`
+   (`manage/rag/schemas.py`), through which the factory builds every engine. A provider declared not cloud is sent data
+   with no confirmation whenever its address reads as this machine or the private network (`manage/ai_payload.py`). An
+   identity provider: its name in `IAMProviderType` (`manage/iam/schemas.py`) and its settings. Then the setting accepts
+   the name, and Settings offers it where it can run (not an identity provider, which the setting alone chooses).
 5. Say where it runs in the architecture explorer's words (`FAMILIES` in
    `dev_scripts/architecture_explorer/explorer_levels.py`: its zone, what it receives there, what is asked first):
    the explorer's build, and its test, stop without that.
@@ -461,6 +460,9 @@ new run and on the same engine. What it wrote there would mix with what the user
   provider's embeddings (local Ollama by default, so the library is indexed on the server and only the retrieved
   passages reach Claude); the index manifest records that embedding provider. Model IDs: `claude-fable-5-1`
   (default, most capable), `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`.
+- **A cloud provider is asked at the address it declares** (`api_base` in `manage/rag/providers/declarations.py`): its
+  connectors give it to the provider's library, which would else take one from the server's environment, and send the
+  data to a recipient that the Data sharing card does not name.
 - **The temperature goes only to the models that take it**: a provider declares the beginnings of their names
   (`temperature_for` in `manage/rag/providers/declarations.py`). Claude's models and Google's since Gemini 3.5 Flash
   choose their own sampling; their connectors send none, and Settings greys the slider. A Gemini model whose name

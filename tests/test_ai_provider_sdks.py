@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import importlib
 import importlib.util
 import json
 import re
@@ -23,6 +24,7 @@ from pathlib import Path
 import pytest
 
 import utils.optional as opt
+from manage.rag.providers import cloud_providers, declared
 from utils.logging_config import exception_said
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -112,6 +114,51 @@ def test_each_ai_provider_imports_only_what_the_ai_extra_installs(file: Path) ->
     assert not undeclared, f"{file.name} imports packages that the 'ai' extra does not install: {undeclared}"
 
 
+@pytest.mark.parametrize("provider", sorted(cloud_providers()))
+def test_each_cloud_provider_is_asked_at_the_address_it_declares(
+    provider: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Left to itself, a provider's library takes its address from the server's environment: with one set there for
+    another program, the questions, the passages and the key went to it, and the Data sharing card did not say so.
+    """
+    declaration = declared(provider)
+    pytest.importorskip("langchain_core")
+    pytest.importorskip(declaration.sdk)
+    from manage.rag import ProviderConfig, ProviderType
+
+    asked = []
+    for library in ("httpx", "httpx2"):  # the HTTP libraries of the providers' own
+        if importlib.util.find_spec(library) is None:
+            continue
+        http = importlib.import_module(library)
+
+        def refuse(transport, request, http=http):
+            asked.append(f"{request.url.scheme}://{request.url.host}{request.url.path}")
+            return http.Response(400, json={"error": {"message": "refused"}}, request=request)
+
+        monkeypatch.setattr(http.HTTPTransport, "handle_request", refuse)
+    # another address than the library's own, on which a connector that names none falls back when no variable is set
+    monkeypatch.setattr(declaration, "api_base", "https://declared.example.org/v1")
+    for variable in ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "GOOGLE_GEMINI_BASE_URL"):
+        monkeypatch.setenv(variable, "https://gateway.example.org/v1")
+
+    def connector(path: str):
+        module, _, name = path.partition(":")
+        return getattr(importlib.import_module(module), name)
+
+    config = ProviderConfig(provider=ProviderType(provider), api_key="made-up", max_retries=1)
+    chat = connector(declaration.chat_connector)(config=config)
+    assert "refused" in chat.invoke("a question").content
+    chat.get_available_models()
+    if declaration.embeds():
+        with pytest.raises(Exception, match="refused"):
+            connector(declaration.embedding_connector)(config).embed_query("a question")
+    assert len(asked) == (3 if declaration.embeds() else 2)
+    for address in asked:
+        assert address.startswith(declaration.api_base), address
+
+
 def _answer(request):
     """The OpenAI-compatible API, as OpenAI and Mistral serve it."""
     import httpx
@@ -180,8 +227,6 @@ def _offline(provider: str, answer):
         embedding_model="embedding-model",
     )
     chat, embeddings = chat_class(config=config), embedding_class(config)
-    if provider == "mistral":
-        assert str(chat.client.base_url).rstrip("/") == mistral.MISTRAL_API_BASE
     chat.client = embeddings.client = openai.OpenAI(
         api_key="sk-test",
         base_url=str(chat.client.base_url),

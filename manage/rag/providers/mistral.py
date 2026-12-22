@@ -16,10 +16,9 @@ from utils.logging_config import exception_said, redact_secrets
 
 from ..base import BaseEmbeddingConnector, BaseLLMConnector
 from ..schemas import ProviderConfig
+from .declarations import Mistral
 
 logger = logging.getLogger(__name__)
-
-MISTRAL_API_BASE = "https://api.mistral.ai/v1"
 
 try:
     from openai import OpenAI
@@ -40,7 +39,7 @@ class MistralChatConnector(BaseLLMConnector):
         if MISTRAL_AVAILABLE and config.api_key:
             self.client = OpenAI(
                 api_key=config.api_key,
-                base_url=config.base_url or MISTRAL_API_BASE,
+                base_url=config.base_url or Mistral.api_base,
                 timeout=config.timeout_seconds,
             )
 
@@ -111,7 +110,7 @@ class MistralEmbeddingConnector(BaseEmbeddingConnector):
         if MISTRAL_AVAILABLE and config.api_key:
             self.client = OpenAI(
                 api_key=config.api_key,
-                base_url=config.base_url or MISTRAL_API_BASE,
+                base_url=config.base_url or Mistral.api_base,
                 timeout=config.timeout_seconds,
             )
 

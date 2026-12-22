@@ -16,6 +16,7 @@ from utils.logging_config import exception_said, redact_secrets
 
 from ..base import BaseEmbeddingConnector, BaseLLMConnector
 from ..schemas import ProviderConfig
+from . import declarations
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +39,7 @@ class OpenAIChatConnector(BaseLLMConnector):
         if OPENAI_AVAILABLE and config.api_key:
             self.client = OpenAI(
                 api_key=config.api_key,
-                base_url=config.base_url or None,
+                base_url=config.base_url or declarations.OpenAI.api_base,
                 timeout=config.timeout_seconds,
             )
 
@@ -113,7 +114,7 @@ class OpenAIEmbeddingConnector(BaseEmbeddingConnector):
         if OPENAI_AVAILABLE and config.api_key:
             self.client = OpenAI(
                 api_key=config.api_key,
-                base_url=config.base_url or None,
+                base_url=config.base_url or declarations.OpenAI.api_base,
                 timeout=config.timeout_seconds,
             )
 

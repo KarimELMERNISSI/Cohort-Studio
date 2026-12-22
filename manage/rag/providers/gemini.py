@@ -58,8 +58,8 @@ NOT_CHAT_MODELS = (
 )
 # How long Google may take to process an uploaded file before read_document gives up, and how often it is asked
 _PROCESSING_SECONDS, _POLL_SECONDS = 300.0, 2.0
-# The Gemini API's address, and its stable version
-GEMINI_API_BASE, API_VERSION = "https://generativelanguage.googleapis.com/", "v1"
+# The Gemini API's stable version
+API_VERSION = "v1"
 
 
 def google_client(api_key: str) -> Any:
@@ -70,7 +70,7 @@ def google_client(api_key: str) -> Any:
     (GOOGLE_GEMINI_BASE_URL), to Google Cloud's service (GOOGLE_GENAI_USE_VERTEXAI) or to another version
     (GOOGLE_GENAI_API_VERSION).
     """
-    options = types.HttpOptions(base_url=GEMINI_API_BASE, api_version=API_VERSION)
+    options = types.HttpOptions(base_url=Gemini.api_base, api_version=API_VERSION)
     return genai.Client(vertexai=False, api_key=api_key, http_options=options)
 
 

@@ -58,23 +58,29 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   by a version under development, with another Gemini embedding model than the default, is to be built again by hand:
   turn off **Reuse the existing index** first. Nothing in an index says which passages another model embedded.
 
-### AI engine: Google Gemini is asked at its own address, whatever the server's environment says
+### AI engine: each cloud provider is asked at its own address, whatever the server's environment says
 
-- **What was wrong, since 2.3.0 at least.** Google's library reads in the server's environment which of Google's services
-  to ask, and at which address. With one of these variables set, for another program say, what CohortStudio sends to
-  Google Gemini went elsewhere, with the key, and the Data sharing card did not say so:
-  - `GOOGLE_GENAI_USE_VERTEXAI` or `GOOGLE_GENAI_USE_ENTERPRISE`, at `true` or `1`: to Google Cloud's service (Vertex AI),
-    except the PDF file itself, for which Document insight gave an empty graph and no error;
-  - `GOOGLE_GEMINI_BASE_URL`: to the address it holds; the PDF file itself went where that address said, to it or to
-    Google.
-- **Now** CohortStudio names the service, its address (`generativelanguage.googleapis.com`) and its stable version, `v1`
+- **What was wrong, since 2.3.0 at least.** A provider's library reads in the server's environment which address to ask,
+  and Google's which of its services too. With one of these variables set, for another program say, what CohortStudio
+  sends to the provider went elsewhere, with the key, and the Data sharing card did not say so:
+  - `OPENAI_BASE_URL`, with OpenAI: to the address it holds (up to 2.4.1, only where the `openai` package had been
+    installed by hand);
+  - `ANTHROPIC_BASE_URL`, with Claude, since 2.4.0: to the address it holds;
+  - `GOOGLE_GEMINI_BASE_URL`, with Google Gemini: to the address it holds; the PDF file itself went where that address
+    said, to it or to Google;
+  - `GOOGLE_GENAI_USE_VERTEXAI` or `GOOGLE_GENAI_USE_ENTERPRISE`, at `true` or `1`, with Google Gemini: to Google Cloud's
+    service (Vertex AI), except the PDF file itself, for which Document insight gave an empty graph and no error.
+- **Now** CohortStudio names each provider's address, `api.openai.com`, `api.anthropic.com` and
+  `generativelanguage.googleapis.com`, as it did Mistral AI's; and for Google, the service and its stable version, `v1`
   (2.3.0 to 2.4.1 asked `v1beta`). None of these variables counts, nor `GOOGLE_GENAI_API_VERSION`.
 - **What to do.** Look for them where the server takes its environment: `.env`, the service, the container. The log has a
-  line with "connector for provider: gemini" for each start with Gemini. That of 2.3.0 to 2.4.1 shows the first two
-  variables only when a Google Cloud project or location was set too, by the line "The user provided Vertex AI API key
-  will take precedence". If one was set while Gemini was used, tell whoever answers for data protection: the
-  confirmations did not name that recipient. If it was set on purpose (a contract with Google Cloud, a gateway), the
-  requests now go straight to the Gemini API: choose another provider if that is not allowed.
+  line with "connector for provider:" and the provider's name (`openai`, `anthropic`, `gemini`) for each start. That of
+  2.3.0 to 2.4.1 shows the two variables of Google's services only when a Google Cloud project or location was set too,
+  by the line "The user provided Vertex AI API key will take precedence". If one was set while its provider was used,
+  tell whoever answers for data protection: the confirmations did not name that recipient. An address other than the
+  provider's own received the provider's key too: have that key replaced. If the variable was set on purpose (a contract
+  with Google Cloud, OpenAI's European address, a gateway), the requests now go straight to the provider's own address:
+  choose another provider if that is not allowed.
 
 ### Settings: *Creativity (temperature)* is grey with the models that do not use it
 

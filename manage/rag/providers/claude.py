@@ -91,11 +91,10 @@ class ClaudeChatConnector(BaseLLMConnector):
         if ANTHROPIC_AVAILABLE and config.api_key:
             client_kwargs: dict[str, Any] = {
                 "api_key": config.api_key,
+                "base_url": config.base_url or Claude.api_base,
                 "timeout": config.timeout_seconds,
                 "max_retries": config.max_retries,
             }
-            if config.base_url:
-                client_kwargs["base_url"] = config.base_url
             if config.extra_headers:
                 client_kwargs["default_headers"] = dict(config.extra_headers)
             self.client = anthropic.Anthropic(**client_kwargs)

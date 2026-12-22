@@ -52,6 +52,7 @@ def test_each_provider_declares_what_the_application_needs() -> None:
         provider = AI_PROVIDERS.get(name)
         assert provider.chat_models and provider.chat_connector.count(":") == 1, name
         assert provider.cloud == (provider.key_variable is not None), name
+        assert provider.cloud == (provider.api_base or "").startswith("https://"), name
         assert (provider.embedding_connector is None) == (not provider.embeds()), name
     embedders = [name for name in NAMES if AI_PROVIDERS.get(name).embeds()]
     assert embedders == [

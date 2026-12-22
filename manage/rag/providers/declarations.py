@@ -25,6 +25,9 @@ class BaseAIProvider:
     display_name: ClassVar[str]  # in Settings' list
     label: ClassVar[str]  # in sentences: the data-sharing notices, the recipients
     cloud: ClassVar[bool]  # data leave the server: the confirmation of each session applies
+    # where a cloud provider is asked, so who receives what the confirmation names. Its connectors give it to its
+    # library, which would else take another from the server's environment
+    api_base: ClassVar[str | None] = None
     sdk: ClassVar[str]  # the package its connectors need, beside langchain_core
     key_variable: ClassVar[str | None] = None  # the setting that holds its API key
     key_label: ClassVar[str | None] = None
@@ -93,6 +96,7 @@ class Gemini(BaseAIProvider):
     display_name = "Google Gemini (cloud)"
     label = "Google Gemini"
     cloud = True
+    api_base = "https://generativelanguage.googleapis.com/"
     sdk = "google.genai"
     key_variable = "GOOGLE_API_KEY"
     key_label = "Google GenAI API key"
@@ -127,6 +131,7 @@ class OpenAI(BaseAIProvider):
     display_name = "OpenAI (cloud)"
     label = "OpenAI"
     cloud = True
+    api_base = "https://api.openai.com/v1"
     sdk = "openai"
     key_variable = "OPENAI_API_KEY"
     key_label = "OpenAI API key"
@@ -141,6 +146,7 @@ class Mistral(BaseAIProvider):
     display_name = "Mistral AI (cloud)"
     label = "Mistral AI"
     cloud = True
+    api_base = "https://api.mistral.ai/v1"
     sdk = "openai"  # its API speaks OpenAI's protocol
     key_variable = "MISTRAL_API_KEY"
     key_label = "Mistral API key"
@@ -155,6 +161,7 @@ class Claude(BaseAIProvider):
     display_name = "Anthropic Claude (cloud)"
     label = "Anthropic Claude"
     cloud = True
+    api_base = "https://api.anthropic.com"
     sdk = "anthropic"
     key_variable = "ANTHROPIC_API_KEY"
     key_label = "Anthropic API key"
