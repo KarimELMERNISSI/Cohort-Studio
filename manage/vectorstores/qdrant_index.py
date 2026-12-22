@@ -9,17 +9,20 @@ Qdrant engine, in two modes.
   memory and a folder can be opened by one client only, so the client is shared per folder in this
   process. Suited to small and medium libraries (tens of thousands of chunks).
 
-Every rebuild writes a new collection and then drops the previous one; the active name is kept in
-the user's workspace, in ``collection.txt`` next to the index's manifest. Each place has its own
-folder for both: the embedded index the engine's folder, each server ``servers/<key>`` (the key is a
-hash of its address as the client reads it), so that building in one place never loses, nor is
-taken for, the index of another. Embedded Qdrant on Windows can reload a deleted collection's files
-when the same name is recreated, so names are never reused.
+Every rebuild deletes the earlier collection and then makes a new one; the active name is kept in
+the user's workspace, in ``collection.txt`` next to the index's manifest. The order is what keeps a
+server free of collections that nothing names: the earlier one goes while the workspace still names
+it, so a delete that fails is tried again by the next start, and the new name is written before its
+collection is made. Each place has its own folder for both files: the embedded index the engine's
+folder, each server ``servers/<key>`` (the key is a hash of its address as the client reads it), so
+that building in one place never loses, nor is taken for, the index of another. Embedded Qdrant on
+Windows can reload a deleted collection's files when the same name is recreated, so names are never
+reused.
 
 Earlier versions kept one manifest and one pointer for every place, and named a server collection
-after the account (``cmp_<user>_chunks``, then ``cmp_<user>_chunks_<id>``). Opening the engine moves
-such an index's manifest and pointer to its server's folder (the manifest names the server); it is
-never reused there, and the next rebuild on its server deletes it.
+after the account (``cmp_<user>_chunks_<id>``). Opening the engine moves such an index's manifest to
+its server's folder (the manifest names the server and the collection); it is never reused there,
+and the next rebuild on its server deletes it.
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from core.registry import Availability
+from core.workspace import write_atomic
 
 from .base import (
     MANIFEST_NAME,
@@ -81,11 +85,12 @@ def _client(*, path: Path | None = None, url: str | None = None, api_key: str | 
 
 
 def _read(pointer: Path) -> str:
-    """The collection a pointer file names ("" when there is none)."""
+    """The collection a pointer file names ("" for none: no file, or one that is empty, damaged or unreadable)."""
     try:
-        return pointer.read_text(encoding="utf-8").strip() if pointer.exists() else ""
-    except OSError:
+        name = pointer.read_text(encoding="utf-8").strip()
+    except OSError, UnicodeDecodeError:
         return ""
+    return name if re.fullmatch(r"[a-z0-9_]+", name) else ""
 
 
 _NOT_QDRANT = {"JSONDecodeError", "ValidationError"}  # a reply that is not Qdrant's
@@ -117,7 +122,7 @@ def _said(exc: BaseException) -> str:
     if status == 401:
         return "the server refused the API key (HTTP status 401): check the key"
     if status == 403:
-        return "this key may not list the collections (HTTP status 403)"
+        return "this key does not allow what was asked (HTTP status 403)"
     if status is not None:
         return f"the server answered with an error (HTTP status {status})"
     if any(isinstance(e, ssl.SSLError) for e in chain):
@@ -179,11 +184,9 @@ def adopt_earlier_index(directory: Path) -> None:
     built = _built_on_server(manifest)
     if manifest is None or built is None:
         return
-    url, collection = built
-    target = server_folder(directory, url)
+    target = server_folder(directory, built[0])
     if not (target / MANIFEST_NAME).exists():
-        manifest.save(target)
-        (target / POINTER_NAME).write_text(collection, encoding="utf-8")
+        manifest.save(target)  # it names the collection too: no pointer is needed beside it
     (directory / MANIFEST_NAME).unlink(missing_ok=True)
     if _read(directory / POINTER_NAME).startswith(SERVER_PREFIX):
         (directory / POINTER_NAME).unlink(missing_ok=True)
@@ -296,18 +299,24 @@ class QdrantIndex(BaseVectorIndex):
         return self.manifest_dir / POINTER_NAME
 
     def _pointed(self) -> str:
-        """The collection the pointer names ("" when none; embedded, never a server's, as an earlier version wrote)."""
+        """The collection the pointer names ("" when none). A name of the other kind of place is none: embedded, a
+        server's, as an earlier version wrote; on a server, one that no version gives a collection there."""
         name = _read(self._pointer)
-        return "" if not self.url and name.startswith(SERVER_PREFIX) else name
+        return name if name.startswith(SERVER_PREFIX) == bool(self.url) else ""
+
+    def _recorded(self) -> str:
+        """The collection on this server that the manifest names ("" when none, and for an embedded index)."""
+        built = _built_on_server(self.manifest()) if self.url else None
+        return built[1] if built is not None else ""
 
     @property
     def named_after_account(self) -> bool:
         """Whether the index in use on a server was built by an earlier version, under the account's name (read from
         the workspace: no request is made). It is never reused: its rebuild deletes it."""
-        if not self.url or not (self._pointed() or self.manifest() is not None):
-            return False
         active = self.active_collection
-        return active == self.collection or active.startswith(f"{self.collection}_")
+        return bool(self.url) and (
+            active == self.collection or active.startswith(f"{self.collection}_")
+        )
 
     @contextmanager
     def _asking(self):
@@ -352,16 +361,14 @@ class QdrantIndex(BaseVectorIndex):
     @property
     def active_collection(self) -> str:
         """
-        Collection holding the current index: the one the pointer names; else the base name of the earliest indexes
-        (before generations), on a server only when this workspace built one there (two installations can share a
-        server and a user name); else ``NO_INDEX``.
+        Collection holding the current index: the one the pointer names. Without a pointer that can be read, on a
+        server the one the manifest names (an earlier version's index is moved to its server's folder without its
+        pointer), else ``NO_INDEX``: a name is never worked out from the account, since two installations can share a
+        server and a user name. Embedded, a name no build gives: there is no index.
         """
-        pointed = self._pointed()
-        if pointed:
-            return pointed
-        if self.url and self.manifest() is None:
-            return NO_INDEX
-        return self.collection
+        if self.url:
+            return self._pointed() or self._recorded() or NO_INDEX
+        return self._pointed() or self.collection
 
     def exists(self) -> bool:
         with self._asking():
@@ -375,9 +382,14 @@ class QdrantIndex(BaseVectorIndex):
         from qdrant_client import models
 
         client = self._client()
-        # the collection in use, one named after the account included: deleted once the new one exists
-        previous = self.active_collection
+        # the collection in use, one named after the account included, and the manifest's where the two differ (an
+        # earlier version wrote the new pointer before it deleted the earlier collection, and could stop between the
+        # two). A delete that fails ends the start here, while both files still name what the server holds
+        for earlier in sorted({self.active_collection, self._recorded()} - {"", NO_INDEX}):
+            if client.collection_exists(earlier):
+                client.delete_collection(earlier)
         name = self._generation_name()
+        write_atomic(self._pointer, name, prefix=".collection.")
         client.create_collection(
             name,
             vectors_config=models.VectorParams(size=int(dim), distance=models.Distance.COSINE),
@@ -386,10 +398,6 @@ class QdrantIndex(BaseVectorIndex):
             client.create_payload_index(
                 name, field_name="source", field_schema=models.PayloadSchemaType.KEYWORD
             )
-        self.manifest_dir.mkdir(parents=True, exist_ok=True)
-        self._pointer.write_text(name, encoding="utf-8")
-        if previous != name and client.collection_exists(previous):
-            client.delete_collection(previous)
 
     def add(self, rows: list[ChunkRow]) -> None:
         if not rows:

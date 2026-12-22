@@ -266,7 +266,7 @@ def test_the_workspace_lists_the_indexes_it_built_on_servers(tmp_path: Path) -> 
             "UnexpectedResponse",
             403,
             None,
-            "this key may not list the collections (HTTP status 403)",
+            "this key does not allow what was asked (HTTP status 403)",
         ),
         ("UnexpectedResponse", 502, None, "the server answered with an error (HTTP status 502)"),
         (

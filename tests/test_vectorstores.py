@@ -809,10 +809,9 @@ def _collections(client) -> set[str]:
 
 
 def test_a_first_build_on_a_server_leaves_a_collection_it_did_not_build(on_server) -> None:
-    """Two installations can share a server and a user name. A manifest in the workspace is this installation's
-    word that it built an index there: one written before the first collection exists would make the engine take
-    the collection named after the account for its own, and delete it. None is written before: the other
-    installation's collection stays, whether the build ends or stops half-way."""
+    """Two installations can share a server and a user name. A collection is this installation's only where its
+    workspace names it: one named after the account that no file of the workspace names is the other's, and stays,
+    whether the build ends or stops half-way."""
     from qdrant_client import models
 
     from manage.vectorstores.qdrant_index import server_folder, user_collection
@@ -882,3 +881,101 @@ def test_an_index_named_after_the_account_is_still_deleted_by_a_build_that_stops
     _half_built(opened(), cut=False)
     assert earliest not in _collections(client) and len(_collections(client)) == 1
     assert not opened().backend.named_after_account and not IndexManifest.load(folder).complete
+
+
+def _sources(client) -> set[str]:
+    """The document of every passage the server holds, whatever its collection."""
+    return {point.payload["source"] for name in _collections(client) for point in client.scroll(name, limit=100)[0]}
+
+
+@pytest.mark.parametrize("step", ["delete", "name", "create", "create, its reply lost", "payload index"])
+def test_a_rebuild_that_fails_on_a_server_leaves_nothing_there_for_good(
+    on_server, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """A rebuild made the new collection, named it in the workspace, then deleted the earlier one. When that delete
+    failed, the start failed, and the next one deleted the collection named last, which was empty: the earlier one
+    stayed on the server with its passages, and no file of the workspace named it. Whatever step fails now, the
+    workspace names each collection the server holds, and the next start leaves its own alone."""
+    from manage.vectorstores import qdrant_index as qi
+
+    directory, client, opened = on_server
+    opened().build(PROTOCOL, embedding_label="fake:words", documents=_stamps("protocol.pdf"))
+    (before,) = _collections(client)
+    create = client.create_collection
+
+    def fails(*args, **kwargs):
+        raise TimeoutError
+
+    def makes_it_and_fails(*args, **kwargs):
+        create(*args, **kwargs)
+        raise TimeoutError
+
+    with monkeypatch.context() as failing:
+        if step == "name":
+            failing.setattr(qi, "write_atomic", fails)
+        elif step == "delete":
+            failing.setattr(client, "delete_collection", fails)
+        elif step == "payload index":
+            failing.setattr(client, "create_payload_index", fails)
+        else:
+            failing.setattr(client, "create_collection", fails if step == "create" else makes_it_and_fails)
+        with pytest.raises(VectorStoreError, match=f"Qdrant error at {re.escape(SERVER)}: no answer"):
+            opened().build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))
+
+    ((url, recorded, left),) = qi.server_indexes(directory)
+    assert url == SERVER and not left.complete
+    assert _collections(client) <= {recorded, opened().backend.active_collection}
+    if step == "delete":  # nothing is made beside the one that is still there
+        assert _collections(client) == {before} == {recorded} and _sources(client) == {"protocol.pdf"}
+    else:
+        assert _sources(client) == set()
+
+    opened().build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))
+    (now,) = _collections(client)
+    assert now != before and _sources(client) == {"kidney.pdf"}
+    assert [(url, name, m.complete) for url, name, m in qi.server_indexes(directory)] == [(SERVER, now, True)]
+
+
+def test_a_collection_only_the_manifest_names_is_deleted_by_a_rebuild(on_server) -> None:
+    """The state an earlier version left when it could not delete a collection: the pointer names an empty one, and
+    only the manifest names the one that holds the passages. A rebuild deletes both."""
+    from qdrant_client import models
+
+    from manage.vectorstores.qdrant_index import POINTER_NAME, server_folder
+
+    directory, client, opened = on_server
+    opened().build(PROTOCOL, embedding_label="fake:words", documents=_stamps("protocol.pdf"))
+    empty = "cmp_" + "ab" * 16
+    client.create_collection(empty, vectors_config=models.VectorParams(size=DIM, distance=models.Distance.COSINE))
+    (server_folder(directory, SERVER) / POINTER_NAME).write_text(empty, encoding="utf-8")
+    opened().build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))
+    assert len(_collections(client)) == 1 and empty not in _collections(client)
+    assert _sources(client) == {"kidney.pdf"}
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [b"", b"\x00" * 36, b"\xff\xfe\x00", b"cmp_alice_chunks/../other", b"theirs"],
+    ids=["emptied", "zeros", "not a text", "not a name", "not a name of this application"],
+)
+def test_a_damaged_pointer_never_stands_for_the_collection_named_after_the_account(on_server, damaged: bytes) -> None:
+    """The pointer was written in place, so a power cut could leave it empty, and an empty one was read as none: the
+    collection named after the account was then the index. The next rebuild deleted that one, perhaps another
+    installation's, and left this workspace's own on the server. The manifest says which is its own."""
+    from qdrant_client import models
+
+    from manage.vectorstores.qdrant_index import POINTER_NAME, server_folder, user_collection
+
+    directory, client, opened = on_server
+    theirs = user_collection("alice")
+    client.create_collection(theirs, vectors_config=models.VectorParams(size=DIM, distance=models.Distance.COSINE))
+    protocol = _stamps("protocol.pdf")
+    opened().build(PROTOCOL, embedding_label="fake:words", documents=protocol)
+    (ours,) = _collections(client) - {theirs}
+    (server_folder(directory, SERVER) / POINTER_NAME).write_bytes(damaged)
+    index = opened()
+    assert index.backend.active_collection == ours and not index.backend.named_after_account
+    assert index_mismatch(index.manifest, protocol, held=index.count()) is None  # the index is still found
+    index.build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))
+    assert theirs in _collections(client) and ours not in _collections(client)
+    assert len(_collections(client)) == 2 and _sources(client) == {"kidney.pdf"}

@@ -550,11 +550,10 @@ new run and on the same engine. What it wrote there would mix with what the user
       and the derived-variables suggestion take the engine, runs both looks first. A look in `ui.services` that
       raises stops the engine too. A widget's callback runs before `main.py`, so before the looks of its run: one
       that searches is still covered by the search's own looks.
-  - **Kept, not deleted.** On a Qdrant server the manifest is this workspace's word that it built a collection there
-    (`QdrantIndex` reads it to find an index an earlier version named after the account), and Settings reads its
-    `location` to name a server that is no longer offered. For the same reason none is written before the first
-    index of a place exists: written earlier, it would make the engine take a collection named after the account,
-    perhaps another installation's, for its own, and delete it.
+  - **Kept, not deleted.** On a Qdrant server the manifest's `location` names the collection: a rebuild deletes the
+    one it names with the one the pointer names, and Settings reads it to name a server that is no longer offered.
+    Only a collection that a file of the workspace names is this workspace's: none is looked for under a name
+    worked out from the account, since two installations can share a server and a user name.
   - **Stored keys.** The keys are never renamed, nor given another meaning or another kind of value. Each value is
     read by its kind (a text, a whole number, true or false, a list): a file that holds one of another kind, the
     text "4" for a number of chunks for example, is read as no manifest (`IndexManifest.load` gives None and does
@@ -565,9 +564,11 @@ new run and on the same engine. What it wrote there would mix with what the user
     copy or a restore of a library that does not keep the files' times changes every stamp, and the next start
     rebuilds the index.
   - Embedding failures are reported after three attempts instead of leaving silent gaps in the index.
-- **Qdrant rebuilds** write a new collection (on a server `cmp_<32 hexadecimal digits>`, embedded `chunks_<id>`;
-  recorded in `collection.txt`) and then drop the previous one; embedded Qdrant on Windows can reload a deleted
-  collection's files when the same name is recreated.
+- **Qdrant rebuilds** delete the earlier collection, write the new one's name in `collection.txt` (in one step),
+  then make it (on a server `cmp_<32 hexadecimal digits>`, embedded `chunks_<id>`). Whichever step fails, a file of
+  the workspace names each collection that is left, and the next build deletes what this one could not. A name is
+  never used twice: embedded Qdrant on Windows can reload a deleted collection's files when the same name is
+  recreated.
 - **Adding an engine** — one module implementing `BaseVectorIndex` (`availability`, `exists`, `reset`, `add`, `query`,
   `count`, optional `optimize`) and one registration in `VECTOR_STORES`; `tests/test_vectorstores.py` runs the same
   contract tests on every engine. The engine never writes nor deletes the manifest itself (`DocumentIndex` does,

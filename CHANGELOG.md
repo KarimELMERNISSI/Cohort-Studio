@@ -6,6 +6,20 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### A Qdrant server: what a start replaces there is deleted, or stays named
+
+- **What was so.** On a Qdrant server, a start that rebuilt your index made the new collection, then deleted the
+  earlier one. When that delete failed (the server did not answer in time, say), the start failed, and the next
+  one deleted the new collection, which was empty: the earlier one stayed on the server with the passages of its
+  documents, and no page named it (2.4.0 and 2.4.1, the first versions with Qdrant).
+- **Now** a start deletes the earlier collection first, while your workspace still names it. One that cannot
+  delete it fails, and the next start with that server tries again.
+- The file of your workspace that names the collection in use is written in one step. Left empty by a power cut,
+  it made the next rebuild forget the collection, which stayed on the server.
+- For developers: `QdrantIndex.reset` deletes the earlier collection, writes the new one's name, then makes it.
+  Without a pointer, `active_collection` is the collection the manifest names, never a name worked out from the
+  account's.
+
 ### Dependency updates: pandas 3.1.2, pypdf 7.2.0, LanceDB 0.42.1 and six others
 
 - Updated in `uv.lock`, as Dependabot proposed: pandas 3.1.2 and pydantic-settings 2.16.4; for the AI engine's
@@ -450,8 +464,6 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 - The step a start reports as it rebuilds an index says why it does not reuse it.
 - Two starts of one index at once, from two tabs, and an engine running in another tab: see "one start of an index
   at a time", above.
-- Not changed by this release: on a Qdrant server, a start that cannot delete the earlier collection fails and
-  leaves it there, beside the new one; no later start deletes it, and after the next one no page names it.
 - For developers: the manifest is version 2 (`manage/vectorstores/base.py`): `stamps`, one `DocumentStamp` (name,
   size, `modified_ns`) per document that gave text, taken before the file is read, and `complete`, false from just
   before a build empties the index (the earlier manifest is written again through `IndexManifest.emptied()`)

@@ -124,7 +124,12 @@ def test_a_server_collection_is_never_named_after_the_account(tmp_path: Path) ->
     named after the account by an earlier version is recognised (the next rebuild deletes it); no request is made."""
     import re
 
-    from manage.vectorstores.qdrant_index import POINTER_NAME, QdrantIndex, user_collection
+    from manage.vectorstores.qdrant_index import (
+        LOCAL_COLLECTION,
+        POINTER_NAME,
+        QdrantIndex,
+        user_collection,
+    )
 
     server = QdrantIndex(
         tmp_path, url="https://qdrant.example.org:6333", collection=user_collection("alice")
@@ -138,6 +143,10 @@ def test_a_server_collection_is_never_named_after_the_account(tmp_path: Path) ->
     assert not server.named_after_account
     embedded = QdrantIndex(tmp_path / "local", path=tmp_path / "local" / "storage")
     assert embedded._generation_name().startswith("chunks_") and not embedded.named_after_account
+    # an earlier version kept one pointer for every place: a server's collection is not the embedded index's
+    embedded.manifest_dir.mkdir()
+    (embedded.manifest_dir / POINTER_NAME).write_text("cmp_alice_chunks_ab12cd34", encoding="utf-8")
+    assert embedded.active_collection == LOCAL_COLLECTION
 
 
 def test_the_server_s_key_goes_to_its_own_address_only() -> None:

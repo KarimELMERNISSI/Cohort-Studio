@@ -171,12 +171,9 @@ class DocumentIndex:
         This holds for one build of a place at a time, which a hold of the place keeps within one server process: no
         build runs outside one (:meth:`build`).
 
-        The manifest is kept, not deleted, because it says where the index is: on a Qdrant server it is this
-        workspace's word that it built a collection there (``QdrantIndex`` reads it to find an index an earlier
-        version named after the account), and Settings reads it to name a server that is no longer offered. For
-        the same reason none is written before the first index of a place exists: written earlier, it would make
-        the engine take a collection named after the account, perhaps another installation's, for its own, and
-        delete it.
+        The manifest is kept, not deleted, because it says where the index is: on a Qdrant server it names the
+        collection, which the next build deletes if this one could not, and Settings reads it to name a server that
+        is no longer offered. None is written before the first index of a place exists: there is none to name.
         """
         earlier = self.manifest
         if earlier is not None:

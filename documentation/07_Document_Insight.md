@@ -209,9 +209,8 @@ workspace records. It compares that number alone, and reads no passage.
 A start that fails or is cut short while it rebuilds the index leaves it unfinished: the card reads "Index:
 unfinished", no start reuses the index, and the next **Initialise / reindex** builds it again from the documents
 selected. On a Qdrant server, the passages that start stored stay there until a start with that server rebuilds the
-index, or until whoever runs the server deletes the collection; the card says so. One case leaves more: a start that
-cannot delete the earlier collection fails and leaves it on the server beside the new one, and no later start
-deletes it.
+index, or until whoever runs the server deletes the collection; the card says so. A start deletes the earlier
+collection before it makes the new one: when it cannot, it fails, and the next start with that server tries again.
 
 Changing the engine or the embedding model needs a new index too: turn off *Reuse the existing index* and click
 **Initialise / reindex**. The card shows what the current index holds (chunks, documents, embedding model, date).
