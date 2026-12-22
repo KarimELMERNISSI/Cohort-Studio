@@ -8,8 +8,10 @@ import json
 
 from manage.ai_payload import frequent_values, safe_stats
 
+from .rag_library import LibrarySearchMixin
 
-class TaxonomyMixin:
+
+class TaxonomyMixin(LibrarySearchMixin):
     """
     Mixin class containing taxonomy-related functionality for RAGManager.
     
@@ -30,9 +32,14 @@ class TaxonomyMixin:
     """
 
     def suggest_column_renaming(self, columns, strategy="literature", progress_callback=None):
-        """Suggests standardized column names based on medical literature."""
+        """Suggests standardized column names based on medical literature.
+
+        Afterwards ``library_searched`` says whether the document library was searched for these names: False
+        when its search raised, and the chat model drew them without passages; None before any search.
+        """
         from prompts import column_renaming
-        
+
+        self.library_searched = None
         if not self.initialized:
             return None, "RAG system not initialized."
 
@@ -49,10 +56,8 @@ class TaxonomyMixin:
 
         # Retrieve Context
         if progress_callback: progress_callback(30, "Retrieving context...")
-        try:
-            docs = self.vector_store.similarity_search(f"Dataset variables: {search_query}", k=5)
-            context_text = "\n\n".join([d.page_content for d in docs])
-        except Exception:
+        context_text = self._library_passages(f"Dataset variables: {search_query}", "the column renaming")
+        if context_text is None:  # no passage: the prompt says so, and the page that the library was not searched
             context_text = "No specific documentation found."
 
         if strategy == "standardization":
@@ -83,7 +88,12 @@ class TaxonomyMixin:
         """
         Generates a taxonomy mapping for the provided columns.
         If deep_analysis is True, uses a multi-step pipeline for richer results.
+
+        Either way the document library is searched once, for the variables' definitions. Afterwards
+        ``library_searched`` says whether that search answered: False when it raised, and the chat model drew the
+        taxonomy without passages; None before any search.
         """
+        self.library_searched = None
         if deep_analysis:
             res = self._generate_advanced_taxonomy(columns_info, existing_mapping, progress_callback)
         else:
@@ -127,11 +137,15 @@ class TaxonomyMixin:
         columns_str = json.dumps(columns_input, indent=2) 
         
         if progress_callback: progress_callback(25, "Retrieving documentation context...")
-        try:
-            search_query = ", ".join([c.get("name", "") for c in columns_input[:20]])
-            docs = self.vector_store.similarity_search(f"Dataset variables definition: {search_query}", k=5)
-            context_text = "\n\n".join([d.page_content for d in docs])
-        except Exception:
+        # a name that is not text is written as text and an entry that is no mapping is left out, so that
+        # neither stops the search
+        search_query = ", ".join(
+            str(c.get("name", "")) for c in columns_input[:20] if isinstance(c, dict)
+        )
+        context_text = self._library_passages(
+            f"Dataset variables definition: {search_query}", "the variable map"
+        )
+        if context_text is None:  # no passage: the prompt says so, and the page that the library was not searched
             context_text = "No specific documentation found."
 
         manual_renames_str = ""

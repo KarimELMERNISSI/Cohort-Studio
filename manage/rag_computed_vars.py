@@ -15,6 +15,8 @@ from manage.ai_payload import document_name, meaning_of
 from utils.llm_utils import ProviderError, parse_json_safe, provider_error, validate_and_parse
 from utils.logging_config import exception_said, redact_secrets
 
+from .rag_library import LibrarySearchMixin
+
 # Import Pydantic schemas for structured output
 from .rag_schemas import (
     AlternativeFormula,
@@ -22,9 +24,6 @@ from .rag_schemas import (
 )
 
 logger = logging.getLogger(__name__)
-
-# what a page shows under suggestions drawn without the document library (ComputedVarsMixin.library_searched)
-LIBRARY_NOT_SEARCHED = "Your document library was not searched for these suggestions."
 
 
 def _passages(docs) -> str:
@@ -119,7 +118,7 @@ def _derived_candidate(entry: object, columns: set[str]) -> DerivedVariable | No
     )
 
 
-class ComputedVarsMixin:
+class ComputedVarsMixin(LibrarySearchMixin):
     """
     Mixin class containing computed variable functionality for RAGManager.
     
@@ -132,10 +131,6 @@ class ComputedVarsMixin:
         - suggest_proxy_variable
         - suggest_alternative_formula
     """
-
-    # whether the last suggestions' search of the document library answered (suggest_computed_variables); None
-    # before any search
-    library_searched: bool | None = None
 
     def _expand_search_hint(self, search_hint):
         """Pre-processing: Expand acronyms or ambiguous terms to standard medical concepts."""
@@ -176,15 +171,7 @@ class ComputedVarsMixin:
             retrieval_query = f"clinical scores formulas using {', '.join(columns[:50])}"
             
         # a search that raises gives the chat model no passage, and the page says so under the suggestions
-        self.library_searched = False
-        try:
-            docs = self.vector_store.similarity_search(retrieval_query, k=5)
-            context_text = _passages(docs)
-            self.library_searched = True
-        except Exception as e:
-            # in the server's log by its kind and its words, for the administrator the handbook sends the user to
-            logger.warning("The AI suggestions' search of the document library was refused or failed: %s", exception_said(e))
-            context_text = ""
+        context_text = self._library_passages(retrieval_query, "the AI suggestions", _passages) or ""
 
         if progress_callback: progress_callback(30, "Generating theoretical concepts...")
 

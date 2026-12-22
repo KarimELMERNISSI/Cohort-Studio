@@ -148,7 +148,7 @@ def test_a_suggestion_answered_after_the_index_changed_is_not_scored() -> None:
 def test_a_suggestion_drawn_without_the_library_is_scored_and_says_so() -> None:
     """A suggestion's own search that failed, unrefused, gave a score with no word that the suggestion was drawn
     without the documents its context relevance and faithfulness are measured against."""
-    from manage.rag_computed_vars import LIBRARY_NOT_SEARCHED
+    from manage.rag_library import LIBRARY_NOT_SEARCHED
 
     at, engine, evaluator = _page("suggestion", refused=5, kind=_FailedSearch)
     assert not at.error and len(evaluator.recorded) == 1 and at.success
@@ -173,7 +173,7 @@ def _details() -> None:
 def test_a_score_read_later_still_says_that_the_library_was_not_searched() -> None:
     """The line showed once, under the score of its run: in the details read later the score stood among the others
     with no word of it. The table tells it apart too, in a column drawn only when the list holds such a score."""
-    from manage.rag_computed_vars import LIBRARY_NOT_SEARCHED
+    from manage.rag_library import LIBRARY_NOT_SEARCHED
 
     evaluator = _Evaluator()
     score = {"function_name": "suggest_computed_variables", "overall_score": 7.0}

@@ -200,7 +200,7 @@ class _Suggesting(_Engine):
 
 def _line() -> str:
     """The line as the pages draw it: under the mark of a note that something did not happen."""
-    from manage.rag_computed_vars import LIBRARY_NOT_SEARCHED
+    from manage.rag_library import LIBRARY_NOT_SEARCHED
 
     return f":orange[:material/warning:] {LIBRARY_NOT_SEARCHED}"
 

@@ -54,7 +54,7 @@ from ingest.analyzer import DataAnalyzer
 from ingest.dates import detect, recorded_formats
 from ingest.loaders import UPLOAD_TYPES
 from manage.ai_payload import column_kinds, column_profile
-from manage.rag_computed_vars import LIBRARY_NOT_SEARCHED
+from manage.rag_library import LIBRARY_NOT_SEARCHED
 from manage.snapshots import folders as snapshot_folders
 from manage.snapshots import save as save_snapshot_to
 from ui.components import error_card, linked_tabs, no_dataset

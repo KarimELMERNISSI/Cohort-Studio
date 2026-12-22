@@ -1004,7 +1004,11 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
         Enriches an existing taxonomy using 'Wise Enrichment' strategy (Formula-centric).
         Returns (new_candidates, new_formulas, error) where new_candidates is a dict of proposed variables.
         Does NOT merge automatically.
+
+        Afterwards ``library_searched`` says whether the document library was searched for the formulas: False
+        when its search raised, and the chat model drew the candidates without passages; None before any search.
         """
+        self.library_searched = None
         if not self.initialized:
             return {}, {}, "RAG system not initialized."
 
@@ -1017,11 +1021,10 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
         
         if progress_callback: progress_callback(10, "Retrieving formula context...")
         
-        try:
-            docs = self.vector_store.similarity_search("medical formulas clinical scores calculations", k=5)
-            context_text = "\n\n".join([d.page_content for d in docs])
-        except Exception:
-            context_text = ""
+        # a search that raises gives the chat model no passage, and the page says so with the candidates
+        context_text = self._library_passages(
+            "medical formulas clinical scores calculations", "Enrich Taxonomy"
+        ) or ""
         
         prompt = wise_enrichment(
             level=distance,

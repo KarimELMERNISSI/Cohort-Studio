@@ -497,6 +497,7 @@ NODES = [
             "manage.rag_computed_vars",
             "manage.rag_documents",
             "manage.rag_evaluator",
+            "manage.rag_library",
             "manage.rag_manager",
             "manage.rag_schemas",
             "manage.rag_taxonomy",

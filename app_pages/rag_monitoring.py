@@ -16,7 +16,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from manage.rag_computed_vars import LIBRARY_NOT_SEARCHED
+from manage.rag_library import LIBRARY_NOT_SEARCHED
 from manage.vectorstores.base import SEARCH_REFUSED, IndexChanged
 from ui.components.text import plain
 

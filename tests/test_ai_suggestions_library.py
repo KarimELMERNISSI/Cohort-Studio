@@ -1,4 +1,4 @@
-"""Whether the AI suggestions searched the document library (ComputedVarsMixin.library_searched).
+"""Whether the AI suggestions searched the document library (LibrarySearchMixin.library_searched).
 
 A search that raises, refused because another start changed the index or failed (the embedding provider, the
 vector database), gave the chat model no passage, and the suggestions came back with no word of it, as if drawn
@@ -77,6 +77,14 @@ def test_suggestions_from_a_library_that_answers_say_it_was_searched() -> None:
     assert len(engine.llm.concepts_asked()) == 1  # the concepts are kept while the engine runs
 
 
+def test_the_suggestions_prompt_names_the_document_of_each_passage() -> None:
+    """The concepts are drawn with their sources: each passage goes to the chat model under its document's name.
+    The other requests that search the library send the passages' texts alone, through the same helper."""
+    engine = _Engine()
+    assert engine.suggest_computed_variables(COLUMNS)[1] is None
+    assert f"SOURCE: kidney.pdf | CONTENT: {PASSAGE}" in engine.llm.concepts_asked()[0]
+
+
 @pytest.mark.parametrize(
     "search",
     [
@@ -120,16 +128,16 @@ def test_a_search_that_raises_is_named_in_the_log_by_its_kind(
     engine = _Engine()
     where = "/srv/cohortstudio/users/index.lance"
     engine.search = OSError(f"LanceError(IO): cannot read {where}")
-    with caplog.at_level(logging.WARNING, logger="manage.rag_computed_vars"):
+    with caplog.at_level(logging.WARNING, logger="manage.rag_library"):
         engine.suggest_computed_variables(COLUMNS)
-        said = [r.getMessage() for r in caplog.records if r.name == "manage.rag_computed_vars"]
+        said = [r.getMessage() for r in caplog.records if r.name == "manage.rag_library"]
         assert len(said) == 1 and "search of the document library" in said[0]
         assert "OSError" in said[0] and where not in caplog.text
 
         caplog.clear()
         engine.search = None  # a search that answers leaves no line
         engine.suggest_computed_variables(COLUMNS)
-        assert not [r for r in caplog.records if r.name == "manage.rag_computed_vars"]
+        assert not [r for r in caplog.records if r.name == "manage.rag_library"]
 
 
 def test_checked_suggestions_record_the_search_too() -> None:

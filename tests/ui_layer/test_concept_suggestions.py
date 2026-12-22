@@ -11,7 +11,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 import utils.data_paths as dp
-from manage.rag_computed_vars import LIBRARY_NOT_SEARCHED
+from manage.rag_library import LIBRARY_NOT_SEARCHED
 from tests.ui_layer.drawn_order import after
 
 TAXONOMY = {

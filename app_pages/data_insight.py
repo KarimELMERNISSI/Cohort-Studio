@@ -46,7 +46,7 @@ from graph.builders.taxonomy import (
 )
 from graph.model import LayoutHint, RenderOptions
 from manage.ai_payload import column_profile
-from manage.rag_computed_vars import LIBRARY_NOT_SEARCHED
+from manage.rag_library import LIBRARY_NOT_SEARCHED
 from ui.components import no_dataset
 from ui.components.text import answer, plain
 from ui.graph_view import current_theme, render_graph, render_graph_exports, renderer_selector
