@@ -58,6 +58,24 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   by a version under development, with another Gemini embedding model than the default, is to be built again by hand:
   turn off **Reuse the existing index** first. Nothing in an index says which passages another model embedded.
 
+### AI engine: Google Gemini is asked at its own address, whatever the server's environment says
+
+- **What was wrong, since 2.3.0 at least.** Google's library reads in the server's environment which of Google's services
+  to ask, and at which address. With one of these variables set, for another program say, what CohortStudio sends to
+  Google Gemini went elsewhere, with the key, and the Data sharing card did not say so:
+  - `GOOGLE_GENAI_USE_VERTEXAI` or `GOOGLE_GENAI_USE_ENTERPRISE`, at `true` or `1`: to Google Cloud's service (Vertex AI),
+    except the PDF file itself, for which Document insight gave an empty graph and no error;
+  - `GOOGLE_GEMINI_BASE_URL`: to the address it holds; the PDF file itself went where that address said, to it or to
+    Google.
+- **Now** CohortStudio names the service, its address (`generativelanguage.googleapis.com`) and its stable version, `v1`
+  (2.3.0 to 2.4.1 asked `v1beta`). None of these variables counts, nor `GOOGLE_GENAI_API_VERSION`.
+- **What to do.** Look for them where the server takes its environment: `.env`, the service, the container. The log has a
+  line with "connector for provider: gemini" for each start with Gemini. That of 2.3.0 to 2.4.1 shows the first two
+  variables only when a Google Cloud project or location was set too, by the line "The user provided Vertex AI API key
+  will take precedence". If one was set while Gemini was used, tell whoever answers for data protection: the
+  confirmations did not name that recipient. If it was set on purpose (a contract with Google Cloud, a gateway), the
+  requests now go straight to the Gemini API: choose another provider if that is not allowed.
+
 ### Dependency updates: pandas 3.1.2, pypdf 7.2.0, LanceDB 0.42.1 and six others
 
 - Updated in `uv.lock`, as Dependabot proposed: pandas 3.1.2 and pydantic-settings 2.16.4; for the AI engine's

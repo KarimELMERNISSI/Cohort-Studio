@@ -1,7 +1,7 @@
 """
 Google Gemini Provider Connectors.
 
-Utilizes the modern `google-genai` SDK (v2.x) with retry logic,
+Utilizes the modern `google-genai` SDK with retry logic,
 temperature controls, and embedding integration.
 """
 
@@ -58,6 +58,20 @@ NOT_CHAT_MODELS = (
 )
 # How long Google may take to process an uploaded file before read_document gives up, and how often it is asked
 _PROCESSING_SECONDS, _POLL_SECONDS = 300.0, 2.0
+# The Gemini API's address, and its stable version
+GEMINI_API_BASE, API_VERSION = "https://generativelanguage.googleapis.com/", "v1"
+
+
+def google_client(api_key: str) -> Any:
+    """
+    Google's client for a key, on the Gemini API and its stable version. The address, the service and the version are
+    named: left out, the SDK takes them from its own defaults (its version 3 changed the API's version) and from the
+    server's environment, where a variable set for another program moves every request to another host
+    (GOOGLE_GEMINI_BASE_URL), to Google Cloud's service (GOOGLE_GENAI_USE_VERTEXAI) or to another version
+    (GOOGLE_GENAI_API_VERSION).
+    """
+    options = types.HttpOptions(base_url=GEMINI_API_BASE, api_version=API_VERSION)
+    return genai.Client(vertexai=False, api_key=api_key, http_options=options)
 
 
 def is_chat_model(name: str, actions: list[str] | None) -> bool:
@@ -79,7 +93,7 @@ class GeminiChatConnector(BaseLLMConnector):
     def __init__(self, config: ProviderConfig, **kwargs: Any):
         super().__init__(config=config, **kwargs)
         if GEMINI_AVAILABLE and config.api_key:
-            self.client = genai.Client(api_key=config.api_key)
+            self.client = google_client(config.api_key)
 
     @property
     def _llm_type(self) -> str:
@@ -263,7 +277,7 @@ class GeminiEmbeddingConnector(BaseEmbeddingConnector):
         super().__init__(config)
         self.client = None
         if GEMINI_AVAILABLE and config.api_key:
-            self.client = genai.Client(api_key=config.api_key)
+            self.client = google_client(config.api_key)
 
     def get_available_models(self) -> list[str]:
         fallback = list(Gemini.embedding_models)

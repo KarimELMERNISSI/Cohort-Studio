@@ -4,6 +4,7 @@ and fast)."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -169,6 +170,60 @@ def test_an_error_google_answers_is_logged_by_its_status(caplog: pytest.LogCaptu
     lines = [r.getMessage() for r in caplog.records if r.name == "manage.rag.providers.gemini"]
     assert len(lines) == 3 and all(said in line for line in lines)  # one for each request
     assert "PX007" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("GOOGLE_GEMINI_BASE_URL", "https://gateway.example.org"),
+        ("GOOGLE_GENAI_API_VERSION", "v1beta"),
+        ("GOOGLE_GENAI_USE_VERTEXAI", "true"),
+        ("GOOGLE_GENAI_USE_ENTERPRISE", "true"),
+    ],
+)
+def test_a_variable_set_for_another_program_moves_no_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, variable: str, value: str
+) -> None:
+    """
+    google-genai reads its address, its service and its API version in the server's environment: a question, the
+    passages of an index, a PDF file and the key went to another host, or to Google Cloud's service.
+    """
+    genai = pytest.importorskip("google.genai", reason="the Gemini SDK is in the optional 'ai' extra")
+    httpx = pytest.importorskip("httpx")
+    seen = []
+
+    def google(request):
+        seen.append(f"{request.url.host}{request.url.path}")
+        if "/upload/" in request.url.path:  # the answer says where the file's bytes go, then that they came
+            stored = {"name": "files/a", "uri": "files/a", "mimeType": "text/plain", "state": "ACTIVE"}
+            told = {"x-goog-upload-url": str(request.url), "x-goog-upload-status": "final"}
+            return httpx.Response(200, headers=told, json={"file": stored})
+        said = {"content": {"role": "model", "parts": [{"text": "an answer"}]}}
+        vector = {"values": [0.5, 1.0]}
+        reply = {"candidates": [said], "embedding": vector, "embeddings": [vector], "models": []}
+        return httpx.Response(200, json=reply)
+
+    real = genai.Client
+
+    def build(**asked):
+        options = dict(asked.pop("http_options", None) or {})
+        options["httpx_client"] = httpx.Client(transport=httpx.MockTransport(google))
+        return real(**asked, http_options=options)
+
+    monkeypatch.setattr(genai, "Client", build)  # the module the connectors call
+    monkeypatch.setenv(variable, value)
+    config = ProviderConfig(provider=ProviderType.GEMINI, api_key="made-up", max_retries=1)
+    chat = GeminiChatConnector(config=config)
+    assert chat.invoke("a question").content == "an answer"
+    assert GeminiEmbeddingConnector(config).embed_query("a question") == [0.5, 1.0]
+    assert chat.listed_models() is None  # asked, and no model named
+    document = tmp_path / "document.txt"
+    document.write_text("a text", encoding="utf-8")
+    assert chat.read_document(str(document), "a question") == "an answer"
+    assert len(seen) == 7  # the three above; the file announced, its bytes, the question, the file's deletion
+    google_s = "generativelanguage.googleapis.com"
+    for address in seen:
+        assert address.startswith((f"{google_s}/v1/", f"{google_s}/upload/v1/")), address
 
 
 def test_the_list_is_read_through_the_installed_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
