@@ -1,12 +1,13 @@
 import json
 import os
 import re
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
 from core.registry import as_code
-from core.workspace import UserScope
+from core.workspace import UserScope, write_atomic
 
 
 def get_user_taxonomy_dir(username):
@@ -46,7 +47,7 @@ from graph.builders.taxonomy import (
 )
 from graph.model import LayoutHint, RenderOptions
 from manage.ai_payload import column_profile
-from manage.rag_library import LIBRARY_NOT_SEARCHED
+from manage.rag_library import LIBRARY_NOT_SEARCHED, TAXONOMY_NOT_SEARCHED
 from ui.components import no_dataset
 from ui.components.text import answer, plain
 from ui.graph_view import current_theme, render_graph, render_graph_exports, renderer_selector
@@ -112,20 +113,70 @@ def repair_taxonomy_links(taxonomy, formulas_registry):
 # 2. MAIN APP LOGIC
 # ==========================================
 
+# beside a saved version's taxonomy_metadata.json and formulas_metadata.json: the note of a taxonomy generated
+# without the document library
+GENERATION_NOTE = "generation_metadata.json"
+
+# said under a request of Enrich Taxonomy that finds nothing, while an earlier one's proposals are kept
+EARLIER_PROPOSALS = "The proposals in the Overview tab are those of an earlier request."
+
 # said while a taxonomy is generated, and by the page's next run when a touch of the page stopped it
 GENERATING = "Generating... A click, or opening another page, stops it."
 STOPPED = "The generation was stopped before its end."
 
 
-def _open_taxonomy(rag_manager, taxonomy, formulas, path) -> None:
-    """Another taxonomy is open: a saved version (``path``), or one the AI engine has just generated (None).
+def _generated_without_the_library(taxonomy_path) -> bool:
+    """Whether the version saved at ``taxonomy_path`` was generated without the document library: a small file
+    beside it says so. The file is written for such a taxonomy only, so one that cannot be read says so too."""
+    note_path = os.path.join(os.path.dirname(taxonomy_path), GENERATION_NOTE)
+    if not os.path.exists(note_path):
+        return False
+    try:
+        with open(note_path, encoding="utf-8") as f:
+            note = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return True
+    return not isinstance(note, dict) or note.get("library_searched") is False
+
+
+def _save_version(taxonomy_path, taxonomy, formulas, unsearched: bool) -> None:
+    """Write a version's files: for a taxonomy generated without the document library, the note that brings its line
+    back when the version is loaded; its formulas; and last the taxonomy, the file a version is listed by, so that a
+    save that breaks off on the way leaves no taxonomy without the others. The note of a taxonomy saved over is
+    removed after it. Nothing is read from the session here: a touch of the page stops the script at its next look
+    there."""
+    folder = Path(taxonomy_path).parent
+    note = folder / GENERATION_NOTE
+    if unsearched:
+        write_atomic(note, json.dumps({"library_searched": False}, indent=2))
+    write_atomic(folder / "formulas_metadata.json", json.dumps(formulas, indent=2))
+    write_atomic(Path(taxonomy_path), json.dumps(taxonomy, indent=2))
+    if not unsearched:
+        note.unlink(missing_ok=True)
+
+
+def _drop_enrichment_proposals() -> None:
+    """The proposals of Enrich Taxonomy, variables and formulas, with their note: they were drawn for the taxonomy
+    that was open, and go once merged or discarded, and when another taxonomy is opened (loaded or generated)."""
+    for key in ("enrichment_candidates", "enrichment_formulas", "enrichment_unsearched"):
+        st.session_state.pop(key, None)
+
+
+def _open_taxonomy(rag_manager, taxonomy, formulas, path, unsearched: bool) -> None:
+    """Another taxonomy is open: a saved version (``path``), or one the AI engine has just generated (None). Its own
+    note (``unsearched``) replaces the note of the one that was open, whose enrichment proposals and suggested
+    concepts go.
 
     The session and its AI engine, running or stopped, hold the same taxonomy: the page shows a running engine's,
-    and a start or a stop of the engine would otherwise show another one."""
+    and a start or a stop of the engine would otherwise show another one under this one's note."""
     st.session_state.offline_taxonomy = taxonomy
     st.session_state.offline_formulas = formulas
     st.session_state["loaded_path"] = path
     st.session_state.pop("taxonomy_generation", None)  # it has ended, or this one was loaded since it was stopped
+    st.session_state["taxonomy_unsearched"] = unsearched
+    _drop_enrichment_proposals()
+    for key in ("refine_suggestions_text", "refine_suggestions_unsearched"):
+        st.session_state.pop(key, None)
     if rag_manager:
         rag_manager.variable_taxonomy = taxonomy
         rag_manager.formulas_registry = formulas
@@ -149,7 +200,8 @@ def _generate_taxonomy(rag_manager, columns_info, progress_callback):
     if error or not taxonomy:
         st.session_state.pop("taxonomy_generation", None)
         return error or "The AI engine's answer holds no variable. Generate the taxonomy again."
-    _open_taxonomy(rag_manager, taxonomy, rag_manager.formulas_registry, None)
+    unsearched = getattr(rag_manager, "library_searched", None) is False  # an engine of older code says nothing
+    _open_taxonomy(rag_manager, taxonomy, rag_manager.formulas_registry, None, unsearched)
     return None
 
 
@@ -177,7 +229,8 @@ def load_and_repair_taxonomy(target_path, rag_manager=None):
         loaded_taxonomy = repair_taxonomy_links(loaded_taxonomy, loaded_formulas)
 
         # 4. Open it, once every file is read
-        _open_taxonomy(rag_manager, loaded_taxonomy, loaded_formulas, target_path)
+        unsearched = _generated_without_the_library(target_path)
+        _open_taxonomy(rag_manager, loaded_taxonomy, loaded_formulas, target_path, unsearched)
 
         return True, len(loaded_formulas)
     except Exception as e:
@@ -259,6 +312,7 @@ def app():
         
     # the session's formulas, not the engine's: a generation that was stopped leaves the engine those it had found
     formulas_registry = st.session_state.get("offline_formulas", {})
+    taxonomy_unsearched = bool(st.session_state.get("taxonomy_unsearched"))
 
     # Save Button (Active only if taxonomy exists)
     if taxonomy:
@@ -275,18 +329,9 @@ def app():
                 user_dir = get_user_taxonomy_dir(username)
                 if not user_dir:
                     raise ValueError("Sign in to save a taxonomy version.")
-                new_dir = os.path.join(user_dir, f"v{next_v}")
-                os.makedirs(new_dir, exist_ok=True)
-                
-                new_path = os.path.join(new_dir, "taxonomy_metadata.json")
-                with open(new_path, "w") as f:
-                    json.dump(taxonomy, f, indent=2)
-                
-                # Save Formulas
-                new_formulas_path = os.path.join(new_dir, "formulas_metadata.json")
-                with open(new_formulas_path, "w") as f:
-                    json.dump(formulas_registry, f, indent=2)
-                
+                new_path = os.path.join(user_dir, f"v{next_v}", "taxonomy_metadata.json")
+                _save_version(new_path, taxonomy, formulas_registry, taxonomy_unsearched)
+
                 st.session_state["loaded_path"] = new_path # Update context
                 st.toast(f"Saved Version v{next_v}!", icon="")
                 st.rerun() 
@@ -300,14 +345,7 @@ def app():
             # Use a simpler label or icon to save space
             if col_p2.button("Overwrite"):
                 try:
-                    with open(loaded_path, "w") as f:
-                        json.dump(taxonomy, f, indent=2)
-                    
-                    # Overwrite Formulas
-                    # Overwrite Formulas
-                    loaded_formulas_path = os.path.join(os.path.dirname(loaded_path), "formulas_metadata.json")
-                    with open(loaded_formulas_path, "w") as f:
-                         json.dump(formulas_registry, f, indent=2)
+                    _save_version(loaded_path, taxonomy, formulas_registry, taxonomy_unsearched)
                     st.toast(f"Overwritten {current_v_name}!", icon="")
                 except Exception as e:
                     st.sidebar.error(f"Overwrite failed: {plain(e, limit=500)}")
@@ -349,18 +387,33 @@ def app():
                     )
                     
                     prog_bar.empty()
-                    
+                    # whether the proposals were drawn without the document library (its search refused or
+                    # failed): said here, and kept with them for the line under their heading in the
+                    # Overview; an engine of older code says nothing
+                    unsearched = getattr(rag_manager, "library_searched", None) is False
+
                     if error:
                         st.sidebar.error(f"Enrichment failed: {plain(error, limit=500)}")
                     else:
                         if candidates or formulas:
                             st.session_state["enrichment_candidates"] = candidates
                             st.session_state["enrichment_formulas"] = formulas
+                            st.session_state["enrichment_unsearched"] = unsearched
                             st.sidebar.success(f"Found {len(candidates)} vars & {len(formulas)} formulas! Review in Overview tab.")
                             st.toast(f"Found {len(candidates)} new items!", icon="")
                         else:
                             st.sidebar.info("No new candidates found.")
-        if st.button("New Taxonomy", help="Generate fresh taxonomy from dataset"):
+                        # this request's own line right under its message, and only then whose the proposals
+                        # kept from an earlier one are: the one would be read as the other's
+                        if unsearched:
+                            st.sidebar.caption(f":orange[:material/warning:] {LIBRARY_NOT_SEARCHED}")
+                        if not (candidates or formulas) and any(
+                            st.session_state.get(k) for k in ("enrichment_candidates", "enrichment_formulas")
+                        ):
+                            st.sidebar.caption(EARLIER_PROPOSALS)
+        if st.button(
+            "New Taxonomy", help="Generate a fresh taxonomy from the dataset: it replaces the one that is open."
+        ):
             if not rag_active:
                  st.sidebar.error("RAG Required")
             elif "working_df" not in st.session_state:
@@ -503,6 +556,11 @@ def app():
     if st.session_state.pop("taxonomy_generation", None):
         st.info(f"{STOPPED} The taxonomy that was open has not changed.")
 
+    # A taxonomy generated without the document library says so for as long as it is the one open, over
+    # whichever tab is: its names and categories are the chat model's, not the documents'
+    if taxonomy_unsearched:
+        st.caption(f":orange[:material/warning:] {TAXONOMY_NOT_SEARCHED}")
+
     # --- Main Content Tabs ---
     tab_graph, tab_overview, tab_details, tab_formulas, tab_clustering, tab_refine = st.tabs(["Knowledge Graph", "Overview", "Variable Details", "Formulas Details", "Population Clustering", "Refinement"])
     
@@ -553,7 +611,12 @@ def app():
         if candidates or formulas:
             st.divider()
             st.markdown("### Enrichment Proposals")
-            st.info("The AI has identified potential additions. Review and merge.")
+            if st.session_state.get("enrichment_unsearched"):  # in view when the user decides what to merge
+                st.caption(f":orange[:material/warning:] {LIBRARY_NOT_SEARCHED}")
+            st.info(
+                "The AI proposes these additions. Review and merge them: another taxonomy, generated or loaded, "
+                "clears them."
+            )
             
             selected_vars = []
             
@@ -636,14 +699,14 @@ def app():
                         rag_manager.variable_taxonomy = current_tax
 
                     # Clear Candidates
-                    st.session_state.enrichment_candidates = {}
-                    st.session_state["enrichment_formulas"] = {}
+                    _drop_enrichment_proposals()  # the note goes with them
                     
                     st.toast(f"Merged {count} vars & {len(new_formulas)} formulas!", icon="")
                     st.rerun()
             
             if c_discard.button("Discard All"):
-                st.session_state.enrichment_candidates = {}
+                # the formulas too: they stayed, and with them the heading and their note
+                _drop_enrichment_proposals()
                 st.rerun()
 
     # --- TAB 2: VARIABLE DETAILS ---

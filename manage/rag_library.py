@@ -16,6 +16,8 @@ logger = logging.getLogger(__name__)
 
 # what a page shows under suggestions drawn without the document library (LibrarySearchMixin.library_searched)
 LIBRARY_NOT_SEARCHED = "Your document library was not searched for these suggestions."
+# and above a taxonomy generated without it: the page's working object, kept and saved, not suggestions
+TAXONOMY_NOT_SEARCHED = "Your document library was not searched when this taxonomy was generated."
 
 
 def passage_texts(docs: list[Any]) -> str:

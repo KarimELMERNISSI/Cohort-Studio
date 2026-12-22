@@ -37,9 +37,18 @@ def test_a_note_on_suggestions_lives_as_long_as_they_do() -> None:
         ("ai_suggestions_unsearched", "ai_variable_suggestions"),
         ("refine_suggestions_unsearched", "refine_suggestions_text"),
         ("ai_renaming_suggestions_unsearched", "ai_renaming_suggestions"),
+        ("enrichment_unsearched", "enrichment_candidates"),
+        ("enrichment_unsearched", "enrichment_formulas"),
     ):
         assert BY_NAME[note].lifetime == BY_NAME[suggestions].lifetime, note
         assert BY_NAME[note].owner == BY_NAME[suggestions].owner, note
+
+
+def test_the_note_on_a_taxonomy_lives_as_long_as_the_taxonomy() -> None:
+    """The open taxonomy outlives a change of the data and another dataset (``offline_taxonomy`` and the engine's own
+    are no key AppState clears): its note cleared before it would leave it shown as drawn from the library."""
+    assert "offline_taxonomy" not in DERIVED_KEYS
+    assert BY_NAME["taxonomy_unsearched"].lifetime == "session"
 
 
 def test_the_owner_and_the_readers_use_the_key() -> None:

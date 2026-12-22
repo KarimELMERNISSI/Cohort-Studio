@@ -536,6 +536,11 @@ KEYS: tuple[Key, ...] = (
                 "Data insight: the formulas suggested with them",
             ),
             (
+                "enrichment_unsearched",
+                "app_pages.data_insight",
+                "Data insight: whether those proposals were drawn without the document library",
+            ),
+            (
                 "clustering_results",
                 "app_pages.data_insight",
                 "Data insight: the clusters of the rows",
@@ -566,6 +571,13 @@ KEYS: tuple[Key, ...] = (
         "app_pages.data_insight",
         "session",
         note="Variable map: a generation has begun and not ended; the page's next run says that it was stopped",
+    ),
+    # the taxonomy itself lives the session (offline_taxonomy, and the engine's own): so does its note
+    Key(
+        "taxonomy_unsearched",
+        "app_pages.data_insight",
+        "session",
+        note="Variable map: whether the open taxonomy was generated without the document library",
     ),
     Key(
         "_services",
