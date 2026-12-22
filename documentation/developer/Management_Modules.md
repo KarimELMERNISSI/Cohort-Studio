@@ -81,7 +81,8 @@ describe the columns with :func:`column_profile`, and the data-sharing notice of
 
 Statistics that reach a prompt by another way (a variable taxonomy imported from a file, edited, or built before
 this rule) pass through allow-lists: :func:`safe_stats` keeps the percentiles only, and :func:`taxonomy_for_prompt`
-drops the keys of a taxonomy that hold values of the data.
+drops the keys of a taxonomy that hold values of the data. A request about some columns, which reads the taxonomy to
+understand their names, takes from it only what says what they are (:func:`meaning_of`).
 
 The module also names the recipients of the data (:func:`recipient`, :func:`store_recipient`, :func:`provider_label`):
 the cloud providers, and an Ollama or a Qdrant server outside this machine and the private network, which need the
@@ -198,6 +199,16 @@ The values of :func:`column_profile` that may be sent: each shared by at least `
 A variable taxonomy as a prompt may carry it (allow-lists): the keys that describe each variable
 (``DESCRIPTIVE_KEYS``) and the percentiles of its statistics. An entry that is not a mapping is left out. The
 user's map itself is unchanged.
+
+### def `meaning_of` (ai_payload.py)
+
+- **Arguments**: `columns: Iterable[str], taxonomy: ComplexType`
+
+- **Returns**: `dict[ComplexType]`
+
+What a variable taxonomy says of ``columns``, for a request that reads it to understand their names: the keys that
+say what each one is (``MEANING_KEYS``). Nothing else of it, neither statistics nor another variable's entry: a
+taxonomy belongs to no dataset, so the one that is open can be another study's.
 
 ### def `document_name` (ai_payload.py)
 
@@ -4541,7 +4552,7 @@ Contains all computed variable suggestion and validation methods.
 This is part of the RAGManager class composition pattern._
 
 **Imports**:
-`hashlib`, `json`, `logging`, `unicodedata`, `core.derived.KINDS`, `core.derived.DerivedVariable`, `enrich.formulas.MAX_FORMULA_LENGTH`, `enrich.formulas.formula_from_model`, `enrich.formulas.read_formula`, `manage.ai_payload.document_name`, `manage.ai_payload.taxonomy_for_prompt`, `utils.llm_utils.ProviderError`, `utils.llm_utils.parse_json_safe`, `utils.llm_utils.provider_error`, `utils.llm_utils.validate_and_parse`, `utils.logging_config.exception_said`, `utils.logging_config.redact_secrets`, `rag_schemas.AlternativeFormula`, `rag_schemas.ProxyVariable`
+`hashlib`, `json`, `logging`, `unicodedata`, `core.derived.KINDS`, `core.derived.DerivedVariable`, `enrich.formulas.MAX_FORMULA_LENGTH`, `enrich.formulas.formula_from_model`, `enrich.formulas.read_formula`, `manage.ai_payload.document_name`, `manage.ai_payload.meaning_of`, `utils.llm_utils.ProviderError`, `utils.llm_utils.parse_json_safe`, `utils.llm_utils.provider_error`, `utils.llm_utils.validate_and_parse`, `utils.logging_config.exception_said`, `utils.logging_config.redact_secrets`, `rag_schemas.AlternativeFormula`, `rag_schemas.ProxyVariable`
 
 ### class `ComputedVarsMixin` (rag_computed_vars.py)
 
