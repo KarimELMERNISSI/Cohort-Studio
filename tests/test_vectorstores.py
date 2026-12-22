@@ -7,11 +7,13 @@ import os
 import re
 import shutil
 import sqlite3
+import time
 import traceback
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1457,40 +1459,47 @@ def test_an_embedded_index_that_cannot_be_opened_for_now_is_not_a_damaged_one(
         embedded[1]().backend.exists()
 
 
-@pytest.mark.parametrize("times", [2, 99], ids=["for a moment", "for longer"])
+@pytest.mark.parametrize("seconds", [0.1, 1.0, 99.0], ids=["for a moment", "for a second", "for longer"])
 @pytest.mark.parametrize("held", ["the list of collections", "the earlier files"])
 def test_a_file_of_the_embedded_index_that_another_program_has_open(
-    embedded, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, held: str, times: int
+    embedded, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, held: str, seconds: float
 ) -> None:
     """An antivirus reads a file as soon as it is written, and Windows then neither replaces nor removes it: a start
-    failed now and then as the client wrote its list of collections. Each step is tried again for a moment. For longer,
-    the start fails on the list, and leaves the earlier files, which the log says: they hold the passages of documents
-    taken away since, and the next start removes them, whether it builds the index or not."""
+    failed now and then as the client wrote its list of collections. Each step is tried again for a second and more. For
+    longer, the start fails on the list, and leaves the earlier files, which the log says: they hold the passages of
+    documents taken away since, and the next start removes them, whether it builds the index or not."""
+    from manage.vectorstores import qdrant_index as qi
+
     storage, opened = embedded
     opened().build(PROTOCOL, embedding_label="fake:words")
-    replace, remove, refused = os.replace, shutil.rmtree, []
+    replace, remove, sleep, refused, waited = os.replace, shutil.rmtree, time.sleep, [], []
+
+    def sleeps(pause: float) -> None:  # counted, and waited: Windows can hold a file here too
+        waited.append(pause)
+        sleep(pause)
 
     def replaces(source, target, **kwargs) -> None:
-        if held == "the list of collections" and Path(target).name == "meta.json" and len(refused) < times:
+        if held == "the list of collections" and Path(target).name == "meta.json" and sum(waited) < seconds:
             refused.append(target)
             raise PermissionError
         replace(source, target, **kwargs)
 
     def removes(folder, *args, **kwargs) -> None:
-        if held == "the earlier files" and len(refused) < times:
+        if held == "the earlier files" and sum(waited) < seconds:
             refused.append(folder)
             return
         remove(folder, *args, **kwargs)
 
-    fails = held == "the list of collections" and times == 99
+    fails = held == "the list of collections" and seconds == 99
     index = opened()
     with monkeypatch.context() as other_program:
         other_program.setattr(os, "replace", replaces)
         other_program.setattr(shutil, "rmtree", removes)
+        other_program.setattr(qi, "time", SimpleNamespace(sleep=sleeps))
         with pytest.raises(VectorStoreError, match="the embedded Qdrant") if fails else nullcontext():
             index.build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))
     said = "Files of the earlier embedded Qdrant index could not be removed: another program has them open"
-    assert (said in caplog.messages) == (held == "the earlier files" and times == 99)
+    assert refused and (said in caplog.messages) == (held == "the earlier files" and seconds == 99)
     assert index.backend.active_collection not in {Path(asked).name for asked in refused}  # never the one in use
     assert index_matches(index.manifest, _stamps("kidney.pdf")) == (not fails)
     if not fails:  # it answers from the new index alone

@@ -75,6 +75,10 @@ NO_INDEX = SERVER_PREFIX + "0" * 32
 # the names this version gives on a server, NO_INDEX's form too: an earlier version's hold "_chunks_"
 _AT_RANDOM = re.compile(rf"{SERVER_PREFIX}[0-9a-f]{{32}}")
 _NAME = re.compile(r"[a-z0-9_]+")  # what a collection's name is made of, in every version
+# Windows neither removes nor replaces a file that another program has open, such as an antivirus that reads what was just
+# written: such a step is tried again after each of these pauses, in seconds (a quarter of a second in all was too short
+# on a busy machine)
+_PAUSES = (0.05, 0.1, 0.2, 0.4, 0.8)
 _CLIENTS: dict[tuple[str, str, str], Any] = {}
 logger = logging.getLogger(__name__)
 _LOCK = threading.Lock()
@@ -111,14 +115,14 @@ def _empty(folder: Path) -> None:
         with suppress(Exception):  # best effort: the client is dropped either way
             if client is not None:
                 client.close()
-        for _ in range(5):
+        for pause in (*_PAUSES, 0.0):
             shutil.rmtree(passages, ignore_errors=True)
             with suppress(OSError):
                 listed.unlink(missing_ok=True)
             if not passages.exists() and not listed.exists():
                 return
             gc.collect()  # a client that could not open the folder holds its files until then
-            time.sleep(0.05)
+            time.sleep(pause)
     logger.warning(
         "Files of the earlier embedded Qdrant index could not be removed: another program has them open"
     )
@@ -498,13 +502,13 @@ class QdrantIndex(BaseVectorIndex):
 
     def reset(self, dim: int) -> None:
         with self._asking():
-            for attempt in range(5):
+            for pause in _PAUSES:
                 try:
-                    return self._reset(dim)
+                    self._reset(dim)
+                    return
                 except PermissionError:  # Windows: a file open elsewhere for a moment
-                    if attempt == 4:
-                        raise
-                    time.sleep(0.05)
+                    time.sleep(pause)
+            self._reset(dim)  # the last try: its error is the start's
 
     def _reset(self, dim: int) -> None:
         from qdrant_client import models
