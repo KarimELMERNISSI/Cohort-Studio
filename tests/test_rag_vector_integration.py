@@ -1029,8 +1029,6 @@ def test_the_documents_chat_tells_its_own_errors_from_a_changed_index(
     chat model whose call raises, or a vector database, is answered with a fixed sentence, since a new start would
     not help, and logged by its kind. The chat showed the error's own text ("System Error: ..."): with LanceDB, the
     server's paths of the index."""
-    import logging
-
     from manage.rag_documents import CHAT_FAILED
 
     class Silent(FakeListChatModel):
@@ -1158,8 +1156,6 @@ def test_an_engine_whose_index_cannot_be_looked_at_stops(
     """A look at the index that failed (never expected: a manifest that cannot be read is read as none) left the
     engine running on an index not known to be the one it started on. It stops, for a reason of its own, and the
     server's log names the error by its kind alone (its logging call, without the cleaning of every record)."""
-    import logging
-
     ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf"])
     assert ok, message
     backend = manager.vector_store.backend
