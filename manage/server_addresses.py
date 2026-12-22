@@ -357,10 +357,11 @@ def outside_private_network(url: str | None) -> bool:
 
 def straight_to(url: str | None) -> dict[str, None] | None:
     """
-    How an HTTP client reaches the server at an address (httpx's ``mounts``). On this machine or the private network:
-    straight, whatever proxy the environment names (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY). The Data sharing card then says
-    that the server alone receives the prompts and the documents, or that they stay on this one, and asks no
-    confirmation: a proxy would receive them too. Elsewhere: as the deployment says (None).
+    How an HTTP client reaches the server at an address (httpx's ``mounts``; the sign-in reads its schemes). On this
+    machine or the private network: straight, whatever proxy the environment names (HTTP_PROXY, HTTPS_PROXY,
+    ALL_PROXY). The Data sharing card then says that the server alone receives the prompts and the documents, or that
+    they stay on this one, and asks no confirmation: a proxy would receive them too. Elsewhere: as the deployment says
+    (None).
     """
     return None if outside_private_network(url) else {"http://": None, "https://": None}
 

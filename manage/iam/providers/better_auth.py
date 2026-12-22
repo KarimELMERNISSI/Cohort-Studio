@@ -9,15 +9,28 @@ resilient error handling.
 
 import logging
 import time
+from typing import Any
 
 import requests
+from requests.adapters import HTTPAdapter
 
+from manage.server_addresses import straight_to
 from utils.logging_config import exception_said
 
 from ..base import BaseIAMProvider
 from ..schemas import AuthResult, IAMConfig, UserCredentials, UserProfile, UserRole
 
 logger = logging.getLogger(__name__)
+
+
+class _PastTheProxy(HTTPAdapter):
+    """
+    Sends straight to the service, whatever proxy the environment names. Turning off all that a session reads there
+    (``trust_env``) would also drop the certificates an organisation adds (REQUESTS_CA_BUNDLE).
+    """
+
+    def send(self, *args: Any, **kwargs: Any) -> requests.Response:
+        return super().send(*args, **{**kwargs, "proxies": {}})
 
 
 class BetterAuthIAMProvider(BaseIAMProvider):
@@ -62,6 +75,9 @@ class BetterAuthIAMProvider(BaseIAMProvider):
 
         # Persistent session for HTTP keep-alive connection reuse
         self._session = requests.Session()
+        # a proxy would receive the passwords typed and the service's key, readable over http
+        for scheme in straight_to(self.base_url) or ():
+            self._session.mount(scheme, _PastTheProxy())
         if self.api_key:
             self._session.headers.update({"Authorization": f"Bearer {self.api_key}"})
 

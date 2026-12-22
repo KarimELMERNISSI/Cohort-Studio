@@ -126,6 +126,18 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   the request on had received its text. If your Ollama or Qdrant server could be reached only through the proxy, give
   CohortStudio's server a direct route to it: a start now says that it does not answer.
 
+### Sign-in through Better Auth: the passwords no longer go through a proxy
+
+- **What was wrong, since 2.3.0, where the accounts are held by a Better Auth service** (`CMP_IAM_PROVIDER=better_auth`; not
+  with local accounts). On a server with a proxy, in its environment or in the settings of Windows or macOS, the requests
+  to a service on this machine or on your network went through it, unless one of the proxy's exceptions (`NO_PROXY`, say)
+  named the address. In http, as at the default address, the proxy could read each password typed and the service's key
+  (`CMP_BETTER_AUTH_API_KEY`).
+- **Now** such a service is asked straight, as an Ollama or a Qdrant server is. One elsewhere is reached as the deployment
+  says.
+- **What to do.** If your server was set so, have the key and the accounts' passwords changed, and tell whoever answers for
+  data protection. A sign-in that failed counts too: a proxy that refused to pass the request on had received it.
+
 ### Settings: *Creativity (temperature)* is grey with the models that do not use it
 
 - Google's Gemini models since 3.5 Flash, the default among them, ignore the temperature a request carries, and Google

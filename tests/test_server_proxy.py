@@ -2,6 +2,7 @@
 A server on this machine or the private network is asked straight, whatever proxy the environment names
 (manage.server_addresses.straight_to). The Data sharing card says that an Ollama on this machine keeps every prompt there,
 or names the Ollama and the Qdrant server alone: a proxy received the prompts and the documents too, in clear over http.
+So did it with the passwords typed for a Better Auth.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+import requests
 
 from manage.server_addresses import straight_to
 
@@ -28,13 +30,14 @@ ASKING = (
     "httpx.request",
     "httpx.stream",
 )
-ANSWER = {  # what an Ollama and a Qdrant server answer, each reading its own part
+ANSWER = {  # what an Ollama, a Qdrant server and a Better Auth answer, each reading its own part
     "message": {"role": "assistant", "content": "an answer"},
     "embeddings": [[0.5, 1.0]],
     "models": [{"name": "llama3.2:latest", "remote_host": "https://ollama.com:443"}],
     "result": {"collections": []},
     "status": "ok",
     "time": 0.0,
+    "user": {"username": "someone", "role": "researcher"},
 }
 
 
@@ -147,6 +150,47 @@ def test_a_server_outside_the_network_is_reached_as_the_deployment_says(
     pytest.importorskip("langchain_core", reason="the ai extra")
     _question("http://ollama.example.com:11434")
     assert heard("proxy") == ["POST http://ollama.example.com:11434/api/chat"]
+
+
+def _sign_in(url: str) -> bool:
+    from manage.iam import BetterAuthIAMProvider, UserCredentials
+
+    typed = UserCredentials(username="someone", password="made-up-password")
+    return BetterAuthIAMProvider(base_url=url, api_key="made-up").authenticate(typed).success
+
+
+def test_a_sign_in_on_the_private_network_goes_past_the_proxy(
+    heard: Callable[[str], list[str]],
+) -> None:
+    """Each password typed went to the proxy with the service's key, readable over http."""
+    (url,) = heard("address")
+    assert _sign_in(url)
+    assert heard("server") == ["POST /sign-in/username"]
+    assert heard("proxy") == []
+
+
+def test_a_sign_in_elsewhere_is_reached_as_the_deployment_says(
+    heard: Callable[[str], list[str]],
+) -> None:
+    assert _sign_in("http://auth.example.com/api/auth")
+    assert heard("proxy") == ["POST http://auth.example.com/api/auth/sign-in/username"]
+
+
+def test_a_sign_in_past_the_proxy_keeps_the_deployments_certificates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Those of a hospital's own authority, which the environment names too."""
+    sent = []
+
+    def send(adapter: object, request: object, **how: object) -> None:
+        sent.append((how["verify"], how["proxies"]))
+        raise requests.ConnectionError("made up")
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", "hospital.pem")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.org:3128")
+    assert not _sign_in("https://auth.lan/api/auth")
+    assert sent == [("hospital.pem", {})]
 
 
 def test_every_client_of_an_ollama_server_says_how_to_reach_it() -> None:

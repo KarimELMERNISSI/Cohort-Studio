@@ -1280,7 +1280,8 @@ replaced by the first address), the engine refuses to start on an address not of
 (ASCII, http or https, a host, no user name, password, query or fragment; its messages never quote the value), applied
 at start-up to the three variables and to each address added. A file that cannot be read offers the deployment's
 addresses only, says so to administrators, and is not overwritten by an Add. `straight_to(url)` gives every HTTP client of
-these servers its `mounts`: on this machine or the private network, no proxy of the environment.
+these servers its `mounts`: on this machine or the private network, no proxy of the environment. The sign-in through
+Better Auth asks it too.
 
 **An unknown connector name stops start-up.** `CMP_IAM_PROVIDER` accepts `local`, `better_auth` (or `betterauth`,
 `better-auth`, `remote`) and `disabled` (or `none`, `off`, `bypass`); `CMP_AI_PROVIDER`, `CMP_VECTOR_STORE` and

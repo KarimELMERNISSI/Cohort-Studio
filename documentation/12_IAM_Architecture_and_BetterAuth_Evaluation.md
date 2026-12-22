@@ -115,6 +115,7 @@ Every provider implements the following contract:
    - Signs users in with a username (or e-mail) and password, checks session tokens, and calls `/admin/users/...` endpoints for account administration, which the sidecar must provide.
    - Single sign-on (OAuth, OIDC, SAML, LDAP or Active Directory) is not implemented in CohortStudio; a Better Auth sidecar could add it in future, with changes to this adapter and to the login page.
    - In-memory TTL caching avoids a network call for checks repeated within the TTL.
+   - A service on this machine or the private network is asked straight, never through a proxy that the server's environment names: the proxy would receive the passwords.
 
 3. **`DisabledIAMProvider`**:
    - Bypasses authentication entirely (`is_enabled == False`).
