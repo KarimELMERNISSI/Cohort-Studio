@@ -106,6 +106,8 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   an empty one.
 - **Save New (vN)** and **Overwrite** replace each file of a version in one step, the taxonomy's last: a save that
   broke off, on a full disk for example, could leave a file cut short, or a version without its formulas.
+- **Overwrite** says which version it replaced ("Overwritten v3!"). It named the file, which is called the same in
+  every version (since 2.0.0).
 - For developers: `generate_variable_taxonomy` returns `(taxonomy, formulas, error)`, it returned `(taxonomy,
   error)`; neither it nor `refine_variable_taxonomy` sets `RAGManager.variable_taxonomy` any more, and
   `RAGManager.formulas_registry` is gone. The page opens a taxonomy, generated or loaded (`_open_taxonomy` in

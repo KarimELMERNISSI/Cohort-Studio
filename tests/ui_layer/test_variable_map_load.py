@@ -83,6 +83,15 @@ def test_loading_a_version_from_the_empty_page_brings_its_formulas(workspace: Pa
     assert engine.variable_taxonomy == taxonomy  # and the engine's next start finds the same one
 
 
+def test_overwrite_names_the_version_it_wrote(workspace: Path) -> None:
+    """It named the file, "taxonomy_metadata.json", which every version has."""
+    _save_version("vmap_user")
+    at = open_map(Steps())
+    click(at, "Load v1")
+    click(at, "Overwrite")
+    assert [t.value for t in at.toast] == ["Overwritten v1!"]
+
+
 # --- a taxonomy the AI engine generates ------------------------------------------------------------------------------
 
 

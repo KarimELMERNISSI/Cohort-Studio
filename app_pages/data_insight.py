@@ -337,7 +337,7 @@ def app():
         # Overwrite Option
         loaded_path = st.session_state.get("loaded_path")
         if loaded_path and os.path.exists(loaded_path):
-            current_v_name = os.path.basename(loaded_path)
+            current_v_name = Path(loaded_path).parent.name  # "v3": the file has the same name in every version
             # Use a simpler label or icon to save space
             if col_p2.button("Overwrite"):
                 try:
