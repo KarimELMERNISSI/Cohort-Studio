@@ -2717,7 +2717,7 @@ Handles:
 _No module description._
 
 **Imports**:
-`json`, `os`, `re`, `pandas`, `streamlit`, `core.registry.as_code`, `core.workspace.UserScope`, `graph.builders.taxonomy.CATEGORY_LABELS`, `graph.builders.taxonomy.RELATION_LABELS`, `graph.builders.taxonomy.build_taxonomy_graph`, `graph.builders.taxonomy.make_formula_id`, `graph.builders.taxonomy.parse_formula_id`, `graph.model.LayoutHint`, `graph.model.RenderOptions`, `manage.ai_payload.column_profile`, `manage.rag_library.LIBRARY_NOT_SEARCHED`, `ui.components.no_dataset`, `ui.components.text.answer`, `ui.components.text.plain`, `ui.graph_view.current_theme`, `ui.graph_view.render_graph`, `ui.graph_view.render_graph_exports`, `ui.graph_view.renderer_selector`, `ui.services.drop_ai_engine`, `utils.clustering_utils.compute_cluster_profiles`, `utils.clustering_utils.fit_dbscan`, `utils.clustering_utils.fit_gaussian_mixture`, `utils.clustering_utils.fit_kmeans`, `utils.clustering_utils.prepare_data_for_clustering`, `utils.clustering_utils.run_famd`, `utils.clustering_utils.run_pca`, `utils.clustering_utils.run_tsne`, `utils.clustering_utils.run_umap`, `utils.optional.available_methods`
+`json`, `os`, `re`, `pathlib.Path`, `pandas`, `streamlit`, `core.registry.as_code`, `core.workspace.UserScope`, `core.workspace.write_atomic`, `graph.builders.taxonomy.CATEGORY_LABELS`, `graph.builders.taxonomy.RELATION_LABELS`, `graph.builders.taxonomy.build_taxonomy_graph`, `graph.builders.taxonomy.make_formula_id`, `graph.builders.taxonomy.parse_formula_id`, `graph.model.LayoutHint`, `graph.model.RenderOptions`, `manage.ai_payload.column_profile`, `manage.rag_library.LIBRARY_NOT_SEARCHED`, `manage.rag_library.TAXONOMY_NOT_SEARCHED`, `ui.components.no_dataset`, `ui.components.text.answer`, `ui.components.text.plain`, `ui.graph_view.current_theme`, `ui.graph_view.render_graph`, `ui.graph_view.render_graph_exports`, `ui.graph_view.renderer_selector`, `ui.services.drop_ai_engine`, `utils.clustering_utils.compute_cluster_profiles`, `utils.clustering_utils.fit_dbscan`, `utils.clustering_utils.fit_gaussian_mixture`, `utils.clustering_utils.fit_kmeans`, `utils.clustering_utils.prepare_data_for_clustering`, `utils.clustering_utils.run_famd`, `utils.clustering_utils.run_pca`, `utils.clustering_utils.run_tsne`, `utils.clustering_utils.run_umap`, `utils.optional.available_methods`
 
 ### def `get_user_taxonomy_dir` (data_insight.py)
 
@@ -2744,16 +2744,48 @@ Returns list of (version_int, filepath) sorted descending.
 Ensures taxonomy variables have correct related_formula_ids based on registry.
 Run this on load to fix desynchronized files.
 
-### def `_open_taxonomy` (data_insight.py)
+### def `_generated_without_the_library` (data_insight.py)
 
-- **Arguments**: `rag_manager, taxonomy, formulas, path`
+- **Arguments**: `taxonomy_path`
+
+- **Returns**: `bool`
+
+Whether the version saved at ``taxonomy_path`` was generated without the document library: a small file
+beside it says so. The file is written for such a taxonomy only, so one that cannot be read says so too.
+
+### def `_save_version` (data_insight.py)
+
+- **Arguments**: `taxonomy_path, taxonomy, formulas, unsearched: bool`
 
 - **Returns**: `None`
 
-Another taxonomy is open: a saved version (``path``), or one the AI engine has just generated (None).
+Write a version's files: for a taxonomy generated without the document library, the note that brings its line
+back when the version is loaded; its formulas; and last the taxonomy, the file a version is listed by, so that a
+save that breaks off on the way leaves no taxonomy without the others. The note of a taxonomy saved over is
+removed after it. Nothing is read from the session here: a touch of the page stops the script at its next look
+there.
+
+### def `_drop_enrichment_proposals` (data_insight.py)
+
+- **Arguments**: ``
+
+- **Returns**: `None`
+
+The proposals of Enrich Taxonomy, variables and formulas, with their note: they were drawn for the taxonomy
+that was open, and go once merged or discarded, and when another taxonomy is opened (loaded or generated).
+
+### def `_open_taxonomy` (data_insight.py)
+
+- **Arguments**: `rag_manager, taxonomy, formulas, path, unsearched: bool`
+
+- **Returns**: `None`
+
+Another taxonomy is open: a saved version (``path``), or one the AI engine has just generated (None). Its own
+note (``unsearched``) replaces the note of the one that was open, whose enrichment proposals and suggested
+concepts go.
 
 The session and its AI engine, running or stopped, hold the same taxonomy: the page shows a running engine's,
-and a start or a stop of the engine would otherwise show another one.
+and a start or a stop of the engine would otherwise show another one under this one's note.
 
 ### def `_generate_taxonomy` (data_insight.py)
 
