@@ -1043,7 +1043,7 @@ cell ("could not convert string to float: 'Jean Dupont'"), and a file's error it
   ``main.py``, every command of ``manage_users.py``, and the test suite._
 
 **Imports**:
-`__future__.annotations`, `logging`, `os`, `re`, `threading`, `traceback`, `collections.abc.Mapping`, `typing.Any`, `utils.settings.get_settings`, `utils.settings.secret_values`
+`__future__.annotations`, `logging`, `os`, `re`, `threading`, `traceback`, `collections.abc.Mapping`, `http.HTTPStatus`, `typing.Any`, `utils.settings.get_settings`, `utils.settings.secret_values`
 
 ### class `RedactSecrets` (logging_config.py)
 
@@ -1143,6 +1143,27 @@ writes for every exception it meets (:func:`records_without_values`), and what a
 on the data, or whenever it is unsure whose error it is (``type(exc).__name__`` says the same without the
 system's words).
 
+### def `status_said` (logging_config.py)
+
+- **Arguments**: `status: int`
+
+- **Returns**: `str`
+
+An HTTP status with its standard phrase ("404 Not Found"), for a log line: never the words a server wrote
+beside it, nor its reply.
+
+### def `_answered_status` (logging_config.py)
+
+- **Arguments**: `exc: BaseException`
+
+- **Returns**: `ComplexType`
+
+The HTTP status of the reply an exception was raised for, wherever its library keeps it: ``status_code``
+(Anthropic's, OpenAI's and Qdrant's errors), ``code`` (Google's), or the ``status_code`` of its ``response``
+(httpx's and requests'). None when no reply came, or none that could be read as HTTP. HTTP libraries let any three
+digits through as a status (a gateway's 999); ``code`` is also where other libraries put their own numbers, and is
+a status from 100 to 599 alone.
+
 ### def `exception_said` (logging_config.py)
 
 - **Arguments**: `exc: BaseException`
@@ -1151,6 +1172,9 @@ system's words).
 
 An exception for the log, where a call site chooses it for a service's error (an identity or AI provider's
 reply, a store's refusal): its kind, then its text without quoted strings and paths (:func:`without_values`).
+An error raised for a reply is written by its kind and the HTTP status alone ("RateLimitError (HTTP 429 Too
+Many Requests)"): its text is the reply's words, which can repeat what the service was sent, and a library
+that quotes them in one version writes them bare in the next.
 Where the failure comes from a computation on the data, log the kind alone (:func:`exception_kind`): a text can
 hold a value that no quote surrounds ("KeyError: 990017", "year must be in 1..9999, not 12021").
 
