@@ -730,6 +730,32 @@ def test_another_taxonomy_takes_the_suggested_concepts_with_it(
     assert "refine_suggestions_unsearched" not in at.session_state
 
 
+# --- Knowledge > Variable map: the Overview's column -----------------------------------------------------------------
+
+
+def test_the_overview_says_whether_a_variable_has_a_clinical_usage_note(workspace: Path) -> None:
+    """The column was named "Context" and read "Documented": the note is the chat model's, written by a step that
+    searches no document, and the word stood beside the line that says the library was not searched."""
+    taxonomy = {
+        "sbp": TAXONOMY["sbp"] | {"clinical_usage": "Screening and follow-up of hypertension."},
+        "dbp": TAXONOMY["dbp"],
+        "visit": {
+            "standard_name": "Visit number",
+            "category": "administrative",
+            "clinical_usage": "",
+        },
+    }
+    at = _map(_Engine(False, taxonomy=taxonomy))
+    table = next(d.value for d in at.dataframe if "Original Name" in d.value.columns)
+    assert "Context" not in table.columns
+    assert dict(zip(table["Original Name"], table["Clinical usage"], strict=True)) == {
+        "sbp": "yes",
+        "dbp": "no",
+        "visit": "no",
+    }
+    assert "Documented" not in " ".join(map(str, table.to_numpy().ravel()))
+
+
 # --- Admin > AI quality > Quick Evaluation of the column renaming --------------------------------------------------
 
 

@@ -587,7 +587,9 @@ def app():
                 "Standard Name": data.get('standard_name', 'N/A'),
                 "Category": data.get('category', 'N/A'),
                 "Formulas": f_count,
-                "Context": "Documented" if data.get('clinical_usage') else "None"
+                # whether the variable has a note on its clinical usage; the column read "Documented", and the
+                # step that writes a generated taxonomy's notes searches no document
+                "Clinical usage": "yes" if data.get('clinical_usage') else "no"
             })
         
         st.dataframe(
@@ -599,7 +601,11 @@ def app():
                 "Standard Name": st.column_config.TextColumn("Standard Name", width="medium"),
                 "Category": st.column_config.TextColumn("Category", width="small"),
                 "Formulas": st.column_config.ProgressColumn("Formulas", min_value=0, max_value=5, format="%d"),
-                "Context": st.column_config.TextColumn("Context", width="small"),
+                "Clinical usage": st.column_config.TextColumn(
+                    "Clinical usage",
+                    width="small",
+                    help="Whether the variable has a note on its clinical usage: see Variable Details.",
+                ),
             },
             hide_index=True
         )
@@ -752,7 +758,7 @@ def app():
                         if usage:
                             st.markdown(answer(usage))
                         else:
-                            st.caption("No clinical context.")
+                            st.caption("No note on its clinical usage.")
 
     # --- TAB 3: KNOWLEDGE GRAPH ---
     with tab_graph:
