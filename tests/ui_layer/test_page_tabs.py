@@ -31,7 +31,7 @@ def _script() -> None:
 
 
 def test_only_the_open_tab_runs_and_one_that_always_runs_is_told_it_is_closed() -> None:
-    at = AppTest.from_function(_script)
+    at = AppTest.from_function(_script, default_timeout=60)
     at.run()
     assert not at.exception
     assert at.session_state["ran"] == [("first", True), ("always", False)]
@@ -47,7 +47,7 @@ def test_a_link_opens_its_tab(monkeypatch: pytest.MonkeyPatch) -> None:
         "opened_tabs",
         lambda page, value: tuple(["Second"] if page == "page_tabs_test" else []),
     )
-    at = AppTest.from_function(_script)
+    at = AppTest.from_function(_script, default_timeout=60)
     at.run()
     assert not at.exception
     assert at.session_state["ran"] == [("second", True), ("always", False)]

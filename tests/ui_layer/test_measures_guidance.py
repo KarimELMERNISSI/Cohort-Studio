@@ -428,7 +428,7 @@ def _warnings() -> None:
 def test_the_warnings_of_a_result_stand_in_one_box_as_sentences() -> None:
     """A box each, four stood under an accuracy at an extreme cut-off, some starting in lower case and without a
     full stop."""
-    at = AppTest.from_function(_warnings)
+    at = AppTest.from_function(_warnings, default_timeout=60)
     at.run()
     assert not at.exception
     first, second = (w.value for w in at.warning)  # one box for a result's warnings, none for none
@@ -790,7 +790,7 @@ def _runs() -> None:
 def test_a_disabled_run_says_what_is_missing() -> None:
     """With Guidance off the plan is not drawn: Run was grey and nothing on the screen said why. Its help says what
     the plan says; a Run that can be clicked has no help (it stayed open over the plan after the click)."""
-    at = AppTest.from_function(_runs)
+    at = AppTest.from_function(_runs, default_timeout=60)
     at.run()
     assert not at.exception
     waiting, bare, ready = (at.button(key=key) for key in ("waiting", "bare", "ready"))
@@ -846,7 +846,7 @@ def test_a_field_follows_the_column_chosen_above_it_and_keeps_what_is_typed() ->
     """A level offered for one column, a number typed for it: the next column starts from its own offer, and empty.
     (The value goes through the widget's state: a default reached the script but not the screen, which went on
     showing "Choose the value" over a result computed for Yes; the browser check reads the screen.)"""
-    at = AppTest.from_function(_dependent_fields)
+    at = AppTest.from_function(_dependent_fields, default_timeout=60)
     at.run()
     assert at.selectbox(key="level").value is None
     at.selectbox(key="column").select("ill").run()

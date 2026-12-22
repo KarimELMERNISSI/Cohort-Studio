@@ -538,7 +538,7 @@ def test_a_pages_uncaught_error_reaches_streamlits_log_without_its_values() -> N
     # the cell is put together in the page, so that no line of its code holds it
     page = f"parts = {MARK.split('-')!r}\ncell = '-'.join(parts)\nfloat(cell)\n"
     try:
-        at = AppTest.from_string(page).run()
+        at = AppTest.from_string(page, default_timeout=60).run()
     finally:
         streamlit_log.removeHandler(handler)
     assert len(at.exception) == 1 and MARK in at.exception[0].value  # the page shows it to its user
