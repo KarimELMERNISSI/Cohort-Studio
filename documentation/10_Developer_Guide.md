@@ -459,9 +459,12 @@ new run and on the same engine. What it wrote there would mix with what the user
 - **Anthropic Claude** (`manage/rag/providers/claude.py`, official `anthropic` SDK) answers but has no embedding
   API. `ConnectorFactory.create_connectors(provider="anthropic", embedding_provider=...)` pairs it with another
   provider's embeddings (local Ollama by default, so the library is indexed on the server and only the retrieved
-  passages reach Claude); the index manifest records that embedding provider. Claude models choose their own
-  sampling, so the app's temperature is not sent. Model IDs: `claude-fable-5-1` (default, most capable),
-  `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`.
+  passages reach Claude); the index manifest records that embedding provider. Model IDs: `claude-fable-5-1`
+  (default, most capable), `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`.
+- **The temperature goes only to the models that take it**: a provider declares the beginnings of their names
+  (`temperature_for` in `manage/rag/providers/declarations.py`). Claude's models and Google's since Gemini 3.5 Flash
+  choose their own sampling; their connectors send none, and Settings greys the slider. A Gemini model whose name
+  begins with none of these is sent none.
 - Each mixin accesses shared resources (`self.vectorstore`, `self.llm`) from the base `RAGManager`.
 
 ---

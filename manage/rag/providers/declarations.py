@@ -39,6 +39,9 @@ class BaseAIProvider:
     # Document insight sends it the PDF file itself (its chat connector's read_document), which the data-sharing
     # notice says; the others are sent the PDF's text, as with every other use
     sends_files: ClassVar[bool] = False
+    # the beginnings of the names of its chat models that take a temperature (Settings' "Creativity"), every model
+    # unless said: one left out chooses its own sampling, and is sent none
+    temperature_for: ClassVar[tuple[str, ...]] = ("",)
     chat_connector: ClassVar[str]  # "module:Class"
     embedding_connector: ClassVar[str | None] = None
 
@@ -54,6 +57,11 @@ class BaseAIProvider:
     @classmethod
     def embeds(cls) -> bool:
         return bool(cls.embedding_models)
+
+    @classmethod
+    def takes_temperature(cls, model: str) -> bool:
+        """Whether the chat model is sent the temperature chosen in Settings; its connector and the page both ask here."""
+        return model.removeprefix("models/").startswith(cls.temperature_for)
 
 
 class Ollama(BaseAIProvider):
@@ -107,6 +115,9 @@ class Gemini(BaseAIProvider):
     embedding_models = ("models/gemini-embedding-2", "models/gemini-embedding-001")
     lists_models = True
     sends_files = True  # its file API, then a request to delete the file
+    # Google's models since 3.5 Flash ignore a temperature, the next ones may refuse it, and those of the 3 series before
+    # it are to be left at their own (aistudio.google.com/docs/text-generation, read on 2026-12-22)
+    temperature_for = ("gemini-2.5-flash-lite", "gemma-4")
     chat_connector = "manage.rag.providers.gemini:GeminiChatConnector"
     embedding_connector = "manage.rag.providers.gemini:GeminiEmbeddingConnector"
 
@@ -154,6 +165,7 @@ class Claude(BaseAIProvider):
         "claude-haiku-5-5",
     )  # most capable first
     lists_models = True  # a key lists the models it may use
+    temperature_for = ()  # Claude models choose their own sampling
     chat_connector = "manage.rag.providers.claude:ClaudeChatConnector"  # no embedding API
 
 

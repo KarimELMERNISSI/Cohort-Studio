@@ -32,6 +32,26 @@ def app(tmp_path_factory: pytest.TempPathFactory):
     dp.DATA_ROOT = previous
 
 
+def test_the_temperature_is_greyed_for_a_model_that_does_not_use_it(app: AppTest) -> None:
+    """The slider moved, and changed nothing: Claude's models are not sent it, Google's since 3.5 Flash ignore it."""
+
+    def temperature() -> tuple[bool, list[str]]:
+        assert not app.exception, [str(e.value)[:300] for e in app.exception]
+        said = [str(c.value) for c in app.caption if "does not use this setting" in str(c.value)]
+        return app.slider(key="rag_temp_slider").disabled, said
+
+    app.selectbox(key="rag_provider_select").select("ollama").run()
+    assert temperature() == (False, [])
+    for provider, model in (("anthropic", "claude-fable-5-1"), ("gemini", "gemini-3.8-flash")):
+        app.selectbox(key="rag_provider_select").select(provider).run()
+        said = (
+            f"`{model}` does not use this setting: it decides by itself how varied its answers are."
+        )
+        assert temperature() == (True, [said])
+    app.selectbox(key="rag_gemini_model_select").select("gemini-2.5-flash-lite").run()
+    assert temperature() == (False, [])
+
+
 def test_claude_provider_with_local_embeddings(app: AppTest) -> None:
     assert "Anthropic Claude (cloud)" in app.selectbox(key="rag_provider_select").options
     app.selectbox(key="rag_provider_select").select("anthropic").run()

@@ -734,8 +734,6 @@ def _provider_card() -> dict:
                 chat_help += f" CohortStudio's own models come first; the others follow in {provider_label(provider)}'s order."
             elif provider == "anthropic":
                 chat_help += " The most capable model is listed first."
-            if provider == "anthropic":
-                chat_help += " The app's temperature setting does not apply to Claude."
             if info.lists_models and not listed:  # a saved model may be one only the provider's own list holds
                 awaited = provider_label(provider)
             if not info.embeds():  # it answers; another provider embeds the documents
@@ -1496,7 +1494,9 @@ def _library_card() -> list[str]:
         return chosen
 
 
-def _retrieval_card() -> tuple[float, float]:
+def _retrieval_card(cfg: dict) -> tuple[float, float]:
+    model = str(cfg.get("model") or "")
+    applies = declared(cfg["provider"]).takes_temperature(model)
     with st.container(border=True):
         st.subheader("Retrieval", icon=":material/tune:", anchor=False)
         st.session_state.setdefault("rag_adherence_score", 0.5)
@@ -1522,9 +1522,12 @@ def _retrieval_card() -> tuple[float, float]:
             value=st.session_state.rag_temperature,
             step=0.1,
             key="rag_temp_slider",
-            help="0 = deterministic answers, 1 = more varied wording.",
+            help="0 = the most repeatable answers, though not always identical; 1 = the most varied wording.",
+            disabled=not applies,
         )
         st.session_state.rag_temperature = temperature
+        if not applies:
+            st.caption(f"{as_code(model)} does not use this setting: it decides by itself how varied its answers are.")
     return adherence, temperature
 
 
@@ -2000,7 +2003,7 @@ def render_ai_settings() -> None:
         consent_slot = st.container()  # filled once the vector database is known: a Qdrant server is a recipient
         selected_files = _library_card()
     with right:
-        adherence, temperature = _retrieval_card()
+        adherence, temperature = _retrieval_card(cfg)
         vector = _vector_card(selected_files)
     with consent_slot:
         consent = _consent_card(cfg, vector)

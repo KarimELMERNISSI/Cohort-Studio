@@ -129,6 +129,10 @@ class GeminiChatConnector(BaseLLMConnector):
         """The chat models the key may use (GEMINI_CHAT_MODELS when the API cannot be asked)."""
         return self.listed_models() or list(GEMINI_CHAT_MODELS)
 
+    def _temperature(self, asked: float) -> float | None:
+        """The temperature to send: none to a model that chooses its own sampling (declarations.Gemini)."""
+        return asked if Gemini.takes_temperature(self.config.model_name) else None
+
     def _generate(
         self,
         messages: list[BaseMessage],
@@ -164,7 +168,7 @@ class GeminiChatConnector(BaseLLMConnector):
                 ))
 
         gen_config = types.GenerateContentConfig(
-            temperature=self.config.temperature,
+            temperature=self._temperature(self.config.temperature),
             candidate_count=1,
             stop_sequences=stop,
             system_instruction=system_instruction
@@ -252,7 +256,7 @@ class GeminiChatConnector(BaseLLMConnector):
                 ],
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json" if as_json else None,
-                    temperature=self.config.temperature if temperature is None else temperature,
+                    temperature=self._temperature(self.config.temperature if temperature is None else temperature),
                 ),
             )
         finally:

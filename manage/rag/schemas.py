@@ -34,7 +34,7 @@ class ProviderConfig(BaseModel):
         embedding_model: Name of the embedding model (e.g., 'models/gemini-embedding-2', 'nomic-embed-text').
         api_key: Optional API key for commercial cloud endpoints.
         base_url: Optional custom endpoint URL (crucial for Ollama or local inference servers).
-        temperature: Sampling temperature for generation (0.0 to 1.0).
+        temperature: Sampling temperature for generation (0.0 to 1.0); not sent to a model that chooses its own.
         timeout_seconds: Request timeout in seconds.
         max_retries: Maximum number of retry attempts upon transient network failures.
         extra_headers: Optional HTTP headers for custom gateways.

@@ -62,9 +62,12 @@ need an API key and your explicit confirmation that data may be sent to them: Go
 **Anthropic Claude**. Claude answers questions but has no embedding model, so a second choice appears: the
 **embedding provider** that indexes your documents. Keep **Ollama** there to index the whole library with your
 Ollama service; for a question, only the passages retrieved are then sent to Claude. **Document insight** sends
-Claude the text of the document whose graph it extracts, never the file. The temperature slider does not apply to
-Claude. A server can preselect another provider for the users who chose none (`CMP_AI_PROVIDER`); a cloud provider
-preselected this way receives none of your data until you confirm it, as when you choose it.
+Claude the text of the document whose graph it extracts, never the file. A server can preselect another provider for
+the users who chose none (`CMP_AI_PROVIDER`); a cloud provider preselected this way receives none of your data until you
+confirm it, as when you choose it.
+
+Settings > AI engine > **Retrieval** holds *Creativity (temperature)*, which sets how varied the answers are. Claude's
+models and most Gemini models decide it by themselves: the slider is then grey, and its value is not used.
 
 For Gemini and Claude, the **Chat model** list is the provider's own once it has been asked: the chat models it lists
 for the key in use, CohortStudio's own models first, then the others in the provider's order. The provider is asked

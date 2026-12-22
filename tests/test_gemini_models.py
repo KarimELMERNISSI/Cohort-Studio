@@ -40,6 +40,44 @@ def test_the_offered_models_include_flash_lite() -> None:
     assert len(set(GEMINI_CHAT_MODELS)) == len(GEMINI_CHAT_MODELS)
 
 
+@pytest.mark.parametrize(
+    ("model", "sent"),
+    [
+        ("gemini-3.8-flash", None),
+        ("models/gemini-4-hydrogen", None),
+        ("gemini-9.9-example", None),  # one the application does not know: Google's next ones may refuse it
+        ("gemma-9-example", None),
+        ("gemini-2.5-flash", None),  # Google answers it with a newer model
+        ("gemini-2.5-flash-lite", 0.7),
+        ("models/gemma-4-31b-it", 0.7),
+    ],
+)
+def test_the_temperature_goes_only_to_the_models_that_take_it(
+    tmp_path, model: str, sent: float | None
+) -> None:
+    """It was sent to every model: Google's ignore it since 3.5 Flash, and nothing said so."""
+    pytest.importorskip("google.genai", reason="the Gemini SDK is in the optional 'ai' extra")
+    asked = []
+
+    def generate_content(model, contents, config):
+        asked.append(config.temperature)
+        return SimpleNamespace(text="an answer")
+
+    config = ProviderConfig(provider=ProviderType.GEMINI, model_name=model, temperature=0.7)
+    connector = GeminiChatConnector(config=config)
+    stored = SimpleNamespace(state=SimpleNamespace(name="ACTIVE"), uri="files/a", mime_type="text/plain")
+    files = SimpleNamespace(upload=lambda **given: stored, delete=lambda **given: None)
+    connector.client = SimpleNamespace(
+        models=SimpleNamespace(generate_content=generate_content), files=files
+    )
+    assert connector.invoke("a question").content == "an answer"
+    document = tmp_path / "document.txt"
+    document.write_text("a text", encoding="utf-8")
+    assert connector.read_document(str(document), "a question", temperature=0.2) == "an answer"
+    assert connector.read_document(str(document), "a question") == "an answer"
+    assert asked == [sent, None if sent is None else 0.2, sent]
+
+
 def test_the_settings_page_offers_the_provider_list() -> None:
     from manage.rag.providers import declared
 

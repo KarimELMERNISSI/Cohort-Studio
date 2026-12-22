@@ -644,7 +644,7 @@ def _gemini(generate_content, files: _Files):
     from manage.rag.schemas import ProviderConfig
 
     connector = gemini.GeminiChatConnector(
-        config=ProviderConfig(provider="gemini", model_name="models/gemini-flash-lite-latest")
+        config=ProviderConfig(provider="gemini", model_name="models/gemini-2.5-flash-lite")
     )
     connector.client = SimpleNamespace(
         files=files, models=SimpleNamespace(generate_content=generate_content)
@@ -681,7 +681,7 @@ def test_gemini_reads_the_pdf_file_and_google_is_asked_to_delete_it(tmp_path) ->
     assert len(config.name) == 32 and config.mime_type == "application/pdf"
     assert "patient" not in config.name and files.deleted == [f"files/{config.name}"]
     (call,) = asked
-    assert call["model"] == "gemini-flash-lite-latest"  # without "models/"
+    assert call["model"] == "gemini-2.5-flash-lite"  # without "models/"
     assert call["config"].response_mime_type == "application/json"
     assert call["config"].temperature == 0.2
     assert [p.text for p in call["contents"][0].parts if p.text] == ["the graph"]

@@ -76,6 +76,19 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   confirmations did not name that recipient. If it was set on purpose (a contract with Google Cloud, a gateway), the
   requests now go straight to the Gemini API: choose another provider if that is not allowed.
 
+### Settings: *Creativity (temperature)* is grey with the models that do not use it
+
+- Google's Gemini models since 3.5 Flash, the default among them, ignore the temperature a request carries, and Google
+  writes that the next ones may refuse it. The slider moved and changed nothing with them, and nothing said so. It is
+  now grey with these models and with Claude's, a line under it says why, and no temperature is sent to them.
+  `gemini-2.5-flash-lite`, the Gemma 4 models, and the models of Ollama, OpenAI and Mistral are sent it as before.
+- **Answers that can change.** `gemini-3.1-flash-lite`, and any Gemini 3 model before 3.5 Flash, did follow the
+  temperature: 0.3 unless you had moved the slider, 0.2 for the graph of Document insight. Google advises leaving it at
+  the model's own: none is sent to them either, and their answers may vary more than before. The slider is also grey for
+  `gemini-2.5-flash` and `gemini-2.5-pro`: since 1 December, Google answers under these names with newer models.
+- For whoever maintains the application: a provider declares the beginnings of the names of its models that take a
+  temperature (`temperature_for`), and `takes_temperature(model)` answers its connector and the page.
+
 ### Dependency updates: pandas 3.1.2, pypdf 7.2.0, LanceDB 0.42.1 and six others
 
 - Updated in `uv.lock`, as Dependabot proposed: pandas 3.1.2 and pydantic-settings 2.16.4; for the AI engine's
