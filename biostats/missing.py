@@ -23,17 +23,17 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal, get_args
 
 import numpy as np
 import pandas as pd
 from scipy import stats
-from statsmodels.stats.multitest import multipletests
 
 from biostats._types import RANDOM_STATE
 from biostats.effect_sizes import cramers_v, rank_biserial
 from biostats.inference import recommend
+from biostats.multiplicity import adjust, normalize_method
 from biostats.references import cite
 
 Correction = Literal["none", "bonferroni", "holm", "fdr_bh"]
@@ -138,17 +138,6 @@ _PREFERENCE_ALIASES = {
     "nonparametric": "nonparametric",
     "non-parametric": "nonparametric",
     "force non-parametric": "nonparametric",
-}
-_CORRECTION_ALIASES = {
-    "none": "none",
-    "": "none",
-    "bonferroni": "bonferroni",
-    "holm": "holm",
-    "fdr_bh": "fdr_bh",
-    "benjamini-hochberg (fdr)": "fdr_bh",
-    "benjamini-hochberg": "fdr_bh",
-    "fdr": "fdr_bh",
-    "bh": "fdr_bh",
 }
 
 
@@ -572,6 +561,30 @@ def _under(p: np.ndarray, alpha: float) -> np.ndarray:
     return p < alpha * (1 - 1e-12)
 
 
+def _adjusted(rows: pd.DataFrame, method: str, alpha: float) -> pd.DataFrame:
+    """
+    The tests performed, their p-values adjusted over all of them by ``method`` and the smallest first. Every one has a
+    p-value: a test without one is not tested, so that the family is the table's rows.
+    """
+    p_adj = adjust(rows["P-Value"].to_list(), method)
+    adjusted = rows.assign(**{"P-Value (Adj)": p_adj, "Significant": _under(p_adj, alpha)})
+    return adjusted[COLUMNS].sort_values(["P-Value (Adj)", "P-Value"]).reset_index(drop=True)
+
+
+def with_correction(result: ScanResult, correction: str) -> ScanResult:
+    """
+    ``result`` as a scan with this ``correction`` gives it, no test run again: the same tests, their p-values adjusted
+    by another method. A page that keeps a scan's result shows it so by the correction chosen after the scan.
+    """
+    method = normalize_method(correction)
+    if method == result.correction:
+        return result
+    table = _adjusted(result.table, method, result.alpha)
+    return replace(
+        result, table=table, n_significant=int(table["Significant"].sum()), correction=method
+    )
+
+
 def scan_missingness_dependencies(
     df: pd.DataFrame,
     targets: list[str] | None = None,
@@ -602,7 +615,7 @@ def scan_missingness_dependencies(
     progress bar sends).
     """
     preference = _PREFERENCE_ALIASES.get(str(test_preference).strip().lower(), "auto")
-    method = _CORRECTION_ALIASES.get(str(correction).strip().lower(), "fdr_bh")
+    method = normalize_method(correction)
     targets, predictors, read = _scanned(df, targets, predictors, dates)
 
     missing = {c: df[c].isnull() for c in df.columns}
@@ -771,23 +784,10 @@ def scan_missingness_dependencies(
     if progress_callback:
         progress_callback(1.0)
 
-    table_out = pd.DataFrame(
+    performed = pd.DataFrame(
         rows, columns=[c for c in COLUMNS if c not in ("P-Value (Adj)", "Significant")]
     )
-    if table_out.empty:
-        table_out["P-Value (Adj)"] = pd.Series(dtype=float)
-        table_out["Significant"] = pd.Series(dtype=bool)
-        return ScanResult(table_out[COLUMNS], 0, len(not_tested), 0, method, alpha, not_tested)
-
-    # every one a number: a test without one is not tested
-    p_raw = table_out["P-Value"].to_numpy(dtype=float)
-    if method == "none":
-        p_adj = p_raw.copy()
-    else:
-        _, p_adj, _, _ = multipletests(p_raw, alpha=alpha, method=method)
-    table_out["P-Value (Adj)"] = p_adj
-    table_out["Significant"] = _under(p_adj, alpha)
-    table_out = table_out[COLUMNS].sort_values(["P-Value (Adj)", "P-Value"]).reset_index(drop=True)
+    table_out = _adjusted(performed, method, alpha)
     return ScanResult(
         table_out,
         int(len(table_out)),
@@ -823,4 +823,5 @@ __all__ = [
     "TestPreference",
     "drawn_tables",
     "scan_missingness_dependencies",
+    "with_correction",
 ]

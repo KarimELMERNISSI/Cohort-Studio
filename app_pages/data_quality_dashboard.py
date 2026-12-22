@@ -2,6 +2,7 @@ import html
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from datetime import datetime
 
 import numpy as np
 import pandas as pd
@@ -25,8 +26,10 @@ from biostats.missing import (
     VALUES,
     DrawnTable,
     NotTested,
+    ScanResult,
     drawn_tables,
     scan_missingness_dependencies,
+    with_correction,
 )
 from biostats.outliers import UNIVARIATE_METHODS, detect_outliers
 from core.criteria import criterion_columns
@@ -283,6 +286,11 @@ MAR_MODES = {
 }
 # the corrections offered, and the names biostats.missing knows them by
 SCAN_CORRECTIONS = {"None": "none", "Bonferroni": "bonferroni", "Benjamini-Hochberg (FDR)": "fdr_bh"}
+SCAN_CORRECTIONS_HELP = (
+    "Adjusts all the p-values of a result together. Choose it before you read them, not for the number it leaves under "
+    "0.05. Changed after a run, it is applied to that result at once, without running the tests again; changed during a "
+    "run, it ends the run."
+)
 # A Monte Carlo row's test on screen. The engine's name, kept in the downloaded file, gives the tables and the seed: the
 # grid sized the column on its first rows and cut it to "Chi-square test, Mo", the words every chi-square row has
 MONTE_CARLO_SHOWN = "Chi-square test, Monte Carlo"
@@ -639,6 +647,8 @@ def draws_planned(df: pd.DataFrame, targets, predictors, slot: str) -> list[Draw
 # page says once it did not reach its end, and the session's key that holds the run from its start to its end (ui.keys)
 STOP_RUN = "Stop the {run}"
 RUN_STOPPED = "The {run} was stopped before its end: it has no result."
+RESULT_BELOW = " The result below is from an earlier {run}, at {at}."  # when one answers the same choices
+SHOW_LAST_HELP = "Puts its variables and its test back in the lists above, in place of those chosen now."
 RUN_VERBS = {"scan": "Scanning", "analysis": "Analysing"}
 RUN_ROW = (1, 4)  # the row of a run: its button, and beside it what the run shows, or that it was stopped
 RUN_BESIDE = (1, 3)  # beside the button while it runs: the button that ends it, the share of its work done
@@ -694,7 +704,7 @@ def running(run: str, beside) -> Iterator[Callable[[float], None]]:
     ended()
 
 
-def stopped_said(run: str, beside) -> None:
+def stopped_said(run: str, beside, asked: tuple) -> None:
     """
     Beside the run's button (``beside``, where its progress stood), once, after a run that did not reach its end:
     by its own button, by Streamlit's *Stop*, or by any other choice made while it ran. A run of the other mode
@@ -702,9 +712,14 @@ def stopped_said(run: str, beside) -> None:
     window's edge when the row stood at its bottom: the button that ended the run went, and nothing in view said
     what had happened. The words are written before the run is forgotten: a click between the two leaves it to be
     said by the next run of the page.
+
+    ``asked``: the choices of the page (:func:`asked_of`). When an earlier result answers them, it stands under the
+    row, and "it has no result" alone would be read as said of that one.
     """
     if st.session_state.get("dq_run_under_way") == run:
-        beside.info(RUN_STOPPED.format(run=run))
+        last = _kept(run)
+        below = RESULT_BELOW.format(run=run, at=last.at) if last is not None and last.asked == asked else ""
+        beside.info(RUN_STOPPED.format(run=run) + below)
         del st.session_state["dq_run_under_way"]
 
 
@@ -832,52 +847,199 @@ def _p_cell(p) -> str:
     return p_text(p).removeprefix("= ")
 
 
-def _single_variable(
-    df: pd.DataFrame, target, predictors: list, preference: str, correction: str, beside
-) -> None:
+@dataclass(frozen=True)
+class KeptRun:
     """
-    The single-variable mode: the scan's value tests of one target, by the same engine and rules as the scan of the
-    whole dataset, with its sentence, note and table; then the variable with the smallest p-value, when it is under
-    0.05, and its values by group. ``beside``: where the run shows the button that ends it and its progress
-    (:func:`running`). It ran tests of its own, which crossed a date by day and headlined it: "Top
-    Influencer: enrol_date" for hf_phenotype on the tutorial (p = 6 x 10^-7 over 727 days, where the times differ by 4
-    days, p = 0.94), "most strongly associated" ranking by a p-value, which measures evidence, not strength.
+    The last result of a run, kept by the session until the data change (``dq_kept_runs``), with the choices it
+    answers and what its note says of the dates and of the tests not run. It was gone at the next click on the page:
+    a scan of minutes was run again to be read again. It is not one of ``ui.results``, whose stamp holds the analysis
+    population: this page reads every row.
     """
+
+    chosen: tuple[list, list, str]  # the choices it answers: the targets, the other variables, the test
+    result: ScanResult  # without a correction: run_shown makes the one chosen
+    dates: str
+    clauses: list[LeftOut]
+    at: str  # when it ended: hours and minutes
+
+    @property
+    def asked(self) -> tuple:
+        return asked_of(*self.chosen)
+
+
+def asked_of(targets, predictors, preference: str) -> tuple:
+    """
+    The choices a run answers: the variables, whatever the order they are chosen in, and the test. Not the correction,
+    which is made on the p-values when the result is shown. Nor the day's place of Settings: a column of text is
+    compared as dates only when its own values show their order (``ingest.dates.read_unasked``).
+    """
+    return frozenset(targets), frozenset(predictors), preference
+
+
+# the lists the choices of a run are made in, in the order of KeptRun.chosen; the analysis has one target
+RUN_LISTS = {
+    "scan": ("dq_scan_targets", "dq_scan_predictors", "scan_test_pref"),
+    "analysis": ("mar_target", "dq_mar_predictors", "dq_mar_test_preference"),
+}
+
+
+def _opens_with(key: str, columns: list) -> dict[str, list]:
+    """A list's ``default``, given only while its key holds nothing: *Show the last result* sets the key, and Streamlit
+    reports in the log a widget given both (as ``app_pages.analysis_layout._start``)."""
+    return {} if key in st.session_state else {"default": columns}
+
+
+def _kept(run: str) -> KeptRun | None:
+    kept = (st.session_state.get("dq_kept_runs") or {}).get(run)
+    # not one of the page's former code, which a development server that loads it again leaves in the session
+    return kept if isinstance(kept, KeptRun) else None
+
+
+def run_tests(df: pd.DataFrame, run: str, targets: list, predictors: list, preference: str, beside) -> None:
+    """
+    A run of the panel (``run``): the scan of the whole dataset, or the analysis of one variable, which is the same
+    engine by the same rules on the values alone. Its progress and the button that ends it stand ``beside`` the one
+    that started it (:func:`running`), and its result is kept (:class:`KeptRun`) for :func:`run_shown`.
+
+    The last result stays until this run ends: a run that is stopped loses nothing.
+    """
+    # the text columns Clean > Dates converts without asking, read as it reads them, to be compared as times
     found = detected_dates(get_state())
     read = dates_for_scan(df, found, predictors)
-    with running("analysis", beside) as progress:
+    # the progress and the button that ends the run, in place of a spinner: after a stop it went on turning beside
+    # "Scanning the whole dataset..."
+    with running(run, beside) as progress:
         result = scan_missingness_dependencies(
             df,
-            [target],
+            list(targets),
             list(predictors),
             test_preference=preference,
-            correction=SCAN_CORRECTIONS[correction],
+            correction="none",
             progress_callback=progress,
             dates=read,
-            cooccurrence=False,
+            cooccurrence=run == "scan",
         )
-    dates_text = dates_said(df, read, found)
-    dated = [c for c in predictors if str(c) in found and c not in read]
-    clauses = left_out(result.not_tested, [target], dated)
-    not_tested = not_tested_said(clauses)
+        dated = [c for c in predictors if str(c) in found and c not in read]
+        # kept while the run is still held as under way: a click met in between is then said to have stopped it, where a
+        # scan of some minutes was lost without a word
+        st.session_state["dq_kept_runs"] = {
+            **(st.session_state.get("dq_kept_runs") or {}),
+            run: KeptRun(
+                (list(targets), list(predictors), preference),
+                result,
+                dates_said(df, read, found),
+                left_out(result.not_tested, list(targets), dated),
+                datetime.now().strftime("%H:%M"),
+            ),
+        }
+
+
+def _with_and_without(kept: KeptRun, asked: tuple) -> str:
+    """
+    How the last result's variables differ from those chosen now, by name up to three: with one variable in the place of
+    another, the counts of its line are those of the choices on screen. Said of the result, not of what was done since:
+    back from another page the lists open on the page's own choices, and "before `patient_id` was added to the
+    predictors" was read by someone who had taken it out. Nothing when the line names the target, and it is another.
+    """
+    (targets, predictors, _), (targets_now, predictors_now, _) = kept.asked, asked
+    if len(targets) == 1 and targets != targets_now:
+        return ""
+    if len(targets ^ targets_now) + len(predictors ^ predictors_now) > 3:
+        return ", for other variables"
+    said = ""
+    for held, now, which in ((targets, targets_now, "targets"), (predictors, predictors_now, "predictors")):
+        differ = (("with", held - now), ("without", now - held))
+        words = [f"{word} {_names(sorted(names, key=str))}" for word, names in differ if names]
+        if words:
+            said += f", {' and '.join(words)} among the {which}"
+    return said
+
+
+def last_said(kept: KeptRun, run: str, asked: tuple) -> str:
+    """In the place of a result, when the last one answers other choices than those made now (``asked``): what it
+    answers, in the words of the analysis pages (``app_pages.analysis_layout.result_place``). It did not vanish."""
+    targets, predictors, preference = kept.chosen
+    of = as_code(targets[0]) if len(targets) == 1 else f"{len(targets):,} targets"
+    against = f"{len(predictors):,} predictor{'' if len(predictors) == 1 else 's'}"
+    test = SCAN_TESTS[preference].split(" (")[0]
+    return (
+        f":material/history: Last result here: {of} against {against}, {test} ({kept.at})"
+        f"{_with_and_without(kept, asked)}. Run the {run} to compute it for the choices above."
+    )
+
+
+def _choose_again(run: str) -> None:
+    """The click of *Show the last result*: the lists take back its choices, and it then stands under them."""
+    kept = _kept(run)
+    if kept is not None:
+        targets, predictors, preference = kept.chosen
+        target = targets[0] if run == "analysis" else targets
+        for key, value in zip(RUN_LISTS[run], (target, predictors, preference), strict=True):
+            st.session_state[key] = value
+
+
+def run_shown(
+    df: pd.DataFrame, run: str, targets: list, predictors: list, preference: str, correction: str, last_line
+) -> None:
+    """
+    Under the row of a run, its last result while the choices above are those it answers, with the correction chosen
+    now, made on its p-values: another correction cost a run of its own. For other choices, a line says what the last
+    result answers (:func:`last_said`), with a button that chooses it again: on the way back from another page the lists
+    hold what they open with, and no one remembers which of thirty variables they had chosen.
+
+    That line is drawn in ``last_line``, a place the page keeps under the row and empties at each of its runs. It goes
+    while a run is under way, which a click on its button would end, and the result keeps its own place: the browser
+    knows a table by its place, and one that moved was drawn anew, without the order its reader had sorted it in.
+
+    The sentence, the note and the table of the scan, and its file; for the analysis of one variable, under the table,
+    the variable with the smallest p-value when it is under 0.05, and its values by group.
+    """
+    kept, one_target = _kept(run), run == "analysis"
+    if kept is None:
+        return
+    asked = asked_of(targets, predictors, preference)
+    if kept.asked != asked:
+        with last_line.container(horizontal=True, vertical_alignment="center"):
+            st.caption(last_said(kept, run, asked), width="content")
+            st.button(
+                "Show the last result", key=f"dq_show_{run}", type="tertiary", icon=":material/undo:", help=SHOW_LAST_HELP,
+                on_click=_choose_again, args=(run,),
+            )
+        return
+    result = with_correction(kept.result, SCAN_CORRECTIONS[correction])
+    not_tested = not_tested_said(kept.clauses)
     if result.table.empty:
-        st.info("None of the selected variables could be tested.")
-        caption = "\n\n".join(part for part in (not_tested, dates_text) if part)
+        st.info(f"None of the selected {'variables' if one_target else 'pairs'} could be tested.")
+        caption = "\n\n".join(part for part in (not_tested, kept.dates) if part)
         if caption:
             st.caption(caption)
-        tests_not_run(clauses, one_target=True)
+        tests_not_run(kept.clauses, one_target=one_target)
         return
-    shown, sentence, note = scan_shown(result.table, correction, dates=dates_text, not_tested=not_tested)
+    shown, sentence, note = scan_shown(result.table, correction, dates=kept.dates, not_tested=not_tested)
     st.info(sentence)
     st.caption(note)
-    # one target, value tests only: the columns that say the same on every row are left out
-    scan_table(shown.drop(columns=["Target Variable", "Dependency Type", "Correction", "Compared"]))
-    # the list after the table's reading: between them, once opened, its rows pushed the reading down
-    _smallest(df, read, shown, target, correction)
-    tests_not_run(clauses, one_target=True)
+    if one_target:
+        # one target, value tests only: the columns that say the same on every row are left out
+        scan_table(shown.drop(columns=["Target Variable", "Dependency Type", "Correction", "Compared"]))
+        # the list after the table's reading: between them, once opened, its rows pushed the reading down
+        _smallest(df, shown, targets[0], correction)
+        tests_not_run(kept.clauses, one_target=True)
+        return
+    scan_table(shown)
+    tests_not_run(kept.clauses)
+    # the table with the engine's names of the tests and unrounded p-values, written at the click, which has nothing to
+    # run again
+    st.download_button(
+        "Download Results CSV",
+        lambda: shown.to_csv(index=False).encode("utf-8"),
+        "missingness_dependencies.csv",
+        "text/csv",
+        key="download-scan",
+        on_click="ignore",
+    )
 
 
-def _smallest(df: pd.DataFrame, read: dict, shown: pd.DataFrame, target, correction: str) -> None:
+def _smallest(df: pd.DataFrame, shown: pd.DataFrame, target, correction: str) -> None:
     """
     Under the one-variable table, when its smallest p-value is under 0.05: the variable that gave it, and its values
     where the target is missing and where it is recorded, drawn or as a table of shares.
@@ -894,6 +1056,7 @@ def _smallest(df: pd.DataFrame, read: dict, shown: pd.DataFrame, target, correct
         f"and those where it is recorded (the {which}): the clearest evidence, not necessarily the strongest "
         "association, which each row's effect size measures on its own scale. An association is not a cause."
     )
+    read = dates_for_scan(df, detected_dates(get_state()), [variable])  # as the run read it
     values, gaps = read.get(variable, df[variable]), df[target].isnull()
     if drawn(values):
         st.plotly_chart(values_figure(values, gaps, variable, target), width="stretch")
@@ -1429,27 +1592,28 @@ def render_dashboard(df, config):
                             # Predictors: the first 20, as the scan offers (the first 5 held on the tutorial an
                             # identifier, a date and three variables of one value or a few: every target read "0 of 4")
                             all_cols = [c for c in df.columns if c != target_col]
-                            predictors = st.multiselect("Select Predictor Variables", key="dq_mar_predictors", persist_state="page", options=all_cols, default=all_cols[:20])
+                            predictors = st.multiselect("Select Predictor Variables", key="dq_mar_predictors", persist_state="page", options=all_cols, **_opens_with("dq_mar_predictors", all_cols[:20]))
 
                             # Test Preference, as the scan's: the values the session keeps, each shown as what it runs
                             c1, c2 = st.columns(2)
                             with c1:
                                 test_pref = st.selectbox("Test Preference", list(SCAN_TESTS), format_func=SCAN_TESTS.get, key="dq_mar_test_preference", persist_state="page", help=SCAN_TESTS_HELP)
                             with c2:
-                                correction = st.selectbox("Multiple Testing Correction", list(SCAN_CORRECTIONS), key="dq_mar_correction", persist_state="page", index=2)
+                                correction = st.selectbox("Multiple Testing Correction", list(SCAN_CORRECTIONS), key="dq_mar_correction", persist_state="session", index=2, help=SCAN_CORRECTIONS_HELP)
                             st.caption(SCAN_TESTS_NOTE)
 
                         # the work of the sparse tables, said before the run when it is long (draws_line)
                         draws_line(draws_planned(df, [target_col], predictors, "missing_single_draws"), "analysis")
                         # the button and its run on one row, where a stop is said too; what the run gives stands under the row
                         run_col, beside = st.columns(RUN_ROW, vertical_alignment="center")
-                        if run_col.button("Run the analysis", wrap=True):
-                            if not predictors:
-                                st.error("Please select at least one predictor.")
-                            else:
-                                _single_variable(df, target_col, predictors, test_pref, correction, beside)
+                        last_line = st.empty()  # of the last result (run_shown)
+                        if not run_col.button("Run the analysis", wrap=True):
+                            stopped_said("analysis", beside, asked_of([target_col], predictors, test_pref))
+                        elif not predictors:
+                            st.error("Please select at least one predictor.")
                         else:
-                            stopped_said("analysis", beside)
+                            run_tests(df, "analysis", [target_col], predictors, test_pref, beside)
+                        run_shown(df, "analysis", [target_col], predictors, test_pref, correction, last_line)
 
                 else: # Global Dependency Scan
                     st.markdown(f"""
@@ -1468,7 +1632,7 @@ def render_dashboard(df, config):
                         scan_targets = st.multiselect(
                             "Select Target Variables (Missing Data)",
                             key="dq_scan_targets", persist_state="page", options=missing_counts.index,
-                            default=missing_counts.index.tolist(),
+                            **_opens_with("dq_scan_targets", missing_counts.index.tolist()),
                             help="Variables with missing values, each tested against the variables below."
                         )
 
@@ -1476,7 +1640,7 @@ def render_dashboard(df, config):
                         scan_predictors = st.multiselect(
                             "Select Predictor Variables",
                             key="dq_scan_predictors", persist_state="page", options=df.columns,
-                            default=df.columns.tolist()[:min(20, len(df.columns))], # Default to top 20 to avoid overwhelming
+                            **_opens_with("dq_scan_predictors", df.columns.tolist()[:20]),  # the first 20, not to overwhelm
                             help="Variables whose values, and whose gaps, are compared with the gaps of each target."
                         )
                         
@@ -1487,70 +1651,21 @@ def render_dashboard(df, config):
                             # is the rule of the group comparisons, said with its reason (SCAN_TESTS_HELP)
                             scan_test_pref = st.selectbox("Test Preference", list(SCAN_TESTS), format_func=SCAN_TESTS.get, persist_state="page", key="scan_test_pref", help=SCAN_TESTS_HELP)
                         with c2:
-                            scan_correction = st.selectbox("Multiple Testing Correction", list(SCAN_CORRECTIONS), index=2, persist_state="page", key="scan_correction")
+                            scan_correction = st.selectbox("Multiple Testing Correction", list(SCAN_CORRECTIONS), index=2, persist_state="session", key="scan_correction", help=SCAN_CORRECTIONS_HELP)
                         st.caption(SCAN_TESTS_NOTE)
 
                     # the work of the sparse tables, said before the run when it is long (draws_line)
                     draws_line(draws_planned(df, scan_targets, scan_predictors, "missing_scan_draws"), "scan")
                     # the button and its run on one row, where a stop is said too; what the run gives stands under the row
                     run_col, beside = st.columns(RUN_ROW, vertical_alignment="center")
-                    if run_col.button("Run the scan", wrap=True):
-                        if not scan_targets or not scan_predictors:
-                            st.error("Please select at least one target and one predictor.")
-                        else:
-                            # the text columns Clean > Dates converts without asking, read as it reads them: a date
-                            # is compared as a time (crossed by day, 727 levels of one or two rows, a date read as
-                            # associated with the gaps at p = 6 x 10^-7 where the times differ by 4 days, p = 0.94)
-                            found = detected_dates(get_state())
-                            read = dates_for_scan(df, found, scan_predictors)
-                            # the progress and the button that ends the scan, in place of a spinner: after a stop
-                            # it went on turning beside "Scanning the whole dataset..."
-                            with running("scan", beside) as update_progress:
-                                # the engine adjusts over every test it performed (biostats.missing): the page once
-                                # computed the correction again on its table
-                                result = scan_missingness_dependencies(
-                                    df,
-                                    list(scan_targets),
-                                    list(scan_predictors),
-                                    test_preference=scan_test_pref,
-                                    progress_callback=update_progress,
-                                    correction=SCAN_CORRECTIONS[scan_correction],
-                                    dates=read,
-                                )
-
-                            dates_text = dates_said(df, read, found)
-                            dated = [c for c in scan_predictors if str(c) in found and c not in read]
-                            clauses = left_out(result.not_tested, list(scan_targets), dated)
-                            not_tested = not_tested_said(clauses)
-
-                            if result.table.empty:
-                                st.info("None of the selected pairs could be tested.")
-                                caption = "\n\n".join(part for part in (not_tested, dates_text) if part)
-                                if caption:
-                                    st.caption(caption)
-                                tests_not_run(clauses)
-                            else:
-                                scan_results, sentence, note = scan_shown(
-                                    result.table, scan_correction, dates=dates_text, not_tested=not_tested
-                                )
-                                st.info(sentence)
-                                st.caption(note)
-                                scan_table(scan_results)
-                                tests_not_run(clauses)
-
-                                # Download: the table with the engine's names of the tests and unrounded p-values.
-                                # Its click runs nothing again: a run of the page cleared the result it gave
-                                csv = scan_results.to_csv(index=False).encode('utf-8')
-                                st.download_button(
-                                    "Download Results CSV",
-                                    csv,
-                                    "missingness_dependencies.csv",
-                                    "text/csv",
-                                    key='download-scan',
-                                    on_click="ignore",
-                                )
+                    last_line = st.empty()  # of the last result (run_shown)
+                    if not run_col.button("Run the scan", wrap=True):
+                        stopped_said("scan", beside, asked_of(scan_targets, scan_predictors, scan_test_pref))
+                    elif not scan_targets or not scan_predictors:
+                        st.error("Please select at least one target and one predictor.")
                     else:
-                        stopped_said("scan", beside)
+                        run_tests(df, "scan", scan_targets, scan_predictors, scan_test_pref, beside)
+                    run_shown(df, "scan", scan_targets, scan_predictors, scan_test_pref, scan_correction, last_line)
 
         else:
             st.success("No missing values detected in the dataset!")

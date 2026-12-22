@@ -13,6 +13,7 @@ import io
 import json
 import os
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import numpy as np
 import pandas as pd
@@ -31,6 +32,7 @@ from app_pages.data_quality_dashboard import (
     MONTE_CARLO_SHOWN,
     MOST_BARS,
     NO_PROOF,
+    RESULT_BELOW,
     RUN_STOPPED,
     SCAN_CORRECTIONS,
     SCAN_RULES,
@@ -42,13 +44,17 @@ from app_pages.data_quality_dashboard import (
     SLOW_DRAWS,
     STOP_RUN,
     UNDER,
+    KeptRun,
     _how_long,
     _p_cell,
+    _smallest,
+    asked_of,
     dates_for_scan,
     dates_said,
     draw_seconds,
     drawn,
     draws_said,
+    last_said,
     left_out,
     list_shown,
     not_tested_said,
@@ -61,7 +67,6 @@ from app_pages.data_quality_dashboard import (
 from app_pages.validate_dates import detections
 from biostats import RANDOM_STATE
 from biostats.missing import (
-    _CORRECTION_ALIASES,
     _PREFERENCE_ALIASES,
     GAPS,
     MONTE_CARLO_REACHED,
@@ -70,9 +75,12 @@ from biostats.missing import (
     VALUES,
     DrawnTable,
     NotTested,
+    ScanResult,
     drawn_tables,
     scan_missingness_dependencies,
+    with_correction,
 )
+from biostats.multiplicity import normalize_method
 from core.fingerprint import ensure_row_ids
 from core.state import ParseOptions
 from ingest.loaders import read_table
@@ -100,7 +108,7 @@ def _scan(frame: pd.DataFrame, correction: str) -> pd.DataFrame:
 def test_the_choices_are_those_the_engine_reads() -> None:
     """The selector shows what each choice runs; the values kept in the session are the engine's names."""
     assert all(key.lower() in _PREFERENCE_ALIASES for key in SCAN_TESTS)
-    assert all(value in _CORRECTION_ALIASES for value in SCAN_CORRECTIONS.values())
+    assert all(normalize_method(value) == value for value in SCAN_CORRECTIONS.values())
     assert (
         "Welch" in SCAN_TESTS["Force Parametric"]
         and "Mann-Whitney" in SCAN_TESTS["Force Non-Parametric"]
@@ -573,7 +581,7 @@ def _one_variable_with_four_reasons(tested: bool) -> None:
     import pandas as pd
     import streamlit as st
 
-    from app_pages.data_quality_dashboard import RUN_ROW, _single_variable
+    from app_pages.data_quality_dashboard import RUN_ROW, run_shown, run_tests
 
     rng = np.random.default_rng(7)
     x1 = rng.normal(size=200)
@@ -594,7 +602,9 @@ def _one_variable_with_four_reasons(tested: bool) -> None:
     untested = ["few", "fewer", "same", "code"]
     predictors = ["x1", *untested] if tested else untested
     _, beside = st.columns(RUN_ROW)
-    _single_variable(frame, "lab", predictors, "Auto-Detect", "Benjamini-Hochberg (FDR)", beside)
+    choices = ["lab"], predictors, "Auto-Detect"
+    run_tests(frame, "analysis", *choices, beside)
+    run_shown(frame, "analysis", *choices, "Benjamini-Hochberg (FDR)", st.empty())
 
 
 def test_the_one_variable_list_comes_after_the_reading_of_its_table() -> None:
@@ -729,6 +739,27 @@ def test_the_scan_reads_as_dates_what_clean_dates_converts_without_asking() -> N
     both = dates_said(df, dates_for_scan(df, found, ["visit", "visit2"]), found)
     assert "convert the columns on *Data > Clean > Dates* to keep them as dates." in both
     assert dates_said(df, {}, found) == ""
+
+
+def test_the_date_of_the_smallest_p_value_is_drawn_as_it_was_compared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The figure is drawn when the result is shown, long after its run: a date held as text is read again, or it would
+    be given as a table of its 300 days."""
+    df = _dated_frame().assign(lab=np.where(np.arange(300) > 200, np.nan, 1.0))  # the last days
+    found = detections(df, dayfirst=True)
+    given: list[pd.Series] = []
+    page = "app_pages.data_quality_dashboard"
+    monkeypatch.setattr(f"{page}.st", MagicMock())
+    monkeypatch.setattr(f"{page}.get_state", lambda: None)
+    monkeypatch.setattr(f"{page}.detected_dates", lambda state: found)
+    monkeypatch.setattr(f"{page}.values_figure", lambda values, *names: given.append(values))
+    read = dates_for_scan(df, found, ["visit"])
+    result = scan_missingness_dependencies(
+        df, ["lab"], ["visit"], correction="none", dates=read, cooccurrence=False
+    )
+    _smallest(df, scan_shown(result.table, "None")[0], "lab", "None")
+    pd.testing.assert_series_equal(*given, read["visit"])
 
 
 def _trace_totals(figure) -> dict:
@@ -887,11 +918,18 @@ def app(tmp_path_factory: pytest.TempPathFactory):
 
 
 @pytest.fixture(scope="module")
-def tutorial(tmp_path_factory: pytest.TempPathFactory):
+def tutorial_session(tmp_path_factory: pytest.TempPathFactory):
     """The tutorial cohort as Start loads it (day first; its criteria loaded, none ticked): 1,206 rows."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(dp, "DATA_ROOT", str(tmp_path_factory.mktemp("tutorial")))
         yield _signed_in("start_tutorial")
+
+
+@pytest.fixture
+def tutorial(tutorial_session: AppTest) -> AppTest:
+    """That session, with no result of the test before: the page's words on a stopped run speak of the one it keeps."""
+    tutorial_session.session_state["dq_kept_runs"] = {}
+    return tutorial_session
 
 
 def _run_scan(app: AppTest) -> list[str]:
@@ -924,6 +962,13 @@ def test_the_page_says_adjusted_only_when_it_adjusted(app: AppTest) -> None:
     assert "Correction" in element.value.columns and "Correction" not in element.proto.column_order
     shown = [str(s.value) for s in app.success] + plain
     assert not any("significant dependencies" in text for text in shown), shown
+    # another dataset takes the result away and leaves the correction, a choice of the reader's and not of the data's
+    assert len(_result(app)[1]) == 1
+    app.switch_page(nav.page_path("start")).run()
+    app.button(key="start_tutorial").click().run()
+    app.switch_page(nav.page_path("validate")).run()
+    assert _result(app) == ([], []) and _last_result(app) == []
+    assert app.selectbox(key="scan_correction").value == "None"
 
 
 def _scan_element(app: AppTest):
@@ -1394,6 +1439,85 @@ def test_a_run_that_fails_is_not_said_to_be_stopped(
     assert not tutorial.exception and _stopped(tutorial, run) == 0
 
 
+def test_a_result_answers_its_variables_and_its_test() -> None:
+    """The order the variables are chosen in asks nothing else."""
+    asked = asked_of(["lab", "sbp"], ["visit", "x1"], "Auto-Detect")
+    assert asked_of(["sbp", "lab"], ["x1", "visit"], "Auto-Detect") == asked
+    others = [
+        asked_of(["lab"], ["visit", "x1"], "Auto-Detect"),
+        asked_of(["lab", "sbp"], ["visit"], "Auto-Detect"),
+        asked_of(["lab", "sbp"], ["visit", "x1"], "Force Parametric"),
+    ]
+    assert asked not in others and len(set(others)) == 3
+
+
+def test_the_days_place_of_settings_changes_nothing_a_scan_reads() -> None:
+    """
+    So a kept result does not answer for it. It changes what Clean > Dates proposes for a column whose days are all 12
+    or under, and the scan does not read such a column as dates.
+    """
+    df = _dated_frame()
+    columns = ["visit", "low", "unread"]
+    day, month = detections(df, dayfirst=True), detections(df, dayfirst=False)
+    assert day["low"] != month["low"]
+    read, other = dates_for_scan(df, day, columns), dates_for_scan(df, month, columns)
+    assert list(read) == list(other) == ["visit"]
+    pd.testing.assert_series_equal(read["visit"], other["visit"])
+    assert dates_said(df, read, day) == dates_said(df, other, month)
+
+
+def _line(chosen: tuple[list, list, str], run: str, now: tuple[list, list, str]) -> str:
+    """The page's line for a result of the choices ``chosen``, over the choices ``now``."""
+    result = ScanResult(pd.DataFrame(), 0, 0, 0, "none", 0.05)
+    return last_said(KeptRun(chosen, result, "", [], "10:12"), run, asked_of(*now))
+
+
+def test_the_line_in_the_place_of_a_result_says_what_it_answers() -> None:
+    one = (["lab"], ["x1"], "Auto-Detect")
+    assert _line(one, "analysis", (["lab"], ["x1"], "Force Parametric")) == (
+        ":material/history: Last result here: `lab` against 1 predictor, Auto-Detect (10:12). Run the analysis to "
+        "compute it for the choices above."
+    )
+    several = (["lab", "sbp"], ["x1", "x2", "x3"], "Force Non-Parametric")
+    assert _line(several, "scan", (["lab", "sbp"], ["x3", "x1", "x2"], "Auto-Detect")) == (
+        ":material/history: Last result here: 2 targets against 3 predictors, Mann-Whitney U for every numeric variable "
+        "and date (10:12). Run the scan to compute it for the choices above."
+    )
+
+
+@pytest.mark.parametrize(
+    ("targets", "predictors", "holds"),
+    [
+        (["lab", "sbp"], ["x1", "x4"], ", with `x2` and without `x4` among the predictors"),
+        (["lab"], ["x1", "x2"], ", with `sbp` among the targets"),
+        (
+            ["lab", "sbp"],
+            ["x1", "x2", "x5", "x3", "x4"],
+            ", without `x3`, `x4` and `x5` among the predictors",
+        ),
+        (
+            ["lab", "sbp", "x5"],
+            ["x1"],
+            ", without `x5` among the targets, with `x2` among the predictors",
+        ),
+        (["sbp", "lab"], ["x3", "x4"], ", for other variables"),
+    ],
+    ids=["one for another", "one less", "three more", "in both lists", "four"],
+)
+def test_the_line_names_what_the_last_result_holds(
+    targets: list, predictors: list, holds: str
+) -> None:
+    """One variable in the place of another: "2 targets against 2 predictors" said the very choices on screen."""
+    chosen = (["lab", "sbp"], ["x1", "x2"], "Auto-Detect")
+    said = _line(chosen, "scan", (targets, predictors, "Auto-Detect"))
+    assert f"2 targets against 2 predictors, Auto-Detect (10:12){holds}. Run the scan" in said
+    # one target is named: another in its place needs no more words, though its own list of predictors differs
+    said = _line(
+        (["lab"], ["x1", "sbp"], "Auto-Detect"), "analysis", (["sbp"], ["x1"], "Auto-Detect")
+    )
+    assert "`lab` against 2 predictors, Auto-Detect (10:12). Run the analysis" in said
+
+
 def test_the_download_of_the_scan_keeps_its_result(tutorial: AppTest) -> None:
     """The click downloaded the file, then ran the page again: the table, its sentence and its note were gone."""
     tutorial.switch_page(nav.page_path("validate")).run()
@@ -1407,7 +1531,9 @@ def test_the_download_of_the_scan_keeps_its_result(tutorial: AppTest) -> None:
     assert download.ignore_rerun
 
 
-def test_a_run_that_ends_leaves_neither_its_progress_nor_its_button(tutorial: AppTest) -> None:
+def test_a_run_that_ends_leaves_its_result_alone_and_that_of_the_other_mode(
+    tutorial: AppTest,
+) -> None:
     tutorial.switch_page(nav.page_path("validate")).run()
     tutorial.radio(key="dq_mar_mode").set_value("Global Dependency Scan").run()
     infos = _run_scan(tutorial)
@@ -1419,3 +1545,309 @@ def test_a_run_that_ends_leaves_neither_its_progress_nor_its_button(tutorial: Ap
     _run_analysis(tutorial)
     assert _progress(tutorial) == []
     assert not any(b.label.startswith("Stop the") for b in tutorial.button)
+    # the scan's result is where it was
+    tutorial.radio(key="dq_mar_mode").set_value("Global Dependency Scan").run()
+    assert infos == [str(info.value) for info in tutorial.info]
+
+
+# of each run: the list its variables are chosen in, those of the run, others, and the list of its test
+CHOICES = {
+    "scan": ("dq_scan_targets", ["hba1c_pct", "sbp_6m"], ["hba1c_pct"], "scan_test_pref"),
+    "analysis": (
+        "dq_mar_predictors",
+        ["diabetes", "enrol_date", "ldl_mmol_l"],
+        ["diabetes", "enrol_date"],
+        "dq_mar_test_preference",
+    ),
+}
+
+
+TARGET = "nt_probnp_pg_ml"  # not the one the page opens on, so that a target left unchosen is seen
+
+
+def _chosen(app: AppTest, mode: str, run: str, correction: str) -> None:
+    """Validate in the mode of a run, on the choices of CHOICES, as before any run."""
+    app.switch_page(nav.page_path("validate")).run()
+    app.radio(key="dq_mar_mode").set_value(mode).run()
+    if run == "analysis":
+        app.selectbox(key="mar_target").set_value(TARGET).run()
+    key, chosen, _, test = CHOICES[run]
+    app.multiselect(key=key).set_value(chosen)
+    app.selectbox(key=test).set_value("Auto-Detect")
+    app.selectbox(key=correction).set_value("Benjamini-Hochberg (FDR)").run()
+    assert not app.exception, [str(e.value)[:300] for e in app.exception]
+
+
+def _result(app: AppTest) -> tuple[list[str], list[pd.DataFrame]]:
+    """What the page shows of a run's result: its sentence and its table, neither when there is none."""
+    assert not app.exception, [str(e.value)[:300] for e in app.exception]
+    return (
+        [
+            str(info.value)
+            for info in app.info
+            if " p-value under 0.05 " in str(info.value) or "p < 0.05," in str(info.value)
+        ],
+        [frame.value for frame in app.dataframe if "Predictor Variable" in frame.value.columns],
+    )
+
+
+def _last_result(app: AppTest) -> list[str]:
+    return [
+        str(caption.value) for caption in app.caption if "Last result here: " in str(caption.value)
+    ]
+
+
+@pytest.mark.parametrize(("mode", "button", "run", "correction"), RUNS)
+def test_a_result_stays_on_the_page_for_the_choices_it_answers(
+    tutorial: AppTest,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    button: str,
+    run: str,
+    correction: str,
+) -> None:
+    """
+    Any other choice on the page cleared the result, and a scan of minutes was run again to be read again. It stays
+    for the choices it answers, back from the other mode and from another page. Another correction is made on its
+    p-values, as a run with it makes it, no test is run, and the correction is kept too: back from another page, the
+    result read with Bonferroni's stood under Benjamini-Hochberg's, which nobody had chosen. For other choices a line
+    says what it answers, and choosing its own again, in any order, or one click, brings it back.
+    """
+    import streamlit as st
+
+    from ui.keys import BY_NAME
+    from ui.state import DERIVED_KEYS
+
+    runs: list[ScanResult] = []
+    files: list[bytes] = []
+    download = st.download_button
+
+    def counted(*args, **kwargs):
+        runs.append(scan_missingness_dependencies(*args, **kwargs))
+        return runs[-1]
+
+    def given(label, data=None, *args, **kwargs):
+        if label == "Download Results CSV":
+            files.append(data())  # written at the click
+        return download(label, data, *args, **kwargs)
+
+    monkeypatch.setattr("app_pages.data_quality_dashboard.scan_missingness_dependencies", counted)
+    monkeypatch.setattr(st, "download_button", given)
+    key, chosen, others, test = CHOICES[run]
+    _chosen(tutorial, mode, run, correction)
+    assert _result(tutorial) == ([], []) and _last_result(tutorial) == []
+
+    def click() -> None:
+        next(b for b in tutorial.button if b.label == button).click().run()
+
+    click()
+    said, _ = _result(tutorial)
+    assert len(runs) == 1 and "Benjamini-Hochberg over the" in said[0]
+    (other_mode,) = [each[0] for each in RUNS if each[0] != mode]
+    tutorial.radio(key="dq_mar_mode").set_value(other_mode).run()
+    assert _result(tutorial) == ([], []) and _last_result(tutorial) == []  # each mode has its own
+    tutorial.radio(key="dq_mar_mode").set_value(mode).run()
+    assert _result(tutorial)[0] == said
+    # another correction: on the page, and in the file
+    tutorial.selectbox(key=correction).set_value("Bonferroni").run()
+    made, (adjusted,) = _result(tutorial)
+    assert len(runs) == 1 and "Bonferroni over the" in made[0]
+    engine = with_correction(runs[0], "bonferroni")
+    assert made[0].startswith(f"{engine.n_significant} of {engine.n_tests} tests ")
+    pd.testing.assert_series_equal(adjusted["P-Value (Adj)"], engine.table["P-Value (Adj)"])
+    if run == "scan":
+        file = pd.read_csv(io.BytesIO(files[-1]))
+        assert file["Correction"].str.startswith("Bonferroni over ").all()
+        pd.testing.assert_series_equal(file["P-Value (Adj)"], adjusted["P-Value (Adj)"])
+    # back from another page the lists hold what they open with: one click chooses again what the result answers
+    tutorial.switch_page(nav.page_path("start")).run()
+    tutorial.switch_page(nav.page_path("validate")).run()
+    assert _result(tutorial) == ([], []) and len(_last_result(tutorial)) == 1
+    tutorial.button(key=f"dq_show_{run}").click().run()
+    assert tutorial.multiselect(key=key).value == chosen and _last_result(tutorial) == []
+    assert run == "scan" or tutorial.selectbox(key="mar_target").value == TARGET
+    again, (kept,) = _result(tutorial)
+    assert again == made and tutorial.selectbox(key=correction).value == "Bonferroni"
+    pd.testing.assert_frame_equal(kept, adjusted)
+    # a run with that correction: the same sentence, the same table
+    click()
+    ran, (computed,) = _result(tutorial)
+    assert len(runs) == 2 and ran == made
+    pd.testing.assert_frame_equal(adjusted, computed)
+    # other variables, another test: no result of them, and what the last one answers
+    tutorial.multiselect(key=key).set_value(others).run()
+    assert _result(tutorial) == ([], [])
+    (line,) = _last_result(tutorial)
+    assert line.endswith(f"Run the {run} to compute it for the choices above.")
+    show = tutorial.button(key=f"dq_show_{run}")
+    assert show.label == "Show the last result" and "in place of those chosen now" in show.help
+    tutorial.multiselect(key=key).set_value(chosen[::-1]).run()
+    assert _result(tutorial)[0] == made and _last_result(tutorial) == []
+    tutorial.selectbox(key=test).set_value("Force Parametric").run()
+    assert _result(tutorial) == ([], []) and len(_last_result(tutorial)) == 1
+    tutorial.button(key=f"dq_show_{run}").click().run()  # the test is chosen again too
+    assert _result(tutorial)[0] == made and len(runs) == 2
+    # one kept by the page's former code (a development server that loads it again) is none
+    tutorial.session_state["dq_kept_runs"] = {run: ("another", "page's")}
+    tutorial.run()
+    assert _result(tutorial) == ([], []) and _last_result(tutorial) == []
+    # gone with any change of the data, and with another dataset
+    assert BY_NAME["dq_kept_runs"].lifetime == "data_change" and "dq_kept_runs" in DERIVED_KEYS
+
+
+@pytest.mark.parametrize(("mode", "button", "run", "correction"), RUNS)
+def test_the_click_that_chooses_again_leaves_no_line_in_the_log(
+    tutorial: AppTest,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    button: str,
+    run: str,
+    correction: str,
+) -> None:
+    """Streamlit reports, with its stack, a widget given both a default and a value set in the session."""
+    from streamlit.elements.lib import policies
+
+    key, chosen, others, _ = CHOICES[run]
+    _chosen(tutorial, mode, run, correction)
+    next(b for b in tutorial.button if b.label == button).click().run()
+    tutorial.multiselect(key=key).set_value(others).run()
+    monkeypatch.setattr(policies, "_shown_default_value_warning", False)  # said once per process
+    logger = MagicMock()
+    monkeypatch.setattr(policies, "_LOGGER", logger)
+    tutorial.button(key=f"dq_show_{run}").click().run()
+    assert tutorial.multiselect(key=key).value == chosen and len(_result(tutorial)[0]) == 1
+    assert not logger.warning.called, logger.warning.call_args
+
+
+def _placed(block, path: tuple[int, ...] = ()) -> dict[tuple[int, ...], object]:
+    """Every element and block of the page, by its place: the indexes that lead to it from the main one."""
+    found = {}
+    for index, child in getattr(block, "children", {}).items():
+        found[(*path, index)] = child
+        found.update(_placed(child, (*path, index)))
+    return found
+
+
+@pytest.mark.parametrize(("mode", "button", "run", "correction"), RUNS)
+def test_a_result_and_the_line_of_the_last_one_keep_their_places(
+    tutorial: AppTest,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    button: str,
+    run: str,
+    correction: str,
+) -> None:
+    """
+    The browser knows a table by its place on the page: after a run of other choices than the last one's, the result
+    moved at the next choice, was drawn anew, and lost the order its reader had sorted it in. And the last result's line
+    goes while any run is under way: with the choices it answers put back in the same run of the page as the click that
+    runs them, it stayed on screen, and a click on its button ended the run.
+    """
+    key, chosen, others, _ = CHOICES[run]
+    _chosen(tutorial, mode, run, correction)
+
+    def click() -> None:
+        next(b for b in tutorial.button if b.label == button).click().run()
+
+    def table() -> tuple[int, ...]:
+        (place,) = [
+            place
+            for place, one in _placed(tutorial.main).items()
+            if isinstance(getattr(one, "value", None), pd.DataFrame)
+            and "Predictor Variable" in one.value.columns
+        ]
+        return place
+
+    click()
+    tutorial.multiselect(key=key).set_value(others).run()
+    click()
+    after_the_run = table()
+    tutorial.selectbox(key=correction).set_value("Bonferroni").run()
+    assert table() == after_the_run
+    tutorial.multiselect(key=key).set_value(chosen).run()
+    (line,) = [
+        place[:-1]
+        for place, one in _placed(tutorial.main).items()
+        if getattr(one, "key", None) == f"dq_show_{run}"
+    ]
+    _engine_that_stops(monkeypatch)
+    tutorial.multiselect(key=key).set_value(others)
+    click()
+    assert _progress(tutorial) == [(40, progress_said(run, 0.4))]
+    assert line in _placed(tutorial.main) and _placed(tutorial.main)[line].type == "empty"
+
+
+@pytest.mark.parametrize(("mode", "button", "run", "correction"), RUNS)
+def test_a_click_while_the_result_is_being_kept_is_said_to_stop_the_run(
+    tutorial: AppTest,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    button: str,
+    run: str,
+    correction: str,
+) -> None:
+    """The run was forgotten as under way before its result was kept: a click in between lost it without a word."""
+    import streamlit as st
+
+    _chosen(tutorial, mode, run, correction)
+    with monkeypatch.context() as patch:
+        patch.setattr("app_pages.data_quality_dashboard.left_out", lambda *given: st.stop())
+        next(b for b in tutorial.button if b.label == button).click().run()
+    tutorial.run()
+    assert _result(tutorial) == ([], []) and _stopped(tutorial, run) == 1
+
+
+@pytest.mark.parametrize(("mode", "button", "run", "correction"), RUNS)
+def test_a_run_that_is_stopped_leaves_the_last_result(
+    tutorial: AppTest,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    button: str,
+    run: str,
+    correction: str,
+) -> None:
+    """
+    A scan of minutes run again by mistake, then stopped, took with it the result of the same choices: nothing was left
+    to read. The last result stays until a run ends, and the words beside the button say when it stands below. The line
+    of one of other choices goes while a run is under way: a click on its button would end that run.
+    """
+    key, chosen, others, _ = CHOICES[run]
+    _chosen(tutorial, mode, run, correction)
+
+    def click() -> None:
+        next(b for b in tutorial.button if b.label == button).click().run()
+
+    click()
+    said, _ = _result(tutorial)
+    assert len(said) == 1
+    at = tutorial.session_state["dq_kept_runs"][run].at
+    words = RUN_STOPPED.format(run=run) + RESULT_BELOW.format(run=run, at=at)
+    (sentence,) = [
+        place
+        for place, one in _placed(tutorial.main).items()
+        if one.type == "info" and one.value == said[0]
+    ]
+    _engine_that_stops(monkeypatch)
+    # the same choices run again, and stopped: in the browser, what a run does not write over stays on screen
+    click()
+    assert _progress(tutorial) == [(40, progress_said(run, 0.4))]
+    assert sentence not in _placed(tutorial.main)
+    tutorial.button(key=f"dq_stop_{run}").click().run()
+    assert _result(tutorial)[0] == said and _beside_its_button(tutorial, button, words)
+    # other choices: no result of them stands below, and the words say of none
+    tutorial.multiselect(key=key).set_value(others).run()
+    assert _result(tutorial) == ([], []) and len(_last_result(tutorial)) == 1
+    (line,) = [
+        place[:-1]
+        for place, one in _placed(tutorial.main).items()
+        if getattr(one, "key", None) == f"dq_show_{run}"
+    ]
+    click()
+    assert _placed(tutorial.main)[line].type == "empty"  # written over the line and its button
+    tutorial.button(key=f"dq_stop_{run}").click().run()
+    assert _stopped(tutorial, run) == 1 and len(_last_result(tutorial)) == 1
+    # the choice that ends a run brings the last result back
+    click()
+    assert _progress(tutorial) == [(40, progress_said(run, 0.4))]
+    tutorial.multiselect(key=key).set_value(chosen).run()
+    assert _result(tutorial)[0] == said and _beside_its_button(tutorial, button, words)

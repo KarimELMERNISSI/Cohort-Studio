@@ -354,6 +354,13 @@ KEYS: tuple[Key, ...] = (
         "from its start to its end; a run of the page that finds it knows the run before it did not reach its end "
         "(its Stop button, Streamlit's Stop, any other choice) and says so once; not said over other data",
     ),
+    Key(
+        "dq_kept_runs",
+        "app_pages.data_quality_dashboard",
+        "data_change",
+        note="Completeness: the last result of the scan of the whole dataset and of the analysis of one variable, "
+        "each with the choices it answers: shown while they are those of the page, whatever the correction",
+    ),
     *(
         Key(
             control,

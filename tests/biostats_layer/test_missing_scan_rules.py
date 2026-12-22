@@ -18,6 +18,7 @@ from scipy import stats
 
 from biostats import RANDOM_STATE
 from biostats.missing import (
+    COLUMNS,
     GAPS,
     MONTE_CARLO_CELLS,
     MONTE_CARLO_REACHED,
@@ -36,6 +37,7 @@ from biostats.missing import (
     _sequential_p,
     drawn_tables,
     scan_missingness_dependencies,
+    with_correction,
 )
 from biostats.references import REFERENCES
 from tests import montecarlo_reference as mc
@@ -1209,7 +1211,51 @@ def test_a_test_without_a_p_value_or_that_fails_is_named_by_its_kind(
     assert "41.3" not in repr(left)
 
 
-@pytest.mark.parametrize("method", ["none", "bonferroni", "holm", "fdr_bh"])
+CORRECTIONS = ("none", "bonferroni", "holm", "fdr_bh")
+
+
+def test_a_correction_made_after_the_scan_gives_the_scans_own_table() -> None:
+    """
+    From a result by any correction to any other: the table, its order and its counts are those of a scan run with that
+    correction, to the bit, tests of the same p-value included (two copies of a variable, and rows of gaps at p = 1).
+    """
+    rng = np.random.default_rng(13)
+    frame = pd.DataFrame({f"x{i}": rng.normal(size=120) for i in range(6)})
+    frame["same"], frame["site"] = frame["x1"], np.where(np.arange(120) % 3 == 0, "north", "south")
+    for name, share in (("lab", 0.3), ("dose", 0.2), ("visit", 0.2)):
+        frame[name] = np.where(rng.random(120) < share, np.nan, frame["x2"])
+    scans = {
+        method: scan_missingness_dependencies(frame, correction=method) for method in CORRECTIONS
+    }
+    for made in CORRECTIONS:
+        for asked in CORRECTIONS:
+            given, scan = with_correction(scans[made], asked), scans[asked]
+            pd.testing.assert_frame_equal(given.table, scan.table, check_exact=True)
+            assert (given.correction, given.n_significant) == (asked, scan.n_significant)
+            assert (given.n_tests, given.not_tested) == (scan.n_tests, scan.not_tested)
+        assert scans[made].correction == made  # the result itself is left as it was
+        assert scans[made].table["P-Value"].is_monotonic_increasing  # the smallest first
+    assert scans["none"].table["P-Value"].duplicated().any()
+    assert len({scan.n_significant for scan in scans.values()}) > 1
+    # a row under 0.05 by one correction is under it by a less severe one
+    under = [
+        set(scans[method].significant[COLUMNS[:3]].itertuples(index=False, name=None))
+        for method in ("bonferroni", "holm", "fdr_bh", "none")
+    ]
+    assert under[0] <= under[1] <= under[2] <= under[3]
+    # the name another page shows is known, and a name nobody knows is refused, not taken for a method
+    assert with_correction(scans["none"], "Holm (recommended)").correction == "holm"
+    for asked in ("Sidak", "fdr_by"):
+        with pytest.raises(ValueError, match="Unknown multiplicity method"):
+            with_correction(scans["none"], asked)
+        with pytest.raises(ValueError, match="Unknown multiplicity method"):
+            scan_missingness_dependencies(frame[["x1", "lab"]], correction=asked)
+    # a scan that performed no test has nothing to adjust
+    none = scan_missingness_dependencies(frame[["x1", "lab"]].iloc[:8], ["lab"], ["x1"])
+    assert none.n_tests == 0 and with_correction(none, "bonferroni").table.empty
+
+
+@pytest.mark.parametrize("method", CORRECTIONS)
 def test_a_p_value_of_005_is_not_under_005(monkeypatch: pytest.MonkeyPatch, method: str) -> None:
     """
     The least p-value of 20 tests, 0.0025, is 0.05 once adjusted, by each method: statsmodels rejects there, so the
@@ -1231,6 +1277,9 @@ def test_a_p_value_of_005_is_not_under_005(monkeypatch: pytest.MonkeyPatch, meth
         assert result.table["Significant"].tolist() == [bool(under)] + [False] * 19
         if not under:
             assert result.table["P-Value (Adj)"].iloc[0] == pytest.approx(0.05, rel=1e-12)
+        if method != "none":  # and by any other correction, made on the result
+            others = [with_correction(result, other) for other in CORRECTIONS[1:]]
+            assert [made.n_significant for made in others] == [under] * 3
 
 
 def test_a_fishers_exact_p_of_one_in_twenty_is_not_under_005() -> None:

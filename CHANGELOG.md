@@ -857,6 +857,13 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   a stop it went on turning.
 - **The download keeps the result on screen.** *Download Results CSV* ran the page again: the table, its sentence
   and its note were gone, and reading them again meant running the scan again.
+- **The last result stays on the page**, that of the scan and that of the analysis of one variable, until the next
+  run ends or the data change; a run that is stopped leaves it there. Any other choice made on the page cleared it,
+  and a scan of some minutes was run again to be read again. When other variables or another test are chosen, a line
+  in its place says what the last result answers, and *Show the last result* puts its variables and its test back in
+  the lists. Another correction is applied to its p-values at once, without running a test again, and the correction
+  chosen is kept for the session, on another page and with other data: it went back to Benjamini-Hochberg each time
+  the page was opened.
 - **The p-value is held to reference software.** A drawing that runs to its end gives the p-value of SciPy's own
   Monte Carlo chi-square test (`chi2_contingency` with `MonteCarloMethod`) to the last digit, on the tables SciPy
   draws by the same algorithm, and one that stops does so at the 500th of the random tables counted by SciPy's
@@ -1149,7 +1156,8 @@ A script that reads one of these files by its column names needs the new names.
   `explore.quality_score.OUTLIER_FREE` and `shown_band`; `enrich.transformation_logic.transformation_label`.
 - `utils.epidemiology_utils.ANCOVADiagnosticsResult`: the three flags are `bool | None`, None when their test was
   not run or gave no p-value. `biostats.missing`: the scan's columns "Conclusion" and "n_observed" are "Compared"
-  and "n_recorded".
+  and "n_recorded"; a correction it does not know is refused, and "Holm (recommended)" is Holm (both were taken for
+  Benjamini-Hochberg).
 - `tests/test_statistical_claims.py` reads every text the code can show, and the chapters the Handbook page
   renders, and refuses the wordings removed here; a wording that still stands in the texts on file has a ceiling,
   which only falls. The session keys written without a declaration fall from 52 to 31: every key the Power tab's

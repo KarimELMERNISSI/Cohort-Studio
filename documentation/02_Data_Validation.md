@@ -85,6 +85,14 @@ Analyzes missing values and helps diagnose the mechanism of missingness (MCAR, M
   back in the mode it was left in), and after Streamlit's own *Stop* at the next click (until then, the share of
   the work done and the run's own *Stop* button stay on screen as they were).
 
+  The last result of each mode stays on the page until the next run of that mode ends, or the data change; a run that
+  is stopped leaves it where it was. When you choose other variables or another test, a line in its place says what
+  it answers, and *Show the last result* puts its variables and its test back in the lists. Use it too when you come
+  back from another page: the lists then open on the page's own choices. The *Multiple Testing Correction* of each
+  mode stays as you left it until the session ends, on another page and with other data too; another one is applied
+  to the result's p-values at once, without running a test again. Decide on it before you read the p-values, not for
+  the number it leaves under 0.05.
+
 ---
 
 ## Implausible Values
