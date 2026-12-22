@@ -10,15 +10,19 @@ Provides dashboards for:
 """
 
 import json
+import logging
 import sys
 from datetime import datetime
 from pathlib import Path
 
 import streamlit as st
 
-from manage.rag_library import LIBRARY_NOT_SEARCHED
+from manage.rag_library import LIBRARY_NOT_SEARCHED, NOT_SCORED
 from manage.vectorstores.base import SEARCH_REFUSED, IndexChanged
 from ui.components.text import plain
+from utils.logging_config import exception_said
+
+logger = logging.getLogger(__name__)
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -414,9 +418,15 @@ def run_single_evaluation(evaluator, rag, query: str, eval_function: str):
             status_text.empty()
             st.error(plain(SEARCH_REFUSED))  # the chat model is asked nothing, and nothing is recorded
             return
-        except Exception:
-            context = "No context retrieved"
-            retrieved_chunks = []
+        except Exception as e:
+            # the page's own search failed (the vector database, the embedding provider). An answer scored against
+            # the words "No context retrieved" would be recorded and counted in the averages like any other:
+            # nothing is scored, the chat model is asked nothing, and nothing is recorded
+            logger.warning("The AI quality page's search of the document library failed: %s", exception_said(e))
+            progress_bar.empty()
+            status_text.empty()
+            st.error(plain(NOT_SCORED))
+            return
         
         # Step 3: Generate response based on function
         progress_bar.progress(45, text=f"Running {eval_function}...")
@@ -517,15 +527,18 @@ def run_test_suite_with_progress(evaluator, rag, test_cases: list, selected_ids:
     passed = 0
     failed = 0
     refused = False
+    unsearched = 0  # the tests whose own search of the library failed
 
     for i, test in enumerate(tests_to_run):
         progress = (i + 1) / len(tests_to_run)
         progress_bar.progress(progress, text=f"Running test {i+1}/{len(tests_to_run)}: {test['id']}")
         
+        searched = False
         try:
             # Retrieve context
             docs = rag.vector_store.similarity_search(test["query"], k=3)
             context = "\n\n".join([d.page_content for d in docs])
+            searched = True
             
             # Generate response
             response = rag.llm.invoke(f"Context: {context[:2000]}\n\nQuestion: {test['query']}").content
@@ -564,11 +577,10 @@ def run_test_suite_with_progress(evaluator, rag, test_cases: list, selected_ids:
             break
         except Exception as e:
             failed += 1
-            results.append({
-                "test_id": test["id"],
-                "status": "ERROR",
-                "error": str(e)
-            })
+            unsearched += not searched
+            step = "its answer or its scores" if searched else "its search of the document library"
+            logger.warning("A test of the AI quality suite ended on an error, in %s: %s", step, exception_said(e))
+            results.append({"test_id": test["id"], "status": "ERROR"})
 
     progress_bar.progress(1.0, text="Test suite stopped." if refused else "Test suite complete!")
 
@@ -578,18 +590,23 @@ def run_test_suite_with_progress(evaluator, rag, test_cases: list, selected_ids:
             st.error(plain(SEARCH_REFUSED))
         not_run = f", {len(tests_to_run) - len(results)} not run" if refused else ""
         st.markdown(f"### Results: {passed} passed, {failed} failed{not_run}")
+        if unsearched:
+            st.caption(
+                f":orange[:material/warning:] Tests without a score because your document library could not be "
+                f"searched: {unsearched}."
+            )
         
         if PANDAS_AVAILABLE:
             df = pd.DataFrame([
                 {
                     "Test": r.get("test_id", ""),
                     "Status": r.get("status", ""),
-                    "Score": r.get("overall_score", 0),
+                    "Score": r.get("overall_score"),  # a test that ended on an error has none
                     "Concepts": f"{r.get('concept_coverage', 0)*100:.0f}%" if "concept_coverage" in r else "N/A"
                 }
                 for r in results
             ])
-            st.dataframe(df, width='stretch', hide_index=True)
+            st.dataframe(df, width='stretch', hide_index=True, placeholder="N/A")
 
 
 def run_demo_evaluation(evaluator):

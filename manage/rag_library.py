@@ -18,6 +18,11 @@ logger = logging.getLogger(__name__)
 LIBRARY_NOT_SEARCHED = "Your document library was not searched for these suggestions."
 # and above a taxonomy generated without it: the page's working object, kept and saved, not suggestions
 TAXONOMY_NOT_SEARCHED = "Your document library was not searched when this taxonomy was generated."
+# AI quality's own search of the library, which gives the judge its context: without it nothing is scored
+NOT_SCORED = (
+    "Your document library could not be searched, so nothing was scored or recorded. Run the evaluation again; "
+    "if it fails again, ask a CohortStudio administrator: the server's log names the error."
+)
 
 
 def passage_texts(docs: list[Any]) -> str:

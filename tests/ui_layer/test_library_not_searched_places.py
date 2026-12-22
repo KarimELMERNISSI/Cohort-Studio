@@ -4,12 +4,14 @@ taxonomy generated on the Variable map, its enrichment proposals, and an AI qual
 Each of these requests searches the document library before it asks the chat model, and went on without passages
 when that search was refused or failed: the page showed what came back as if it were drawn from the documents. The
 engine now records it (tests/test_library_search.py); here, what each page shows and for how long: a taxonomy's
-line is saved with its version, and the proposals go with the taxonomy they were drawn for.
+line is saved with its version, the proposals go with the taxonomy they were drawn for, and an AI quality
+evaluation whose own search of the library fails scores nothing.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -19,11 +21,12 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 import utils.data_paths as dp
-from manage.rag_library import LIBRARY_NOT_SEARCHED, TAXONOMY_NOT_SEARCHED
+from manage.rag_library import LIBRARY_NOT_SEARCHED, NOT_SCORED, TAXONOMY_NOT_SEARCHED
 from tests.ui_layer.drawn_order import after, texts
 from tests.ui_layer.test_ai_quality_refusal import _Engine as _QualityEngine
 from tests.ui_layer.test_ai_quality_refusal import _Evaluator
 from tests.ui_layer.test_variable_map_load import NOT_CHANGED, Steps, names_shown
+from ui.components.text import plain
 
 MARK = ":orange[:material/warning:]"  # the mark of a note that something did not happen
 LINE = f"{MARK} {LIBRARY_NOT_SEARCHED}"
@@ -805,3 +808,58 @@ def test_a_renaming_scored_without_the_library_says_so_and_keeps_it_with_the_sco
         assert evaluator.recorded[0]["library_searched"] is False
     else:
         assert "library_searched" not in evaluator.recorded[0]
+
+
+# --- Admin > AI quality > Quick Evaluation: the page's own search of the library -----------------------------------
+
+
+class _NoIndex(_Renaming):
+    """An engine whose index does not answer the page's own search (the vector database, the embedding provider),
+    without refusing it."""
+
+    def _search(self, query: str, k: int = 4) -> list[Any]:
+        self.searched += 1
+        raise ConnectionError("no answer from http://qdrant.example:6333 for 'participant PX007'")
+
+    def suggest_computed_variables(self, columns, search_hint="", num_suggestions=3):
+        self.asked += 1
+        return {"map": "(sbp + 2 * dbp) / 3"}, None
+
+
+@pytest.mark.parametrize(
+    "function", ["query (Q&A)", "custom", "suggest_computed_variables", "suggest_column_renaming"]
+)
+def test_an_evaluation_whose_own_search_fails_scores_nothing_and_says_so(
+    function: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The page searches the library itself, to give the judge its context. When that search failed, the answer
+    was scored against the words "No context retrieved", recorded, and counted in the averages, with no word of
+    it. Now the chat model is asked nothing and nothing is recorded; the server's log names the error, without
+    what it quotes."""
+    at = AppTest.from_function(_quality, kwargs={"function": function}, default_timeout=60)
+    engine, evaluator = _NoIndex(5, True), _Evaluator()
+    at.session_state["engine"], at.session_state["evaluator"] = engine, evaluator
+    with caplog.at_level(logging.DEBUG):
+        at.run()
+    _ok(at)
+    assert [e.value for e in at.error] == [plain(NOT_SCORED)]
+    # asked for neither the answer nor the judge's questions
+    assert engine.searched == 1 and engine.asked == 0
+    assert evaluator.recorded == [] and not at.success and not at.caption and not at.metric
+    [record] = [r for r in caplog.records if r.name == "app_pages.rag_monitoring"]
+    logged = record.getMessage()
+    assert record.levelno == logging.WARNING  # the server's log keeps no line under it
+    assert "ConnectionError" in logged and "search of the document library" in logged
+    # neither what the error quotes nor the user's question; the server's address, for the administrator
+    assert "PX007" not in logged and "blood pressure" not in logged
+    assert "no answer from http://qdrant.example:6333 for" in logged
+
+
+def test_an_evaluation_whose_search_answers_is_scored_as_before() -> None:
+    at = AppTest.from_function(_quality, kwargs={"function": "query (Q&A)"}, default_timeout=60)
+    engine, evaluator = _QualityEngine(5), _Evaluator()
+    at.session_state["engine"], at.session_state["evaluator"] = engine, evaluator
+    at.run()
+    _ok(at)
+    assert not at.error and at.success and engine.asked == 1 and len(evaluator.recorded) == 1
+    assert not at.caption and "library_searched" not in evaluator.recorded[0]

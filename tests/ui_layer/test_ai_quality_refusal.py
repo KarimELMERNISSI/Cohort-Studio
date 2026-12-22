@@ -7,9 +7,11 @@ its record keeps the fact with the score."""
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
 from manage.vectorstores.base import SEARCH_REFUSED
@@ -210,3 +212,49 @@ def test_a_test_suite_stops_at_its_first_refused_search_and_says_why() -> None:
     assert [e.value for e in at.error] == [plain(SEARCH_REFUSED)]
     assert engine.searched == 2 and engine.asked == 1 and len(evaluator.recorded) == 1
     assert any("1 passed, 0 failed, 2 not run" in m.value for m in at.markdown)
+
+
+class _Unsure(_Engine):
+    """An engine whose searches fail from the ``refused``-th on, without being refused, and whose chat model fails on
+    the question about a BMI."""
+
+    def _search(self, query: str, k: int = 4) -> list[Any]:
+        self.searched += 1
+        if self.searched > self.refused:
+            raise ConnectionError("no answer for 'participant PX007'")
+        return [SimpleNamespace(page_content=query)]
+
+    def _changed(self) -> bool:
+        return False
+
+    def _ask(self, prompt: str) -> Any:
+        if "BMI" in prompt:
+            raise TimeoutError("the chat model did not answer about 'participant PX007'")
+        return super()._ask(prompt)
+
+
+def test_a_test_of_the_suite_that_ends_on_an_error_has_no_score_and_a_reason_in_the_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """It read "ERROR" with a score of 0, which nothing had given it, and neither the page nor the server's log said
+    why."""
+    with caplog.at_level(logging.DEBUG):
+        at, engine, evaluator = _page("suite", refused=2, kind=_Unsure)
+    assert any("1 passed, 2 failed" in m.value for m in at.markdown)
+    table = at.dataframe[0].value
+    assert list(table["Status"]) == ["PASSED", "ERROR", "ERROR"]
+    assert table["Score"].iloc[0] == 7.0 and table["Score"].iloc[1:].isna().all()
+    assert at.dataframe[0].proto.placeholder == "N/A"  # as the column beside it reads
+    assert len(evaluator.recorded) == 1
+    # one of the two had its search fail: said under the results
+    line = ":orange[:material/warning:] Tests without a score because your document library could not be searched: 1."
+    assert [c.value for c in at.caption] == [line] and after(at.main, "### Results") == line
+    logged = [r for r in caplog.records if r.name == "app_pages.rag_monitoring"]
+    assert [r.levelno for r in logged] == [logging.WARNING] * 2
+    answer, search = [r.getMessage() for r in logged]
+    assert "in its answer or its scores: TimeoutError" in answer
+    assert "in its search of the document library: ConnectionError" in search
+    assert not [w for w in ("PX007", "BMI", "eGFR") if w in answer + search]
+
+    at, engine, evaluator = _page("suite", refused=3)  # every search and answer came: no line
+    assert not at.caption and list(at.dataframe[0].value["Score"]) == [7.0] * 3
