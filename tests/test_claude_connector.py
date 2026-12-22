@@ -1,5 +1,8 @@
 """Anthropic Claude connector: message translation, request, response, errors, factory and RAG manager wiring."""
 
+import io
+import logging
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +17,7 @@ from manage.rag import ConnectorFactory, ProviderConfig, ProviderType
 from manage.rag.providers.claude import CLAUDE_MODELS, ClaudeChatConnector, to_anthropic_messages
 from manage.rag.providers.ollama import OllamaEmbeddingConnector
 from manage.rag.providers.openai import OpenAIEmbeddingConnector
+from utils.logging_config import configure_logging
 
 
 class FakeMessages:
@@ -43,6 +47,17 @@ def _connector(fail: bool = False) -> tuple[ClaudeChatConnector, FakeMessages]:
     messages = FakeMessages(fail=fail)
     connector.client = SimpleNamespace(messages=messages)
     return connector, messages
+
+
+def _sdk_and_its_http():
+    """The anthropic SDK and the HTTP library it is built on: its own client class wraps that library's."""
+    anthropic = pytest.importorskip(
+        "anthropic", reason="the Claude SDK is in the optional 'ai' extra"
+    )
+    wrapped = type(anthropic.Anthropic(api_key="made-up")._client).__mro__
+    return anthropic, pytest.importorskip(
+        next(c.__module__.split(".")[0] for c in wrapped if "anthropic" not in c.__module__)
+    )
 
 
 def test_messages_are_translated_for_the_messages_api() -> None:
@@ -148,14 +163,7 @@ def test_the_list_is_asked_once_under_its_own_time_limit_through_the_installed_s
     each), and its one attempt when the host does not answer. The chat client is built for a minute and three more
     attempts: asked so, a network that drops the request held the Settings page for four minutes. A list whose
     second page does not come is no list: half a list would be offered as the whole."""
-    anthropic = pytest.importorskip(
-        "anthropic", reason="the Claude SDK is in the optional 'ai' extra"
-    )
-    # the HTTP library the SDK is built on: its own client class wraps that library's
-    wrapped = type(anthropic.Anthropic(api_key="made-up")._client).__mro__
-    http = pytest.importorskip(
-        next(c.__module__.split(".")[0] for c in wrapped if "anthropic" not in c.__module__)
-    )
+    anthropic, http = _sdk_and_its_http()
     key, seen = "sk-ant-CANARY-0123456789", []
 
     def page(names: list[str], more: bool) -> dict:
@@ -205,6 +213,42 @@ def test_the_list_is_asked_once_under_its_own_time_limit_through_the_installed_s
             )
             assert request.extensions["timeout"]["read"] == 10.0
         assert [r.url.params.get("after_id") for r in seen] == [None, "claude-haiku-5-5"][:requests]
+
+
+def test_the_log_at_debug_holds_no_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``CMP_LOG_LEVEL=DEBUG``: at that level the SDK writes each request whole, so the server's log kept the prompt,
+    with the passages of documents and the data it holds."""
+    anthropic, http = _sdk_and_its_http()
+    written, root = io.StringIO(), logging.getLogger()
+    monkeypatch.setattr("utils.logging_config._configured", threading.Event())
+    monkeypatch.setattr(root, "handlers", [logging.StreamHandler(written)])
+    monkeypatch.setattr(root, "level", root.level)
+    monkeypatch.setattr(logging.getLogger("anthropic"), "level", logging.NOTSET)
+    configure_logging("DEBUG")
+    asked: list[str] = []
+
+    def answer(request):
+        asked.append(request.content.decode("utf-8"))
+        reply = {
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-fable-5-1",
+            "content": [{"type": "text", "text": "Seen"}],
+            "stop_reason": "end_turn",
+            "stop_sequence": None,
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+        return http.Response(200, json=reply)
+
+    connector, _ = _connector()
+    connector.client = anthropic.Anthropic(
+        api_key="made-up", http_client=http.Client(transport=http.MockTransport(answer))
+    )
+    logging.getLogger("tests.at_debug").debug("a line at DEBUG")
+    assert connector.invoke("participant PX007, of Ward 9B").content == "Seen"
+    assert len(asked) == 1 and "PX007" in asked[0]
+    assert "a line at DEBUG" in written.getvalue() and "PX007" not in written.getvalue()
 
 
 def test_factory_pairs_claude_with_another_embedding_provider() -> None:

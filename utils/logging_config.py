@@ -27,7 +27,9 @@ from typing import Any
 from utils.settings import get_settings, secret_values
 
 _configured = threading.Event()  # set once the root logger is configured
-_NOISY_LIBRARIES = ("httpx", "httpcore", "httpx2", "httpcore2", "urllib3", "lancedb", "qdrant_client", "portalocker", "watchdog", "PIL", "matplotlib", "numba")
+# at WARNING whatever CMP_LOG_LEVEL says: an HTTP library writes a line for each request, and at DEBUG Anthropic's
+# own library writes the request whole, its prompt included
+_NOISY_LIBRARIES = ("httpx", "httpcore", "httpx2", "httpcore2", "urllib3", "lancedb", "qdrant_client", "portalocker", "watchdog", "PIL", "matplotlib", "numba", "anthropic", "openai", "google_genai")
 
 REDACTED = "[redacted]"
 _KEYS = (

@@ -110,6 +110,21 @@ def test_the_http_library_of_each_ai_sdk_is_quieted(monkeypatch: pytest.MonkeyPa
     assert logging.getLogger("httpx").level == logging.WARNING
 
 
+@pytest.mark.parametrize("library", ["anthropic", "openai", "google_genai"])
+def test_the_library_of_each_ai_provider_is_quieted_at_debug(
+    monkeypatch: pytest.MonkeyPatch, library: str
+) -> None:
+    """At DEBUG they write about each request, and Anthropic's the request itself (tests/test_claude_connector.py)."""
+    root = logging.getLogger()
+    monkeypatch.setattr("utils.logging_config._configured", threading.Event())
+    monkeypatch.setattr(root, "handlers", [logging.StreamHandler(io.StringIO())])
+    monkeypatch.setattr(root, "level", root.level)
+    monkeypatch.setattr(logging.getLogger(library), "level", logging.NOTSET)
+    configure_logging("DEBUG")
+    assert root.level == logging.DEBUG
+    assert logging.getLogger(library).level == logging.WARNING
+
+
 # --------------------------------------------------------------------------- an exception's text
 
 

@@ -47,6 +47,11 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   serializer warnings:", whose next lines hold them. Version 2.0.0 wrote the first 200 characters of a reply on the
   server's output, after "JSON Error in formulas:" or "JSON Error in context:". A reply over several lines goes on
   over the lines that follow, here too.
+- **At `CMP_LOG_LEVEL=DEBUG`, with Claude.** Anthropic's library then wrote each request whole into the server's log:
+  the prompt, with the passages of your documents and what the feature sends of your data (2.4.0, which brought the
+  Claude connector, and 2.4.1). At INFO, the default, it wrote none of this. The libraries of Anthropic, OpenAI and
+  Google now write their warnings and errors alone, whatever the level, as the HTTP libraries do. In a log kept at
+  DEBUG, look for the lines that hold "Request options:".
 - For developers: the quality gate that reads the logging calls for an exception's text
   (`tests/test_quality_gates.py`) now reads a reply's words too: the `.text`, `.content`, `.json()`, `.read()`
   and `.reason_phrase` of a server's reply, the `.content` and `.text()` of a chat model's, a document's
