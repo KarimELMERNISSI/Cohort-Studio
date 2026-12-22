@@ -4336,9 +4336,13 @@ server free of collections that nothing names: the earlier one goes while the wo
 it, so a delete that fails is tried again by the next start, and the new name is written before its
 collection is made. Each place has its own folder for both files: the embedded index the engine's
 folder, each server ``servers/<key>`` (the key is a hash of its address as the client reads it), so
-that building in one place never loses, nor is taken for, the index of another. Embedded Qdrant on
-Windows can reload a deleted collection's files when the same name is recreated, so names are never
-reused.
+that building in one place never loses, nor is taken for, the index of another.
+
+A rebuild of the embedded index closes its client, removes the files of every collection, and opens the
+folder again. On Windows the client leaves a deleted collection's files, which it has open: the passages
+of documents taken away since would stay on the disk (and the files are read again when the same name is
+made again, so names are never reused). Files that another program has open then go with a later start.
+Those that cannot be read any more, as a power cut can leave them, hold no index, and are removed too.
 
 Earlier versions kept one manifest and one pointer for every place, and named a server collection
 after the account (``cmp_<user>_chunks_<id>``). Opening the engine moves such an index's manifest to
@@ -4348,7 +4352,7 @@ without its server, is kept by name (:func:`unplaced_collections`), and the next
 server that holds it deletes it too._
 
 **Imports**:
-`__future__.annotations`, `hashlib`, `json`, `logging`, `re`, `shutil`, `ssl`, `threading`, `uuid`, `collections.abc.Collection`, `contextlib.contextmanager`, `pathlib.Path`, `typing.Any`, `urllib.parse.urlparse`, `core.registry.Availability`, `core.workspace.earlier_dirname`, `core.workspace.path_lock`, `core.workspace.write_atomic`, `base.MANIFEST_NAME`, `base.BaseVectorIndex`, `base.ChunkRow`, `base.Hit`, `base.IndexManifest`, `base.VectorEngine`, `base.VectorStoreError`
+`__future__.annotations`, `gc`, `hashlib`, `json`, `logging`, `re`, `shutil`, `sqlite3`, `ssl`, `threading`, `time`, `uuid`, `collections.abc.Collection`, `contextlib.contextmanager`, `contextlib.suppress`, `pathlib.Path`, `typing.Any`, `urllib.parse.urlparse`, `core.registry.Availability`, `core.workspace.earlier_dirname`, `core.workspace.path_lock`, `core.workspace.write_atomic`, `base.MANIFEST_NAME`, `base.BaseVectorIndex`, `base.ChunkRow`, `base.Hit`, `base.IndexManifest`, `base.VectorEngine`, `base.VectorStoreError`
 
 ### class `QdrantIndex` (qdrant_index.py)
 
@@ -4401,6 +4405,11 @@ No description available.
 - **_client**(`self`) -> `None`
   > No description available.
 
+- **_readable**(`self`) -> `bool`
+  > Whether the embedded index's files can be read: not once a power cut damaged them, and they are then no
+  > index. A folder that cannot be read for now (another program has it open, the memory is short) raises: it
+  > is not damaged, and a build would remove a good index.
+
 - **ping**(`self`) -> `tuple[ComplexType]`
   > Whether the server answers as Qdrant with this key, and otherwise what failed, in words (the caller names
   > the address): it is asked for its list of collections, not counted (with the server's key, every user's).
@@ -4414,6 +4423,11 @@ No description available.
 - **exists**(`self`) -> `bool`
   > No description available.
 
+- **_remove_unlisted**(`self, folder: Path`) -> `None`
+  > Remove the files of the collections that the client does not list: a rebuild that found them open in
+  > another program had to leave them. A start alone looks at an index, while it holds its place: no collection
+  > is being made then.
+
 - **reset**(`self, dim: int`) -> `None`
   > No description available.
 
@@ -4421,7 +4435,7 @@ No description available.
   > No description available.
 
 - **_delete_earlier**(`self, client`) -> `None`
-  > Delete what the earlier builds of this place left: the collection in use (one named after the account
+  > Delete what the earlier builds left on this server: the collection in use (one named after the account
   > included), the manifest's where the two differ (an earlier version wrote the new pointer before it deleted the
   > earlier collection, and could stop between the two), and the unplaced ones that the server holds. A delete
   > that fails ends the start, while the workspace still names what the server holds: the next start tries again.
@@ -4448,6 +4462,17 @@ No description available.
 - **Returns**: `None`
 
 One client per folder (local mode allows a single client) or per server and key.
+
+### def `_empty` (qdrant_index.py)
+
+- **Arguments**: `folder: Path`
+
+- **Returns**: `None`
+
+Remove the files of an embedded index, whose client is closed first: Windows does not remove an open file. One
+that another program has open for more than a moment stays until a start finds it closed
+(:meth:`QdrantIndex.exists`). The folder and the client's lock file stay: the folder can be a link to another
+disk, and without the lock file a second program could open it beside this one.
 
 ### def `_read` (qdrant_index.py)
 
@@ -4547,6 +4572,14 @@ that the first one's build had just written in their place, and the index had to
 
 The indexes this workspace built on Qdrant servers, as (the server, the collection, the manifest), read from the
 servers' folders in the workspace only: no request is made.
+
+### def `_listed` (qdrant_index.py)
+
+- **Arguments**: `client`
+
+- **Returns**: `set[str]`
+
+The names of the collections a client lists.
 
 ### def `_held` (qdrant_index.py)
 
