@@ -9,6 +9,7 @@ scan's words: it crossed a date by day and headlined it as the "Top Influencer".
 
 from __future__ import annotations
 
+import io
 import json
 import os
 from pathlib import Path
@@ -40,6 +41,7 @@ from app_pages.data_quality_dashboard import (
     SINGLE_INTRO,
     SLOW_DRAWS,
     STOP_RUN,
+    UNDER,
     _how_long,
     _p_cell,
     dates_for_scan,
@@ -132,14 +134,7 @@ def test_an_adjusted_scan_says_how_it_was_adjusted(correction: str) -> None:
         sentence
         == f"{under} of 10 tests {verb} an adjusted p-value under 0.05 ({name} over the 10 tests)."
     )
-    assert "Significant" not in shown.columns
-    assert list(shown["Adjusted p < 0.05"]) == [
-        "Yes" if value else "No" for value in table["Significant"]
-    ]
-    assert (
-        list(shown.columns).index("Adjusted p < 0.05")
-        == list(shown.columns).index("P-Value (Adj)") + 1
-    )
+    assert list(shown[UNDER]) == ["Yes" if value else "No" for value in table["Significant"]]
     # one paragraph a subject: what the table holds, then the caution
     assert note == "Every test performed is listed.\n\nAn association is not a cause."
     assert "Significant" in table.columns  # the engine's table is left as it was
@@ -156,8 +151,8 @@ def test_a_scan_without_correction_says_unadjusted_and_what_chance_gives() -> No
     table = _scan(_frame(40), "None")
     shown, sentence, note = scan_shown(table, "None")
     under = int((table["P-Value"] < 0.05).sum())
-    assert "P-Value (Adj)" not in shown.columns and "Adjusted p < 0.05" not in shown.columns
-    assert list(shown["p < 0.05"]).count("Yes") == under >= 1
+    assert "P-Value (Adj)" not in shown.columns
+    assert list(shown[UNDER]).count("Yes") == under >= 1
     assert sentence.startswith(f"{under} of 40 tests ")
     assert "p < 0.05, unadjusted: about 2 are expected by chance alone" in sentence
     assert "adjusted p-value" not in sentence
@@ -168,6 +163,59 @@ def test_a_scan_without_correction_says_unadjusted_and_what_chance_gives() -> No
     # the engine's own table: without a correction, its adjusted column (the raw p-value) is neither shown nor saved
     engine = scan_missingness_dependencies(_frame(4), targets=["lab"], correction="none").table
     assert "P-Value (Adj)" not in scan_shown(engine, "None")[0].columns
+
+
+@pytest.mark.parametrize(
+    ("correction", "made"),
+    [
+        ("None", "None ({})"),
+        ("Bonferroni", "Bonferroni over {}"),
+        ("Benjamini-Hochberg (FDR)", "Benjamini-Hochberg over {}"),
+    ],
+)
+def test_the_downloaded_file_is_read_alone(correction: str, made: str) -> None:
+    """
+    The column that says whether a p-value is under 0.05 was named by the correction chosen, so that a script reading
+    the file found it or not, and nothing in the file said which correction was made, over how many tests.
+    """
+    for predictors, tests in ((10, "10 tests"), (1, "1 test")):
+        shown = scan_shown(_scan(_frame(predictors), correction), correction)[0]
+        file = pd.read_csv(io.StringIO(shown.to_csv(index=False)))
+        adjusted = [] if correction == "None" else ["P-Value (Adj)"]
+        assert list(file.columns) == [
+            *["Target Variable", "Predictor Variable", "Dependency Type", "Test Used", "P-Value"],
+            *[*adjusted, "Under 0.05", "Correction"],
+            *["Effect", "Direction", "n_missing", "n_recorded", "Compared"],
+        ]
+        # on every row, and words to pandas too, which reads "None" alone as a missing value
+        assert set(file["Correction"]) == {made.format(tests)}
+        under = file[(adjusted or ["P-Value"])[0]] < 0.05
+        assert list(file["Under 0.05"]) == ["Yes" if value else "No" for value in under]
+        assert file["Compared"].str.endswith("rows with lab missing vs recorded").all()
+
+
+def test_a_row_of_gaps_is_read_alone_too() -> None:
+    """
+    a is missing in 5 rows of 100, and b in one of them. The test is one table of the two gaps: "b missing vs a missing"
+    read as two groups. Its p-value, 5 in 100, is a hair under 0.05 as SciPy computes it: the file keeps that number,
+    beside "No".
+    """
+    index = np.arange(100)
+    frame = pd.DataFrame(
+        {
+            "a": np.where(index < 5, np.nan, 1.0 + index),
+            "b": np.where(index == 0, np.nan, 2.0 + index % 7),
+        }
+    )
+    table = scan_missingness_dependencies(frame, ["a"], ["b"], correction="none").table
+    shown, sentence, _ = scan_shown(table, "None")
+    [row] = pd.read_csv(io.StringIO(shown.to_csv(index=False))).to_dict("records")
+    assert row["Compared"] == "whether b is missing: rows with a missing vs recorded"
+    assert (row["n_missing"], row["n_recorded"]) == (5, 95)
+    assert row["Direction"].startswith("1 row missing both (")
+    assert row["P-Value"] == table["P-Value"].iloc[0] == pytest.approx(0.05, rel=1e-12)
+    assert (row["Under 0.05"], row["Correction"]) == ("No", "None (1 test)")
+    assert sentence.startswith("0 of 1 test have p < 0.05, unadjusted")
 
 
 def test_nothing_under_005_is_said_to_be_no_proof_of_mcar() -> None:
@@ -212,8 +260,7 @@ def test_gaps_in_the_same_rows_do_not_lift_the_caution() -> None:
             frame, ["sbp"], correction=SCAN_CORRECTIONS[correction]
         ).table
         shown, _, note = scan_shown(table, correction)
-        flag = "p < 0.05" if correction == "None" else "Adjusted p < 0.05"
-        assert list(table.loc[shown[flag] == "Yes", "Dependency Type"]) == [GAPS], table
+        assert list(table.loc[shown[UNDER] == "Yes", "Dependency Type"]) == [GAPS], table
         assert note.split("\n\n")[-1] == f"{NO_PROOF.format(which)} An association is not a cause."
 
 
@@ -357,7 +404,7 @@ def test_what_was_not_tested_is_named_with_its_targets() -> None:
         "free text, or numbers written as text)."
     )
     some = [
-        NotTested(t, "visit", VALUES, "small_group", 40, n_missing=3, n_observed=37)
+        NotTested(t, "visit", VALUES, "small_group", 40, n_missing=3, n_recorded=37)
         for t in ("t1", "t2")
     ]
     assert _said(some, targets) == (
@@ -365,7 +412,7 @@ def test_what_was_not_tested_is_named_with_its_targets() -> None:
         "recorded)."
     )
     # a test of two variables' gaps
-    gaps = [NotTested("t1", "visit", GAPS, "no_p_value", n_missing=3, n_observed=37)]
+    gaps = [NotTested("t1", "visit", GAPS, "no_p_value", n_missing=3, n_recorded=37)]
     assert _said(gaps, ["t1", "t2"]) == (
         "Not tested: the gaps of `visit` with `t1` (the test gave no p-value)."
     )
@@ -468,8 +515,8 @@ def test_the_variables_of_one_reason_are_named_once() -> None:
         == "Not tested: `t2` and `t3` as targets (missing in every row)."
     )
     small = [
-        NotTested("t1", "x", VALUES, "small_group", 40, n_missing=3, n_observed=37),
-        NotTested("t2", "y", VALUES, "small_group", 40, n_missing=3, n_observed=37),
+        NotTested("t1", "x", VALUES, "small_group", 40, n_missing=3, n_recorded=37),
+        NotTested("t2", "y", VALUES, "small_group", 40, n_missing=3, n_recorded=37),
     ]
     assert _said(small, ["t1", "t2"]) == (
         "Not tested: `x` with `t1` (fewer than 5 rows where the target is missing, or where it is recorded); `y` with "
@@ -627,7 +674,7 @@ def test_a_table_beyond_the_stylers_cells_is_shown_and_sorted_by_value() -> None
 def test_every_reason_not_to_test_has_its_words() -> None:
     """The note says each reason the engine gives, from its counts: a reason added there is said here."""
     assert set(_WHY_NOT) == set(NOT_TESTED_REASONS)
-    counted = NotTested("t", "p", VALUES, "identifier", 1206, 1200, n_missing=3, n_observed=1203)
+    counted = NotTested("t", "p", VALUES, "identifier", 1206, 1200, n_missing=3, n_recorded=1203)
     assert all(_WHY_NOT[reason](counted) for reason in NOT_TESTED_REASONS)
 
 
@@ -871,6 +918,10 @@ def test_the_page_says_adjusted_only_when_it_adjusted(app: AppTest) -> None:
     plain = _run_scan(app)
     assert any("p < 0.05, unadjusted:" in text for text in plain), plain
     assert not any("adjusted p-value" in text for text in plain), plain
+    # the header says which p-value is under 0.05: the file's one name says it with the correction beside it
+    element = _scan_element(app)
+    assert json.loads(element.proto.columns)["Under 0.05"]["label"] == "p < 0.05"
+    assert "Correction" in element.value.columns and "Correction" not in element.proto.column_order
     shown = [str(s.value) for s in app.success] + plain
     assert not any("significant dependencies" in text for text in shown), shown
 
@@ -908,25 +959,27 @@ def test_the_tutorial_scan_compares_its_dates_as_times(tutorial: AppTest) -> Non
     element = _scan_element(tutorial)
     table = element.value
     assert len(table) == 167 and "patient_id" not in set(table["Predictor Variable"])
-    # in the order a row is read, "Compared" in the file only (the effect of 87 rows was cut on a 1,440-px screen);
-    # the ways in the introduction's words, the counts by what they count, the long texts given room
+    # in the order a row is read, "Compared" and "Correction" in the file only (the effect of 87 rows was cut on a
+    # 1,440-px screen); the ways in the introduction's words, the counts by what they count, the long texts given room
     assert list(element.proto.column_order) == [
         "Target Variable",
         "Predictor Variable",
         "Dependency Type",
         "P-Value",
         "P-Value (Adj)",
-        "Adjusted p < 0.05",
+        "Under 0.05",
         "Effect",
         "Direction",
         "Test Used",
         "n_missing",
-        "n_observed",
+        "n_recorded",
     ]
     assert set(table["Dependency Type"]) == {"Values", "Missingness"}
+    assert set(table["Correction"]) == {"Benjamini-Hochberg over 167 tests"}
     on_screen = json.loads(element.proto.columns)
     assert on_screen["Dependency Type"]["label"] == "Way"
-    assert (on_screen["n_missing"]["label"], on_screen["n_observed"]["label"]) == (
+    assert on_screen["Under 0.05"]["label"] == "Adjusted p < 0.05"
+    assert (on_screen["n_missing"]["label"], on_screen["n_recorded"]["label"]) == (
         "Rows, target missing",
         "Rows, target recorded",
     )
@@ -989,7 +1042,7 @@ def test_the_single_variable_mode_runs_the_scans_engine(tutorial: AppTest) -> No
     table = next(
         frame.value for frame in tutorial.dataframe if "Predictor Variable" in frame.value.columns
     )
-    assert not {"Target Variable", "Dependency Type", "Compared"} & set(table.columns)
+    assert not {"Target Variable", "Dependency Type", "Correction", "Compared"} & set(table.columns)
     headings = [str(text.value) for text in tutorial.markdown]
     assert not any("Top Influencer" in text or "Smallest" in text for text in headings)
     # a variable under 0.05: named by its p-value, never as an influence. ldl_mmol_l has gaps of its own: whether

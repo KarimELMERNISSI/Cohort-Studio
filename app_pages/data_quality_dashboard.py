@@ -298,10 +298,10 @@ NO_PROOF = (
 )
 # Why a test was not run, for the note: each reason's words, from the engine's counts (never a value)
 _WHY_NOT = {
-    "few_recorded": lambda n: f"{n.recorded:,} value{'s' if n.recorded != 1 else ''} recorded, fewer than {MIN_OBSERVED}",
+    "few_recorded": lambda n: f"{n.n_values:,} value{'s' if n.n_values != 1 else ''} recorded, fewer than {MIN_OBSERVED}",
     "single_value": lambda n: "a single value wherever it is recorded",
     "identifier": lambda n: (
-        f"{n.distinct:,} different values among {n.recorded:,} recorded: an identifier, free text, or numbers written "
+        f"{n.distinct:,} different values among {n.n_values:,} recorded: an identifier, free text, or numbers written "
         "as text"
     ),
     "small_group": lambda n: f"fewer than {MIN_GROUP} rows where the target is missing, or where it is recorded",
@@ -455,7 +455,7 @@ def left_out(not_tested: list[NotTested], targets: list, dated=()) -> list[LeftO
             continue
         if reason == "identifier" and name in dated:
             why = (
-                f"{items[0].distinct:,} different values among {items[0].recorded:,} recorded, written as dates that "
+                f"{items[0].distinct:,} different values among {items[0].n_values:,} recorded, written as dates that "
                 f"*{DATES_WHERE}* converts only once you choose how to read them, such as the order of day and month: "
                 "convert them there to compare them as times"
             )
@@ -708,14 +708,21 @@ def stopped_said(run: str, beside) -> None:
         del st.session_state["dq_run_under_way"]
 
 
+# Whether a row's p-value, adjusted when a correction was asked for, is under 0.05. One name in the downloaded file
+# whatever the correction: named "Adjusted p < 0.05" or "p < 0.05" by the correction chosen, a script reading the file
+# found the column or not. On screen it is headed so still, beside the p-value it speaks of (scan_table)
+UNDER = "Under 0.05"
+
+
 def scan_shown(
     table: pd.DataFrame, correction: str, *, dates: str = "", not_tested: str = ""
 ) -> tuple[pd.DataFrame, str, str]:
     """
-    The scan's table as the page shows it, with the sentence and the note above it. ``correction`` is the choice of
-    ``SCAN_CORRECTIONS``. The engine's "Significant" becomes "Adjusted p < 0.05", or "p < 0.05" when no correction was
-    asked for, and the sentence says which: it read "significant dependencies (Adjusted p < 0.05)" whatever the
-    choice, "None" included. Without a correction it also says how many tests fall under 0.05 by chance alone.
+    The scan's table as the page shows it and the downloaded file holds it, with the sentence and the note above it.
+    ``correction`` is the choice of ``SCAN_CORRECTIONS``. The engine's "Significant" becomes ``UNDER``, and a column
+    "Correction" says on every row which correction was made, over how many tests: the file is read without the page's
+    sentence. The sentence says it too: it read "significant dependencies (Adjusted p < 0.05)" whatever the choice,
+    "None" included. Without a correction it also says how many tests fall under 0.05 by chance alone.
     The note gives one paragraph a subject (it was one of five subjects, 108 words on the tutorial, what was left out
     fourth): what the table holds and what was not tested (``not_tested``, from :func:`not_tested_said`); the columns
     read as dates (``dates``, from :func:`dates_said`); how many tables have a Monte Carlo p-value; and the caution,
@@ -723,12 +730,13 @@ def scan_shown(
     """
     shown = table.copy()
     n = len(shown)
+    tests = f"{n:,} test{'' if n == 1 else 's'}"
+    under = [bool(value) for value in shown.pop("Significant")]
     if correction == "None":
         # the engine's adjusted column equals the raw one without a correction: not shown, nor in the file
-        shown = shown.drop(columns=["P-Value (Adj)", "Significant"], errors="ignore")
-        flag, after = "p < 0.05", "P-Value"
-        under = (shown["P-Value"] < 0.05).tolist()
-        by_chance = f"about {n * 0.05:.0f}" if n >= 20 else "fewer than 1"
+        shown = shown.drop(columns="P-Value (Adj)")
+        after, made = "P-Value", f"None ({tests})"
+        by_chance = f"about {n * 0.05:,.0f}" if n >= 20 else "fewer than 1"
         verb = "is" if by_chance in ("about 1", "fewer than 1") else "are"
         said = (
             f"p < 0.05, unadjusted: {by_chance} {verb} expected by chance alone if the missingness depends on "
@@ -736,16 +744,15 @@ def scan_shown(
         )
         first = "Every test performed is listed. No adjustment was asked for: read these p-values as a screen."
     else:
-        flag, after = "Adjusted p < 0.05", "P-Value (Adj)"
-        under = [bool(value) for value in shown.pop("Significant")]
-        said = (
-            f"an adjusted p-value under 0.05 ({correction.replace(' (FDR)', '')} over the {n} "
-            f"test{'' if n == 1 else 's'})."
-        )
+        method = correction.replace(" (FDR)", "")
+        after, made = "P-Value (Adj)", f"{method} over {tests}"
+        said = f"an adjusted p-value under 0.05 ({method} over the {tests})."
         first = "Every test performed is listed."
     k = sum(under)
-    shown.insert(list(shown.columns).index(after) + 1, flag, ["Yes" if value else "No" for value in under])
-    sentence = f"{k} of {n} test{'' if n == 1 else 's'} {'has' if k == 1 else 'have'} {said}"
+    place = list(shown.columns).index(after) + 1
+    shown.insert(place, UNDER, ["Yes" if value else "No" for value in under])
+    shown.insert(place + 1, "Correction", made)
+    sentence = f"{k:,} of {tests} {'has' if k == 1 else 'have'} {said}"
     sparse = sparse_said(int((shown["Test Used"] == MONTE_CARLO_TEST).sum()))
     caution = "An association is not a cause."
     if not any(u for u, way in zip(under, shown["Dependency Type"], strict=True) if way == VALUES):
@@ -756,11 +763,11 @@ def scan_shown(
 
 # The scan's columns on screen, in the order a row is read: the pair and the way, the p-values, then the effect and its
 # direction; the test and the counts after them. In the engine's order, the effect of 87 of the tutorial's 167 rows was
-# cut on a 1,440-px screen's first view, and the direction was off it. "Compared" restates the pair and the way: in the
-# downloaded file only, which keeps every column in the engine's order
+# cut on a 1,440-px screen's first view, and the direction was off it. "Compared" restates the pair and the way, and
+# "Correction" the sentence above the table: in the downloaded file only, which holds every column in the engine's order
 SCAN_SHOWN = (
-    "Target Variable", "Predictor Variable", "Dependency Type", "P-Value", "P-Value (Adj)", "Adjusted p < 0.05",
-    "p < 0.05", "Effect", "Direction", "Test Used", "n_missing", "n_observed",
+    "Target Variable", "Predictor Variable", "Dependency Type", "P-Value", "P-Value (Adj)", UNDER, "Effect",
+    "Direction", "Test Used", "n_missing", "n_recorded",
 )
 WAY_HELP = (
     "Values: do the predictor's values differ between the rows where the target is missing and those where it is "
@@ -772,8 +779,9 @@ def scan_table(shown: pd.DataFrame) -> None:
     """
     The scan's table on screen, in the order of ``SCAN_SHOWN``: a Monte Carlo row's test by its short name (the note
     gives its tables and seed, the downloaded file the engine's name), the way in the introduction's words (the table
-    said "Value association" where the introduction and the list say "Values"), the counts by what they count,
-    p-values as the house writes them ("< 0.001" where "0.0000" stood), "Test Used", "Effect" and "Direction" given
+    said "Value association" where the introduction and the list say "Values"), the counts by what they count, the
+    p-value it speaks of in the header of ``UNDER``, p-values as the house writes them ("< 0.001" where "0.0000"
+    stood), "Test Used", "Effect" and "Direction" given
     room (the grid sized them on their first rows and cut them: "Cramer's V (bias-corrected) = 0.33" lost its value
     under a first row's "phi = 0.54"), no index. The p-values are formatted, not turned into text, so that a click on
     their header still sorts them by value. A Styler draws at most pandas' "styler.render.max_elements" cells (262,144
@@ -797,6 +805,9 @@ def scan_table(shown: pd.DataFrame) -> None:
         column_config={
             **({} if styled else plain),
             "Dependency Type": st.column_config.TextColumn("Way", help=WAY_HELP),
+            UNDER: st.column_config.TextColumn(
+                "Adjusted p < 0.05" if "P-Value (Adj)" in on_screen.columns else "p < 0.05"
+            ),
             "Test Used": st.column_config.TextColumn("Test Used", width="medium"),
             "Effect": st.column_config.TextColumn("Effect", width=250),
             "Direction": st.column_config.TextColumn("Direction", width="large"),
@@ -808,7 +819,7 @@ def scan_table(shown: pd.DataFrame) -> None:
                     "rows where the predictor is recorded."
                 ),
             ),
-            "n_observed": st.column_config.NumberColumn(
+            "n_recorded": st.column_config.NumberColumn(
                 "Rows, target recorded",
                 format="%d",
                 help="Of the rows the test compares, those where the target is recorded.",
@@ -860,7 +871,7 @@ def _single_variable(
     st.info(sentence)
     st.caption(note)
     # one target, value tests only: the columns that say the same on every row are left out
-    scan_table(shown.drop(columns=["Target Variable", "Dependency Type", "Compared"]))
+    scan_table(shown.drop(columns=["Target Variable", "Dependency Type", "Correction", "Compared"]))
     # the list after the table's reading: between them, once opened, its rows pushed the reading down
     _smallest(df, read, shown, target, correction)
     tests_not_run(clauses, one_target=True)
@@ -871,9 +882,8 @@ def _smallest(df: pd.DataFrame, read: dict, shown: pd.DataFrame, target, correct
     Under the one-variable table, when its smallest p-value is under 0.05: the variable that gave it, and its values
     where the target is missing and where it is recorded, drawn or as a table of shares.
     """
-    flag = "p < 0.05" if correction == "None" else "Adjusted p < 0.05"
     top = shown.iloc[0]
-    if top[flag] != "Yes":
+    if top[UNDER] != "Yes":
         return
     variable = top["Predictor Variable"]
     which = "smallest p-value" if correction == "None" else "smallest adjusted p-value"

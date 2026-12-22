@@ -66,7 +66,12 @@ Analyzes missing values and helps diagnose the mechanism of missingness (MCAR, M
   is asked for) under 0.05, the note says that this is no proof of MCAR: with few gaps the tests have little power,
   and a dependence on the unobserved values cannot be tested. On screen, the table reads in the order of a row: the
   two variables and the way (*Values* or *Missingness*), the p-values, the effect and its direction, then the test
-  and the counts of rows. The downloaded file keeps every column, with the engine's names, in the engine's order.
+  and the counts of rows. The downloaded file is read alone: every row says in full what was compared and by which
+  test, whether its p-value (adjusted, unless no correction was asked for) is under 0.05, and which correction was
+  made over how many tests. A p-value of 0.05 is not under 0.05: one that is 0.05 on paper can stand in the file as
+  0.049999999999999996, as the computer's arithmetic gives it, and reads "No" too. `n_missing` and `n_recorded`
+  count the rows a test compares: those where the target is missing, and those where it is recorded (for a test of
+  values, among the rows where the other variable is recorded).
 
   A text variable of thousands of different values, such as a postcode, is slow to test: up to 9,999 random tables
   are drawn for each target, and the more values, the longer each table. When the sparse tables of a run could

@@ -911,8 +911,8 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   downloaded file still gives the number as it was computed. On the tutorial cohort no count changes.
 - **The table on screen reads in the order of a row**: the two variables and the way ("Values" or "Missingness", as
   the introduction names them), the p-values, the effect and its direction, then the test and the counts of rows. On
-  a laptop's screen, the effect was cut and the direction was out of sight. The downloaded file keeps every column,
-  with the engine's names, in the engine's order.
+  a laptop's screen, the effect was cut and the direction was out of sight. The downloaded file keeps every column, in
+  the engine's order.
 - **A Mann-Whitney row gives the side of the ranks**, with the rank-biserial r. It gave the side of the means and
   Cohen's d, which can point the other way (a row read "higher mean" where r = -0.71).
 - **A test without a p-value is named as not tested.** It was counted as p = 1, so a correction counted one test
@@ -934,9 +934,9 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   in one table, whichever of the two is the target. When both were targets and predictors, that table was tested in
   each order, listed twice and counted twice in the correction: Bonferroni and Holm were more severe than the tests
   run, and the pair weighed twice in Benjamini-Hochberg's ranks. Each pair is now tested once, in the first order
-  met (the targets in the order given, then the predictors), and its row reads as before ("height_cm missing vs
-  bmi_kg_m2 missing"). The value tests do not change: the values of one variable where the other is missing, and
-  the reverse, are two questions.
+  met (the targets in the order given, then the predictors), and its row says what it compares ("whether height_cm
+  is missing: rows with bmi_kg_m2 missing vs recorded"). The value tests do not change: the values of one variable
+  where the other is missing, and the reverse, are two questions.
 - On the tutorial cohort with the page's defaults (its first 20 columns as predictors, Benjamini-Hochberg): 175
   tests instead of 178; 9 adjusted p-values under 0.05 instead of 10, the tenth being the second copy of a pair; no
   other result changes side of 0.05, and the adjusted p-values move by 0.008 at most.
@@ -1091,7 +1091,8 @@ here, with what the reviews of the correction found; the others are on file for 
 - **The missing-data scan says "adjusted" only when it adjusted, and concludes nothing on a row.** Its sentence
   read "Found N significant dependencies (Adjusted p < 0.05)" whatever the correction chosen, "None" included.
   Without a correction it now says so, and how many tests fall under 0.05 by chance alone. The table's column
-  reads "Adjusted p < 0.05" or "p < 0.05", and its last column, "Compared", says what a row tests: "Conclusion"
+  reads "Adjusted p < 0.05" or "p < 0.05". In the downloaded file, a column says on each row which correction was
+  made over how many tests, and the last one, "Compared", says what the row tests: "Conclusion"
   stated a difference on every row, whatever its p-value, and so did "Direction" for a categorical variable
   ("distribution of site differs when ldl is missing", at p = 0.58), which is now empty there. For a numeric
   variable "Direction" says which of the two means is the higher ("higher mean of age in the rows where ldl is
@@ -1126,9 +1127,12 @@ A script that reads one of these files by its column names needs the new names.
   "p < 0.05 (Lilliefors)".
 - *Analyze > Z-Score & Reference*, `z_score_summary.xlsx`: "n Abnormal (|Z|>2)" is "n with |Z| > 2", and
   "% Abnormal" is "% with |Z| > 2".
-- *Validate*, `missingness_dependencies.csv`: "Conclusion" is "Compared"; "Significant" is "Adjusted p < 0.05",
-  or "p < 0.05" when no correction was chosen. Two columns change place: "P-Value (Adj)" is the sixth (it was the
-  eleventh), and the column that says whether it is under 0.05 follows it (it was the last). "Direction" reads
+- *Validate*, `missingness_dependencies.csv`: "Conclusion" is "Compared"; "Significant" is "Under 0.05" (Yes or No as
+  before, for the adjusted p-value, or for the p-value when no correction was chosen); and "n_observed" is
+  "n_recorded". On a row of two variables' gaps, "n_missing" and "n_recorded" now count the target's rows (they
+  counted the other variable's). A new column, "Correction", says which correction was made over how many tests
+  ("Benjamini-Hochberg over 167 tests", or "None (167 tests)"). Two columns change place: "P-Value (Adj)" is the
+  sixth (it was the eleventh), and "Under 0.05" follows it (it was the last), then "Correction". "Direction" reads
   "higher mean of age in the rows where ldl is missing" (it read "higher age when ldl is missing"), is empty for
   a categorical variable, and for the gaps of two variables gives the number expected beside the rows missing
   both.
@@ -1144,7 +1148,8 @@ A script that reads one of these files by its column names needs the new names.
   `ui.guidance.analysis.power_prefill`; `app_pages.group_figures.pairs_of_the_result`;
   `explore.quality_score.OUTLIER_FREE` and `shown_band`; `enrich.transformation_logic.transformation_label`.
 - `utils.epidemiology_utils.ANCOVADiagnosticsResult`: the three flags are `bool | None`, None when their test was
-  not run or gave no p-value. `biostats.missing`: the scan's column "Conclusion" is "Compared".
+  not run or gave no p-value. `biostats.missing`: the scan's columns "Conclusion" and "n_observed" are "Compared"
+  and "n_recorded".
 - `tests/test_statistical_claims.py` reads every text the code can show, and the chapters the Handbook page
   renders, and refuses the wordings removed here; a wording that still stands in the texts on file has a ceiling,
   which only falls. The session keys written without a declaration fall from 52 to 31: every key the Power tab's

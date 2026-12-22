@@ -123,7 +123,7 @@ def test_dates_held_as_text_are_not_read_here() -> None:
     result = scan_missingness_dependencies(as_text, targets=["lab"], correction="none")
     assert result.table.empty and result.n_tests == 0
     [left] = result.not_tested
-    assert (left.predictor, left.reason, left.distinct, left.recorded) == (
+    assert (left.predictor, left.reason, left.distinct, left.n_values) == (
         "visit",
         "identifier",
         400,
@@ -164,7 +164,7 @@ def test_a_value_that_is_not_a_date_is_missing_for_the_value_tests_only() -> Non
         df.drop(columns="visit"), targets=["lab"], correction="none", dates={"visit_text": dates}
     )
     row = _row(result, "visit_text")
-    assert row["n_missing"] + row["n_observed"] == 180
+    assert row["n_missing"] + row["n_recorded"] == 180
     # the column has no gap of its own: no test of its gaps with the target's
     assert not (result.table["Dependency Type"] == GAPS).any()
 
@@ -185,7 +185,7 @@ def test_an_identifier_is_not_tested_and_is_named() -> None:
         VALUES,
         "identifier",
     )
-    assert (left.distinct, left.recorded) == (300, 310) and result.n_skipped == 1
+    assert (left.distinct, left.n_values) == (300, 310) and result.n_skipped == 1
 
 
 def test_an_identifier_is_more_different_values_than_half_the_recorded_ones() -> None:
@@ -1177,7 +1177,7 @@ def test_a_variable_of_one_value_is_not_tested() -> None:
     assert result.n_tests == 1 and list(result.table["Predictor Variable"]) == ["x"]
     assert result.table["P-Value (Adj)"].iloc[0] == result.table["P-Value"].iloc[0]
     [left] = result.not_tested
-    assert (left.predictor, left.reason, left.recorded) == ("constant", "single_value", 200)
+    assert (left.predictor, left.reason, left.n_values) == ("constant", "single_value", 200)
     # as text too
     text = df.assign(constant="same")
     assert [n.reason for n in scan_missingness_dependencies(text, targets=["lab"]).not_tested] == [
@@ -1198,7 +1198,7 @@ def test_a_test_without_a_p_value_or_that_fails_is_named_by_its_kind(
     result = scan_missingness_dependencies(df, targets=["lab"])
     assert result.n_tests == 0 and result.table.empty
     [left] = result.not_tested
-    assert (left.reason, left.n_missing, left.n_observed) == ("no_p_value", 30, 70)
+    assert (left.reason, left.n_missing, left.n_recorded) == ("no_p_value", 30, 70)
 
     def fails(*args):
         raise ZeroDivisionError("a message that may hold a value: 41.3")
@@ -1261,7 +1261,7 @@ def test_a_row_of_two_variables_gaps_counts_the_targets_groups() -> None:
     )
     table = scan_missingness_dependencies(df, targets=["a"], predictors=["b"]).table
     together = table[table["Dependency Type"] == GAPS].iloc[0]
-    assert (together["n_missing"], together["n_observed"]) == (30, 170)
+    assert (together["n_missing"], together["n_recorded"]) == (30, 170)
     assert together["Direction"] == "20 rows missing both (7.5 expected if unrelated)"
 
 

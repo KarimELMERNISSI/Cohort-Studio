@@ -96,7 +96,7 @@ class TestMissingnessScan:
         assert best["Predictor Variable"] == "x1" and best["Significant"]
         assert (result.table["P-Value (Adj)"] >= result.table["P-Value"]).all()
         assert result.n_significant >= 1
-        assert best["Compared"] == "x1: rows with lab missing vs observed"
+        assert best["Compared"] == "x1: rows with lab missing vs recorded"
 
     def test_a_row_says_what_it_compares_and_concludes_nothing(self, mar_df: pd.DataFrame) -> None:
         """Every test is listed, whatever its p-value: the column once read "Values of x7 differ between rows where
@@ -114,7 +114,9 @@ class TestMissingnessScan:
             for words in ("differ", "is associated", "depends"):
                 assert not table[column].str.contains(words).any(), (column, words)
         together = table[table["Dependency Type"] == "Missingness co-occurrence"]
-        assert list(together["Compared"]) == ["x2 missing vs lab missing"]
+        assert list(together["Compared"]) == [
+            "whether x2 is missing: rows with lab missing vs recorded"
+        ]
         values = table[table["Dependency Type"] == "Value association"].set_index(
             "Predictor Variable"
         )
@@ -135,7 +137,9 @@ class TestMissingnessScan:
         table = scan_missingness_dependencies(df, targets=["assay_a"], correction="none").table
         assert list(table["Dependency Type"]) == ["Missingness co-occurrence"]
         row = table.iloc[0]
-        assert row["Compared"] == "assay_b missing vs assay_a missing"
+        assert (
+            row["Compared"] == "whether assay_b is missing: rows with assay_a missing vs recorded"
+        )
         assert row["Direction"] == "0 rows missing both (48.0 expected if unrelated)"
         assert row["Effect"] == "phi = 1.00" and row["P-Value"] < 0.001
         assert "same rows" not in row["Compared"] + row["Direction"]
@@ -166,7 +170,9 @@ class TestMissingnessScan:
         ]
         together = table[table["Dependency Type"] == "Missingness co-occurrence"]
         # the first order met keeps the row: the targets in the order given, then the predictors
-        assert list(together["Compared"]) == ["b missing vs a missing"]
+        assert list(together["Compared"]) == [
+            "whether b is missing: rows with a missing vs recorded"
+        ]
         assert together.iloc[0]["Direction"] == "20 rows missing both (10.0 expected if unrelated)"
         assert together.iloc[0]["P-Value"] < 0.001
         # the other order is the same table, transposed: the same p-value (the chi-square's four terms summed in

@@ -50,7 +50,7 @@ COLUMNS = [
     "Effect",
     "Direction",
     "n_missing",
-    "n_observed",
+    "n_recorded",
     "Compared",
 ]
 
@@ -160,11 +160,11 @@ class NotTested:
     predictor: str
     dependency: str  # VALUES or GAPS
     reason: Reason
-    recorded: int = 0  # the predictor's recorded values (few_recorded, single_value, identifier)
+    n_values: int = 0  # the predictor's recorded values (few_recorded, single_value, identifier)
     distinct: int = 0  # their distinct values (identifier)
     # the rows compared where the target is missing, and where it is recorded (small_group, no_p_value)
     n_missing: int = 0
-    n_observed: int = 0
+    n_recorded: int = 0
     error: str = ""  # the kind of the exception (error)
 
     def __post_init__(self) -> None:
@@ -463,23 +463,23 @@ def _value_left_out(
     (:func:`drawn_tables`), in this order, the predictor's own properties first (the page can then say "with every
     target"). ``groups``: True where the target is missing, among the rows where the predictor is recorded.
     """
-    n_recorded = len(about.values)
-    n_missing, n_observed = int(groups.sum()), int((~groups).sum())
-    if n_recorded < MIN_OBSERVED:
-        return NotTested(target, pred, VALUES, "few_recorded", n_recorded)
+    recorded = len(about.values)
+    n_missing, n_recorded = int(groups.sum()), int((~groups).sum())
+    if recorded < MIN_OBSERVED:
+        return NotTested(target, pred, VALUES, "few_recorded", recorded)
     if about.distinct == 1:
-        return NotTested(target, pred, VALUES, "single_value", n_recorded)
-    if about.kind == "text" and about.distinct > IDENTIFIER_SHARE * n_recorded:
-        return NotTested(target, pred, VALUES, "identifier", n_recorded, about.distinct)
-    if n_missing < MIN_GROUP or n_observed < MIN_GROUP:
+        return NotTested(target, pred, VALUES, "single_value", recorded)
+    if about.kind == "text" and about.distinct > IDENTIFIER_SHARE * recorded:
+        return NotTested(target, pred, VALUES, "identifier", recorded, about.distinct)
+    if n_missing < MIN_GROUP or n_recorded < MIN_GROUP:
         return NotTested(
             target,
             pred,
             VALUES,
             "small_group",
-            n_recorded,
+            recorded,
             n_missing=n_missing,
-            n_observed=n_observed,
+            n_recorded=n_recorded,
         )
     return None
 
@@ -642,9 +642,8 @@ def scan_missingness_dependencies(
             if pred not in described:
                 described[pred] = _predictor(read.get(pred, df[pred]), pred in numeric)
             about = described[pred]
-            n_recorded = len(about.values)
             groups = t_missing.to_numpy()[about.recorded]  # True where the target is missing
-            n_missing, n_observed = int(groups.sum()), int((~groups).sum())
+            n_missing, n_recorded = int(groups.sum()), int((~groups).sum())
             left_out = _value_left_out(target, pred, about, groups)
             if left_out is not None:
                 not_tested.append(left_out)
@@ -690,9 +689,9 @@ def scan_missingness_dependencies(
                                 pred,
                                 VALUES,
                                 "no_p_value",
-                                n_recorded,
+                                len(about.values),
                                 n_missing=n_missing,
-                                n_observed=n_observed,
+                                n_recorded=n_recorded,
                             )
                         )
                     else:
@@ -706,9 +705,9 @@ def scan_missingness_dependencies(
                                 "Effect": effect_text,
                                 "Direction": direction,
                                 "n_missing": n_missing,
-                                "n_observed": n_observed,
+                                "n_recorded": n_recorded,
                                 # what the row tests, not what it found: every test is listed, whatever its p-value
-                                "Compared": f"{pred}: rows with {target} missing vs observed",
+                                "Compared": f"{pred}: rows with {target} missing vs recorded",
                             }
                         )
 
@@ -740,7 +739,7 @@ def scan_missingness_dependencies(
                             GAPS,
                             "no_p_value",
                             n_missing=gaps,
-                            n_observed=len(df) - gaps,
+                            n_recorded=len(df) - gaps,
                         )
                     )
                     continue
@@ -757,12 +756,16 @@ def scan_missingness_dependencies(
                         "Test Used": test_name,
                         "P-Value": float(p),
                         "Effect": effect_text,
-                        "Direction": f"{both} rows missing both ({expected_both:.1f} expected if unrelated)",
+                        "Direction": (
+                            f"{both} row{'' if both == 1 else 's'} missing both ({expected_both:.1f} expected if "
+                            "unrelated)"
+                        ),
                         # the two groups the test compares, as on a value row: the target's (they were the
                         # predictor's, so the order kept decided whose counts showed)
                         "n_missing": gaps,
-                        "n_observed": len(df) - gaps,
-                        "Compared": f"{pred} missing vs {target} missing",
+                        "n_recorded": len(df) - gaps,
+                        # one table of the two gaps: "b missing vs a missing" read as two groups of rows
+                        "Compared": f"whether {pred} is missing: rows with {target} missing vs recorded",
                     }
                 )
     if progress_callback:
