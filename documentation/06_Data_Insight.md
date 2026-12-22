@@ -43,6 +43,8 @@ The new taxonomy opens once its generation has ended. A click, or opening anothe
 
 If your document library was not searched, a line above the tabs says so (see *When your document library was not searched*, below).
 
+Starting the AI engine again, with other documents, another chat model or another provider, changes nothing on this page: the open taxonomy, the enrichment proposals and the concept suggestions stay as they were drawn. They can hold what was read in a document you have deselected since, and a request that uses them sends it to the engine that now runs: **Enrich Taxonomy**, the tools of the **Refinement** tab, and **AI Variable Suggestions** on Data > Enrich with *Use Variable Taxonomy* ticked. To draw them again, click **New Taxonomy**, **Enrich Taxonomy** or **Generate Concept Suggestions**.
+
 In the **Overview** tab, the column **Clinical usage** reads "yes" for a variable that has a note on its clinical usage (shown in **Variable Details**), and "no" otherwise.
 
 ---

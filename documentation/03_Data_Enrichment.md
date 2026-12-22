@@ -331,6 +331,10 @@ every one of them. Generate them again; if the line comes back, ask a CohortStud
 names the error (under Docker, what `docker compose logs cohortstudio` shows; started with `streamlit run`, the
 terminal where it runs).
 
+Starting the AI engine again, with other documents or another chat model, does not redraw the suggestions: they
+stay on the page until the data change or you generate others. **Find Proxy** sends the engine that now runs the
+name of the missing variable, and **Find Alternative Formula** that name and the suggestion's title.
+
 ### Transformation Types
 
 #### Dimensionality Reduction
