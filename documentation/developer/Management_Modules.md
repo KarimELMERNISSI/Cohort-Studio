@@ -89,7 +89,7 @@ the cloud providers, and an Ollama or a Qdrant server outside this machine and t
 user's confirmation._
 
 **Imports**:
-`__future__.annotations`, `ipaddress`, `logging`, `math`, `os`, `re`, `socket`, `collections.abc.Iterable`, `collections.abc.Mapping`, `typing.Any`, `urllib.parse.urlparse`, `pandas`, `core.workspace.file_name_of`, `enrich.recode.free_text`, `enrich.recode.level_counts`, `manage.rag.providers.AI_PROVIDERS`, `manage.rag.providers.declared`
+`__future__.annotations`, `logging`, `math`, `os`, `re`, `collections.abc.Iterable`, `collections.abc.Mapping`, `typing.Any`, `pandas`, `core.workspace.file_name_of`, `enrich.recode.free_text`, `enrich.recode.level_counts`, `manage.rag.providers.AI_PROVIDERS`, `manage.rag.providers.declared`, `manage.server_addresses.host_of`, `manage.server_addresses.on_this_machine`, `manage.server_addresses.outside_private_network`
 
 ### def `_frequent_values` (ai_payload.py)
 
@@ -242,42 +242,6 @@ by MIN_COUNT rows or more, since a rarer one can single out a participant. Rows,
 one person's visits counts each visit, which the preview says. A to Z, so that their order says nothing of their
 counts; with how many were held back. No count is ever sent. Never free text, mostly rare values or an
 identifier (``enrich.recode.free_text``): nothing.
-
-### def `host_of` (ai_payload.py)
-
-- **Arguments**: `url: ComplexType`
-
-- **Returns**: `str`
-
-The host of a service address ("" when there is none), as an HTTP client reads it: a backslash counts as a
-slash, so a name and an "@" before it cannot hide the host the client connects to.
-
-### def `_numeric_address` (ai_payload.py)
-
-- **Arguments**: `host: str`
-
-- **Returns**: `ComplexType`
-
-The address a numeric host stands for, as the system's resolver reads it without a lookup (134744072 and
-0x08.0x08.0x08.0x08 are 8.8.8.8), or None for a name.
-
-### def `on_this_machine` (ai_payload.py)
-
-- **Arguments**: `url: ComplexType`
-
-- **Returns**: `bool`
-
-No description available.
-
-### def `outside_private_network` (ai_payload.py)
-
-- **Arguments**: `url: ComplexType`
-
-- **Returns**: `bool`
-
-Whether an address may be anywhere: neither this machine nor a private network (the private and link-local
-address ranges, a single-label name such as a Docker service, a .local, .lan or .internal name). Data sent
-there may leave the user's organisation.
 
 ### def `recipient` (ai_payload.py)
 
@@ -6231,10 +6195,13 @@ Each file holds the addresses added, the account that added each one and when, a
 user sees: no "@" nor "://", and no two alike); it is read whole and written whole,
 atomically, under a lock. A missing, unreadable or oversized file, or an entry that is not an address, adds nothing:
 the deployment's addresses are still offered. Who added, renamed or removed an address is logged too (never a name's
-text), since the file forgets an address once removed. The file outlives a deleted account: it is one of the server's stores of account names._
+text), since the file forgets an address once removed. The file outlives a deleted account: it is one of the server's stores of account names.
+
+The module also says where any address is: on this machine (:func:`on_this_machine`), on the private network, or anywhere
+(:func:`outside_private_network`). It loads no AI package, so the sign-in and the command line may ask it._
 
 **Imports**:
-`__future__.annotations`, `json`, `logging`, `collections.abc.Callable`, `dataclasses.asdict`, `dataclasses.dataclass`, `dataclasses.replace`, `datetime.UTC`, `datetime.datetime`, `pathlib.Path`, `core.workspace.UserScope`, `core.workspace.data_root`, `core.workspace.path_lock`, `core.workspace.write_atomic`, `utils.logging_config.single_line`, `utils.settings.get_settings`, `utils.settings.server_address`
+`__future__.annotations`, `ipaddress`, `json`, `logging`, `socket`, `collections.abc.Callable`, `dataclasses.asdict`, `dataclasses.dataclass`, `dataclasses.replace`, `datetime.UTC`, `datetime.datetime`, `pathlib.Path`, `urllib.parse.urlparse`, `core.workspace.UserScope`, `core.workspace.data_root`, `core.workspace.path_lock`, `core.workspace.write_atomic`, `utils.logging_config.single_line`, `utils.settings.get_settings`, `utils.settings.server_address`
 
 ### class `NotAllowed` (server_addresses.py)
 
@@ -6350,6 +6317,42 @@ No description available.
 - **Returns**: `list[str]`
 
 No description available.
+
+### def `host_of` (server_addresses.py)
+
+- **Arguments**: `url: ComplexType`
+
+- **Returns**: `str`
+
+The host of a service address ("" when there is none), as an HTTP client reads it: a backslash counts as a
+slash, so a name and an "@" before it cannot hide the host the client connects to.
+
+### def `_numeric_address` (server_addresses.py)
+
+- **Arguments**: `host: str`
+
+- **Returns**: `ComplexType`
+
+The address a numeric host stands for, as the system's resolver reads it without a lookup (134744072 and
+0x08.0x08.0x08.0x08 are 8.8.8.8), or None for a name.
+
+### def `on_this_machine` (server_addresses.py)
+
+- **Arguments**: `url: ComplexType`
+
+- **Returns**: `bool`
+
+No description available.
+
+### def `outside_private_network` (server_addresses.py)
+
+- **Arguments**: `url: ComplexType`
+
+- **Returns**: `bool`
+
+Whether an address may be anywhere: neither this machine nor a private network (the private and link-local
+address ranges, a single-label name such as a Docker service, a .local, .lan or .internal name). Data sent
+there may leave the user's organisation.
 
 ---
 
