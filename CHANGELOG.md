@@ -6,6 +6,23 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### Dependency updates: pandas 3.1.2, pypdf 7.2.0, LanceDB 0.42.1 and six others
+
+- Updated in `uv.lock`, as Dependabot proposed: pandas 3.1.2 and pydantic-settings 2.16.4; for the AI engine's
+  document library, pypdf 7.2.0, which reads the PDF documents, langchain-text-splitters 1.2.0, which cuts them into
+  passages, and lancedb 0.42.1, which indexes them; for the AI connectors, openai 3.65.0, anthropic 2.17.0,
+  langchain-core 1.9.1 and httpx 0.29.0. No package joins or leaves the lock, and no licence changes.
+- **No index has to be built again.** On 22 pages made for the comparison, the versions before and after read the same
+  text and cut it into the same passages, and each version of LanceDB reads and adds to an index the other wrote,
+  with the same answers.
+- **A damaged PDF of more than 75 MB is no longer read.** When a file's table of objects is broken, pypdf builds it
+  again from the whole file; it now refuses to do so above that size, against files made to exhaust a server. The
+  document is left out of the index, as any PDF that cannot be read, and the server's log says so.
+- **An error that Anthropic answers reads more plainly on the page**: "429 Too many tokens. (path: /v1/messages, type:
+  rate_limit_error)", where the whole reply stood as Python writes it. A connection that fails names its address.
+- No known vulnerability in these nine (pip-audit, with the databases of PyPI and OSV). Three other locked packages have
+  one, with no corrected version yet: `orjson`, `lightgbm` and Pillow.
+
 ### AI quality: the last evaluation comes first
 
 - On Admin > AI quality, the table of **Evaluation Details** and its **Detailed View** list the evaluations

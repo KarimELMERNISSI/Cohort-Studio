@@ -68,7 +68,7 @@ The graph connector (`graph/`) keeps the engine swappable; see `documentation/de
 | numpy | 2.5.5 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 |
 | openpyxl | 3.1.5 | MIT |
 | packaging | 26.3 | Apache-2.0 OR BSD-2-Clause |
-| pandas | 3.1.1 | BSD-3-Clause |
+| pandas | 3.1.2 | BSD-3-Clause |
 | patsy | 1.0.3 | BSD |
 | pillow | 13.0.0 | MIT-CMU |
 | plotly | 7.1.0 | MIT |
@@ -77,7 +77,7 @@ The graph connector (`graph/`) keeps the engine swappable; see `documentation/de
 | pycryptodomex | 3.24.2 | BSD-2-Clause AND public domain |
 | pydantic | 2.14.4 | MIT |
 | pydantic-core | 2.50.5 | MIT |
-| pydantic-settings | 2.16.3 | MIT |
+| pydantic-settings | 2.16.4 | MIT |
 | pydeck | 0.9.3 | Apache License 2.0 |
 | pyparsing | 3.3.3 | MIT |
 | python-dateutil | 2.9.0.post0 | Apache / BSD |
@@ -114,7 +114,7 @@ The graph connector (`graph/`) keeps the engine swappable; see `documentation/de
 
 | Package | Version | Licence |
 | :--- | :--- | :--- |
-| anthropic | 2.12.0 | Apache |
+| anthropic | 2.17.0 | Apache |
 | cffi | 2.1.1 | MIT-0 |
 | cryptography | 50.0.2 | Apache-2.0 OR BSD-3-Clause |
 | deprecation | 2.1.0 | Apache |
@@ -127,7 +127,7 @@ The graph connector (`graph/`) keeps the engine swappable; see `documentation/de
 | hpack | 4.2.0 | MIT |
 | httpcore | 1.0.9 | BSD-3-Clause |
 | httpcore2 | 2.13.1 | BSD-3-Clause |
-| httpx | 0.28.1 | BSD |
+| httpx | 0.29.0 | BSD-3-Clause |
 | httpx2 | 2.13.1 | BSD-3-Clause |
 | hyperframe | 6.1.0 | MIT |
 | jiter | 0.17.0 | MIT |
@@ -135,19 +135,19 @@ The graph connector (`graph/`) keeps the engine swappable; see `documentation/de
 | jsonpointer | 3.2.1 | BSD |
 | lance-namespace | 0.13.0 | Apache-2.0 |
 | lance-namespace-urllib3-client | 0.13.0 | Apache-2.0 |
-| lancedb | 0.41.0 | Apache |
-| langchain-core | 1.8.4 | MIT |
+| lancedb | 0.42.1 | Apache |
+| langchain-core | 1.9.1 | MIT |
 | langchain-protocol | 0.0.22 | MIT |
-| langchain-text-splitters | 1.1.3 | MIT |
+| langchain-text-splitters | 1.2.0 | MIT |
 | langsmith | 0.14.12 | MIT |
-| openai | 3.57.0 | Apache-2.0 |
+| openai | 3.65.0 | Apache-2.0 |
 | opentelemetry-api | 1.45.2 | Apache-2.0 |
 | orjson | 3.13.0 | MPL-2.0 AND (Apache-2.0 OR MIT) |
 | portalocker | 3.2.0 | BSD-3-Clause |
 | pyasn1 | 0.6.5 | BSD-2-Clause |
 | pyasn1-modules | 0.4.2 | BSD |
 | pycparser | 3.11 | BSD-3-Clause |
-| pypdf | 7.1.1 | BSD-3-Clause |
+| pypdf | 7.2.0 | BSD-3-Clause |
 | pywin32 | 312 | PSF |
 | qdrant-client | 1.20.0 | Apache |
 | requests-toolbelt | 1.0.0 | Apache |
