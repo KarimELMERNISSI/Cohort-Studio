@@ -3214,7 +3214,7 @@ open-source models (Llama 3.2, Mistral, DeepSeek, Qwen) and local embeddings
 (Nomic Embed Text, BGE-M3, etc.) via Ollama REST API._
 
 **Imports**:
-`logging`, `typing.Any`, `httpx`, `langchain_core.callbacks.manager.CallbackManagerForLLMRun`, `langchain_core.messages.AIMessage`, `langchain_core.messages.BaseMessage`, `langchain_core.messages.HumanMessage`, `langchain_core.messages.SystemMessage`, `langchain_core.outputs.ChatGeneration`, `langchain_core.outputs.ChatResult`, `utils.logging_config.exception_said`, `utils.logging_config.redact_secrets`, `utils.logging_config.status_said`, `base.BaseEmbeddingConnector`, `base.BaseLLMConnector`
+`logging`, `typing.Any`, `httpx`, `langchain_core.callbacks.manager.CallbackManagerForLLMRun`, `langchain_core.messages.AIMessage`, `langchain_core.messages.BaseMessage`, `langchain_core.messages.HumanMessage`, `langchain_core.messages.SystemMessage`, `langchain_core.outputs.ChatGeneration`, `langchain_core.outputs.ChatResult`, `manage.server_addresses.straight_to`, `utils.logging_config.exception_said`, `utils.logging_config.redact_secrets`, `utils.logging_config.status_said`, `base.BaseEmbeddingConnector`, `base.BaseLLMConnector`
 
 ### class `OllamaChatConnector` (ollama.py)
 
@@ -3272,7 +3272,7 @@ An older Ollama, or a server that cannot be reached, answers nothing: no model i
 route._
 
 **Imports**:
-`__future__.annotations`, `logging`, `typing.Any`
+`__future__.annotations`, `logging`, `typing.Any`, `manage.server_addresses.straight_to`
 
 ### class `NoAnswer` (ollama_server.py)
 
@@ -4357,7 +4357,7 @@ without its server, is kept by name (:func:`unplaced_collections`), and the next
 server that holds it deletes it too._
 
 **Imports**:
-`__future__.annotations`, `gc`, `hashlib`, `json`, `logging`, `re`, `shutil`, `sqlite3`, `ssl`, `threading`, `time`, `uuid`, `collections.abc.Collection`, `contextlib.contextmanager`, `contextlib.suppress`, `pathlib.Path`, `typing.Any`, `urllib.parse.urlparse`, `core.registry.Availability`, `core.workspace.earlier_dirname`, `core.workspace.path_lock`, `core.workspace.write_atomic`, `base.MANIFEST_NAME`, `base.BaseVectorIndex`, `base.ChunkRow`, `base.Hit`, `base.IndexManifest`, `base.VectorEngine`, `base.VectorStoreError`
+`__future__.annotations`, `gc`, `hashlib`, `json`, `logging`, `re`, `shutil`, `sqlite3`, `ssl`, `threading`, `time`, `uuid`, `collections.abc.Collection`, `contextlib.contextmanager`, `contextlib.suppress`, `pathlib.Path`, `typing.Any`, `urllib.parse.urlparse`, `core.registry.Availability`, `core.workspace.earlier_dirname`, `core.workspace.path_lock`, `core.workspace.write_atomic`, `manage.server_addresses.straight_to`, `base.MANIFEST_NAME`, `base.BaseVectorIndex`, `base.ChunkRow`, `base.Hit`, `base.IndexManifest`, `base.VectorEngine`, `base.VectorStoreError`
 
 ### class `QdrantIndex` (qdrant_index.py)
 
@@ -6353,6 +6353,17 @@ No description available.
 Whether an address may be anywhere: neither this machine nor a private network (the private and link-local
 address ranges, a single-label name such as a Docker service, a .local, .lan or .internal name). Data sent
 there may leave the user's organisation.
+
+### def `straight_to` (server_addresses.py)
+
+- **Arguments**: `url: ComplexType`
+
+- **Returns**: `ComplexType`
+
+How an HTTP client reaches the server at an address (httpx's ``mounts``). On this machine or the private network:
+straight, whatever proxy the environment names (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY). The Data sharing card then says
+that the server alone receives the prompts and the documents, or that they stay on this one, and asks no
+confirmation: a proxy would receive them too. Elsewhere: as the deployment says (None).
 
 ---
 
