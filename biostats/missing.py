@@ -562,6 +562,16 @@ def _drawn_levels(
     return found
 
 
+def _under(p: np.ndarray, alpha: float) -> np.ndarray:
+    """
+    Which p-values are under the level, as the page says it. statsmodels rejects at the level too, and a p-value can
+    be the level itself: 0.0001, the least a drawn table gives, over 500 tests by Bonferroni. The arithmetic often
+    gives it a hair under (0.049999999999999996 for 0.0025 over 20 tests by Benjamini-Hochberg, and for a Fisher's
+    exact p of 1 in 20): within the rounding of a float, it is the level.
+    """
+    return p < alpha * (1 - 1e-12)
+
+
 def scan_missingness_dependencies(
     df: pd.DataFrame,
     targets: list[str] | None = None,
@@ -769,11 +779,11 @@ def scan_missingness_dependencies(
     # every one a number: a test without one is not tested
     p_raw = table_out["P-Value"].to_numpy(dtype=float)
     if method == "none":
-        p_adj, reject = p_raw.copy(), p_raw < alpha
+        p_adj = p_raw.copy()
     else:
-        reject, p_adj, _, _ = multipletests(p_raw, alpha=alpha, method=method)
+        _, p_adj, _, _ = multipletests(p_raw, alpha=alpha, method=method)
     table_out["P-Value (Adj)"] = p_adj
-    table_out["Significant"] = reject.astype(bool)
+    table_out["Significant"] = _under(p_adj, alpha)
     table_out = table_out[COLUMNS].sort_values(["P-Value (Adj)", "P-Value"]).reset_index(drop=True)
     return ScanResult(
         table_out,

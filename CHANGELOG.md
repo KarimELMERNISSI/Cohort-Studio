@@ -905,6 +905,10 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 - **p-values are written as elsewhere in the application** ("< 0.001" where the table read "0.0000"); the
   downloaded file keeps them unrounded. A table of more than about 21,800 tests, which stopped the page with an error
   before its download, gives them to three significant figures.
+- **A p-value of 0.05 is no longer counted as under 0.05.** A p-value can be 0.05 itself, once adjusted (0.0025 over
+  20 tests) or as Fisher's exact test gives it, and the computer's arithmetic often makes it a hair less,
+  0.049999999999999996: its row read "0.0500" and "Yes", and was counted among those under 0.05. It now reads "No"; the
+  downloaded file still gives the number as it was computed. On the tutorial cohort no count changes.
 - **The table on screen reads in the order of a row**: the two variables and the way ("Values" or "Missingness", as
   the introduction names them), the p-values, the effect and its direction, then the test and the counts of rows. On
   a laptop's screen, the effect was cut and the direction was out of sight. The downloaded file keeps every column,

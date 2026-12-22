@@ -1209,6 +1209,47 @@ def test_a_test_without_a_p_value_or_that_fails_is_named_by_its_kind(
     assert "41.3" not in repr(left)
 
 
+@pytest.mark.parametrize("method", ["none", "bonferroni", "holm", "fdr_bh"])
+def test_a_p_value_of_005_is_not_under_005(monkeypatch: pytest.MonkeyPatch, method: str) -> None:
+    """
+    The least p-value of 20 tests, 0.0025, is 0.05 once adjusted, by each method: statsmodels rejects there, so the
+    page read "0.0500" and "Yes", and counted the row among those under 0.05. Benjamini-Hochberg's arithmetic gives
+    0.049999999999999996, which is 0.05 too. A p-value under it by one table of 10,000 is under it.
+    """
+    rng = np.random.default_rng(12)
+    frame = pd.DataFrame({f"x{i}": rng.normal(size=100) for i in range(20)})
+    frame["lab"] = np.where(np.arange(100) < 30, np.nan, 1.0)
+    at_the_level = 0.05 if method == "none" else 0.0025
+    for least, under in ((at_the_level, 0), (at_the_level - 0.0001, 1)):
+        given = iter([least] + [0.9] * 19)
+        monkeypatch.setattr(
+            "biostats.missing._numeric_test",
+            lambda *args, given=given: ("Welch's t-test", next(given)),
+        )
+        result = scan_missingness_dependencies(frame, targets=["lab"], correction=method)
+        assert result.n_tests == 20 and result.n_significant == under, (method, least)
+        assert result.table["Significant"].tolist() == [bool(under)] + [False] * 19
+        if not under:
+            assert result.table["P-Value (Adj)"].iloc[0] == pytest.approx(0.05, rel=1e-12)
+
+
+def test_a_fishers_exact_p_of_one_in_twenty_is_not_under_005() -> None:
+    """a is missing in 5 rows of 100, and b in one of them: 5 in 100, which SciPy gives a hair under 0.05. No
+    correction was asked for, and the row read "Yes"."""
+    index = np.arange(100)
+    df = pd.DataFrame(
+        {
+            "a": np.where(index < 5, np.nan, 1.0 + index),
+            "b": np.where(index == 0, np.nan, 2.0 + index % 7),
+        }
+    )
+    result = scan_missingness_dependencies(df, targets=["a"], predictors=["b"], correction="none")
+    [row] = result.table.to_dict("records")
+    assert row["Test Used"] == "Fisher's exact test"
+    assert row["P-Value"] == pytest.approx(0.05, rel=1e-12)
+    assert not row["Significant"] and result.n_significant == 0
+
+
 def test_a_row_of_two_variables_gaps_counts_the_targets_groups() -> None:
     """a is missing in 30 rows and b in 50: the row compares the 30 rows where a is missing with the 170 others."""
     index = np.arange(200)
