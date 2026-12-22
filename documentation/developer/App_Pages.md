@@ -3385,7 +3385,7 @@ Handles:
 _No module description._
 
 **Imports**:
-`html`, `collections.abc.Callable`, `collections.abc.Iterator`, `contextlib.contextmanager`, `dataclasses.dataclass`, `dataclasses.replace`, `numpy`, `pandas`, `plotly.express`, `plotly.figure_factory`, `plotly.graph_objects`, `scipy.cluster.hierarchy`, `streamlit`, `scipy.spatial.distance.squareform`, `utils.analysis_utils`, `utils.visualization_utils`, `app_pages.validate_dates.detected_dates`, `biostats.missing.GAPS`, `biostats.missing.MIN_GROUP`, `biostats.missing.MIN_OBSERVED`, `biostats.missing.MONTE_CARLO_REACHED`, `biostats.missing.MONTE_CARLO_TABLES`, `biostats.missing.MONTE_CARLO_TEST`, `biostats.missing.VALUES`, `biostats.missing.DrawnTable`, `biostats.missing.NotTested`, `biostats.missing.drawn_tables`, `biostats.missing.scan_missingness_dependencies`, `biostats.outliers.UNIVARIATE_METHODS`, `biostats.outliers.detect_outliers`, `core.criteria.criterion_columns`, `core.registry.as_code`, `explore.data_quality_auditor.CLEAN_AGAIN`, `explore.data_quality_auditor.CLEAN_LINK`, `explore.data_quality_auditor.COPY_KEEPS`, `explore.data_quality_auditor.DERIVED_CATEGORY`, `explore.data_quality_auditor.FORMULA`, `explore.data_quality_auditor.FORMULA_LINK`, `explore.data_quality_auditor.NO_RULE`, `explore.data_quality_auditor.TO_CLEAN`, `explore.quality_score.DEFAULT_WEIGHTS`, `explore.quality_score.DIMENSION_HELP`, `explore.quality_score.DIMENSIONS`, `explore.quality_score.OUTLIER_FREE`, `explore.quality_score.interpretation`, `explore.quality_score.ordered`, `explore.quality_score.points_text`, `explore.quality_score.score_text`, `explore.quality_score.weighted_score`, `ingest.dates.DATE_FORMATS`, `ingest.dates.Detection`, `ingest.dates.read_unasked`, `ingest.dates.recorded`, `ui.nav`, `ui.components.page_link`, `ui.components.criteria.criterion_cards`, `ui.components.levels.CLEAN_WHERE`, `ui.components.text.plain`, `ui.guidance.numbers.p_text`, `ui.progress.mark_step`, `ui.progress.record_quality_check`, `ui.quality_charts.chart_config`, `ui.quality_charts.dimension_color`, `ui.quality_charts.history_figure`, `ui.quality_charts.loss_figure`, `ui.quality_charts.ring_figure`, `ui.state.get_state`
+`html`, `collections.abc.Callable`, `collections.abc.Iterator`, `contextlib.contextmanager`, `dataclasses.dataclass`, `dataclasses.replace`, `datetime.datetime`, `numpy`, `pandas`, `plotly.express`, `plotly.figure_factory`, `plotly.graph_objects`, `scipy.cluster.hierarchy`, `streamlit`, `scipy.spatial.distance.squareform`, `utils.analysis_utils`, `utils.visualization_utils`, `app_pages.validate_dates.detected_dates`, `biostats.missing.GAPS`, `biostats.missing.MIN_GROUP`, `biostats.missing.MIN_OBSERVED`, `biostats.missing.MONTE_CARLO_REACHED`, `biostats.missing.MONTE_CARLO_TABLES`, `biostats.missing.MONTE_CARLO_TEST`, `biostats.missing.VALUES`, `biostats.missing.DrawnTable`, `biostats.missing.NotTested`, `biostats.missing.ScanResult`, `biostats.missing.drawn_tables`, `biostats.missing.scan_missingness_dependencies`, `biostats.missing.with_correction`, `biostats.outliers.UNIVARIATE_METHODS`, `biostats.outliers.detect_outliers`, `core.criteria.criterion_columns`, `core.registry.as_code`, `explore.data_quality_auditor.CLEAN_AGAIN`, `explore.data_quality_auditor.CLEAN_LINK`, `explore.data_quality_auditor.COPY_KEEPS`, `explore.data_quality_auditor.DERIVED_CATEGORY`, `explore.data_quality_auditor.FORMULA`, `explore.data_quality_auditor.FORMULA_LINK`, `explore.data_quality_auditor.NO_RULE`, `explore.data_quality_auditor.TO_CLEAN`, `explore.quality_score.DEFAULT_WEIGHTS`, `explore.quality_score.DIMENSION_HELP`, `explore.quality_score.DIMENSIONS`, `explore.quality_score.OUTLIER_FREE`, `explore.quality_score.interpretation`, `explore.quality_score.ordered`, `explore.quality_score.points_text`, `explore.quality_score.score_text`, `explore.quality_score.weighted_score`, `ingest.dates.DATE_FORMATS`, `ingest.dates.Detection`, `ingest.dates.read_unasked`, `ingest.dates.recorded`, `ui.nav`, `ui.components.page_link`, `ui.components.criteria.criterion_cards`, `ui.components.levels.CLEAN_WHERE`, `ui.components.text.plain`, `ui.guidance.numbers.p_text`, `ui.progress.mark_step`, `ui.progress.record_quality_check`, `ui.quality_charts.chart_config`, `ui.quality_charts.dimension_color`, `ui.quality_charts.history_figure`, `ui.quality_charts.loss_figure`, `ui.quality_charts.ring_figure`, `ui.state.get_state`
 
 ### class `LeftOut` (data_quality_dashboard.py)
 
@@ -3406,6 +3406,18 @@ clauses and the first names of each, the list under the table every variable.
 
 - **rows**(`self`) -> `list[dict]`
   > The clause in the list under the table, a row a variable: plain text, a place's italics left out.
+
+### class `KeptRun` (data_quality_dashboard.py)
+
+The last result of a run, kept by the session until the data change (``dq_kept_runs``), with the choices it
+answers and what its note says of the dates and of the tests not run. It was gone at the next click on the page:
+a scan of minutes was run again to be read again. It is not one of ``ui.results``, whose stamp holds the analysis
+population: this page reads every row.
+
+**Methods:**
+
+- **asked**(`self`) -> `tuple`
+  > No description available.
 
 ### def `_selected_dimension` (data_quality_dashboard.py)
 
@@ -3649,7 +3661,7 @@ finds it there knows that the run before it did not reach its end, whatever ende
 
 ### def `stopped_said` (data_quality_dashboard.py)
 
-- **Arguments**: `run: str, beside`
+- **Arguments**: `run: str, beside, asked: tuple`
 
 - **Returns**: `None`
 
@@ -3659,6 +3671,9 @@ stays held until its mode is shown. Under the row, where the result would stand,
 window's edge when the row stood at its bottom: the button that ended the run went, and nothing in view said
 what had happened. The words are written before the run is forgotten: a click between the two leaves it to be
 said by the next run of the page.
+
+``asked``: the choices of the page (:func:`asked_of`). When an earlier result answers them, it stands under the
+row, and "it has no result" alone would be read as said of that one.
 
 ### def `scan_shown` (data_quality_dashboard.py)
 
@@ -3701,22 +3716,94 @@ larger table gives its p-values to three significant figures, still sorted by va
 
 No description available.
 
-### def `_single_variable` (data_quality_dashboard.py)
+### def `asked_of` (data_quality_dashboard.py)
 
-- **Arguments**: `df: pd.DataFrame, target, predictors: list, preference: str, correction: str, beside`
+- **Arguments**: `targets, predictors, preference: str`
+
+- **Returns**: `tuple`
+
+The choices a run answers: the variables, whatever the order they are chosen in, and the test. Not the correction,
+which is made on the p-values when the result is shown. Nor the day's place of Settings: a column of text is
+compared as dates only when its own values show their order (``ingest.dates.read_unasked``).
+
+### def `_opens_with` (data_quality_dashboard.py)
+
+- **Arguments**: `key: str, columns: list`
+
+- **Returns**: `dict[ComplexType]`
+
+A list's ``default``, given only while its key holds nothing: *Show the last result* sets the key, and Streamlit
+reports in the log a widget given both (as ``app_pages.analysis_layout._start``).
+
+### def `_kept` (data_quality_dashboard.py)
+
+- **Arguments**: `run: str`
+
+- **Returns**: `ComplexType`
+
+No description available.
+
+### def `run_tests` (data_quality_dashboard.py)
+
+- **Arguments**: `df: pd.DataFrame, run: str, targets: list, predictors: list, preference: str, beside`
 
 - **Returns**: `None`
 
-The single-variable mode: the scan's value tests of one target, by the same engine and rules as the scan of the
-whole dataset, with its sentence, note and table; then the variable with the smallest p-value, when it is under
-0.05, and its values by group. ``beside``: where the run shows the button that ends it and its progress
-(:func:`running`). It ran tests of its own, which crossed a date by day and headlined it: "Top
-Influencer: enrol_date" for hf_phenotype on the tutorial (p = 6 x 10^-7 over 727 days, where the times differ by 4
-days, p = 0.94), "most strongly associated" ranking by a p-value, which measures evidence, not strength.
+A run of the panel (``run``): the scan of the whole dataset, or the analysis of one variable, which is the same
+engine by the same rules on the values alone. Its progress and the button that ends it stand ``beside`` the one
+that started it (:func:`running`), and its result is kept (:class:`KeptRun`) for :func:`run_shown`.
+
+The last result stays until this run ends: a run that is stopped loses nothing.
+
+### def `_with_and_without` (data_quality_dashboard.py)
+
+- **Arguments**: `kept: KeptRun, asked: tuple`
+
+- **Returns**: `str`
+
+How the last result's variables differ from those chosen now, by name up to three: with one variable in the place of
+another, the counts of its line are those of the choices on screen. Said of the result, not of what was done since:
+back from another page the lists open on the page's own choices, and "before `patient_id` was added to the
+predictors" was read by someone who had taken it out. Nothing when the line names the target, and it is another.
+
+### def `last_said` (data_quality_dashboard.py)
+
+- **Arguments**: `kept: KeptRun, run: str, asked: tuple`
+
+- **Returns**: `str`
+
+In the place of a result, when the last one answers other choices than those made now (``asked``): what it
+answers, in the words of the analysis pages (``app_pages.analysis_layout.result_place``). It did not vanish.
+
+### def `_choose_again` (data_quality_dashboard.py)
+
+- **Arguments**: `run: str`
+
+- **Returns**: `None`
+
+The click of *Show the last result*: the lists take back its choices, and it then stands under them.
+
+### def `run_shown` (data_quality_dashboard.py)
+
+- **Arguments**: `df: pd.DataFrame, run: str, targets: list, predictors: list, preference: str, correction: str, last_line`
+
+- **Returns**: `None`
+
+Under the row of a run, its last result while the choices above are those it answers, with the correction chosen
+now, made on its p-values: another correction cost a run of its own. For other choices, a line says what the last
+result answers (:func:`last_said`), with a button that chooses it again: on the way back from another page the lists
+hold what they open with, and no one remembers which of thirty variables they had chosen.
+
+That line is drawn in ``last_line``, a place the page keeps under the row and empties at each of its runs. It goes
+while a run is under way, which a click on its button would end, and the result keeps its own place: the browser
+knows a table by its place, and one that moved was drawn anew, without the order its reader had sorted it in.
+
+The sentence, the note and the table of the scan, and its file; for the analysis of one variable, under the table,
+the variable with the smallest p-value when it is under 0.05, and its values by group.
 
 ### def `_smallest` (data_quality_dashboard.py)
 
-- **Arguments**: `df: pd.DataFrame, read: dict, shown: pd.DataFrame, target, correction: str`
+- **Arguments**: `df: pd.DataFrame, shown: pd.DataFrame, target, correction: str`
 
 - **Returns**: `None`
 
