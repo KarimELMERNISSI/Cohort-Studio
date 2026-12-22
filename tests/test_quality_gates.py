@@ -316,11 +316,11 @@ def test_a_logging_call_names_a_caught_exception_by_its_kind_or_without_its_valu
     """
     An exception's text can quote a cell of the data ("could not convert string to float: 'Jean Dupont'") and a
     file's error its path, which names the account: a logging call gives ``type(exc).__name__`` (a failure on the
-    data), or ``exception_said(exc)`` (a service's error: the kind and the text without quoted strings and paths).
-    Never the exception itself, its ``str`` or an f-string of it, nor a name that was given one (``err = f"...
-    {exc}"``, then ``logger.error(err)``): the process-wide cleaning of records (``records_without_values``) cannot
-    undo a text already formatted, and a process that did not install it would write the whole text. ``exc_info`` is
-    written by that cleaning, and stays allowed.
+    data), or ``exception_said(exc)`` (a service's error: the kind, then the text without quoted strings and paths, or
+    the HTTP status alone when the error stands for a reply). Never the exception itself, its ``str`` or an f-string
+    of it, nor a name that was given one (``err = f"... {exc}"``, then ``logger.error(err)``): the process-wide
+    cleaning of records (``records_without_values``) cannot undo a text already formatted, and a process that did not
+    install it would write the whole text. ``exc_info`` is written by that cleaning, and stays allowed.
 
     A reply's words are read too: a server's body (``response.text``, ``response.content``, ``response.json()``,
     ``response.read()``) and what it wrote beside its status (``response.reason_phrase``), a chat model's

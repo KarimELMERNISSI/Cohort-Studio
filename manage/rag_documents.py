@@ -14,9 +14,9 @@ from utils.logging_config import exception_said, redact_secrets
 # what the Documents chat answers when its chain raises for another reason than a changed index: the search (the
 # question's embedding, the vector database) or, rarely, the chat model's call outside its connector. The error's own
 # text, which with LanceDB holds the server's paths of the index, is shown nowhere: the server's log gets the error
-# by its kind and its words, without quoted strings or paths (exception_said). A chat model's own failure
-# (a spent quota, a refused key, a server that does not answer) raises nothing: its connector answers it as text,
-# without API keys, and the chat shows that text, as the other AI pages do.
+# by its kind, and its HTTP status or its words without quoted strings or paths (exception_said). A chat model's own
+# failure (a spent quota, a refused key, a server that does not answer) raises nothing: its connector answers it as
+# text, without API keys, and the chat shows that text, as the other AI pages do.
 CHAT_FAILED = (
     "This question could not be answered. Ask it again; if it fails again, ask a CohortStudio administrator: the "
     "server's log names the error."

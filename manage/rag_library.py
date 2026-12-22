@@ -74,9 +74,9 @@ class LibrarySearchMixin:
 
         ``library_searched`` is False from the search's start and True once it has answered, so a request that is
         cut short in between never reads as searched. A search that raises is named in the server's log by
-        ``request`` (the request in a few words: "the AI suggestions") and by the exception's kind and words. The
-        query is not written (it holds column names), and what the exception quotes is hidden. When the engine was
-        stopped meanwhile, the line says that instead: nothing is wrong with the library.
+        ``request`` (the request in a few words: "the AI suggestions") and by the exception's kind, with the status of
+        the reply it stands for or its words, what they quote hidden. The query is not written (it holds column names).
+        When the engine was stopped meanwhile, the line says that instead: nothing is wrong with the library.
         """
         self.library_searched = False
         try:

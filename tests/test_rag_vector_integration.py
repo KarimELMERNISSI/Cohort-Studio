@@ -3,6 +3,7 @@ the library, embedding guard, the selection of the documents to index, and what 
 its end from the documents of that start as they are now, and no other."""
 
 import json
+import logging
 import os
 import threading
 from pathlib import Path
@@ -298,6 +299,22 @@ def test_a_selection_without_text_is_told_from_a_library_without_one(
     for said in (message, other):
         assert "Document library" in said and "DOCUMENTS" not in said
         assert str(manager.documents_dir) not in said
+
+
+def test_a_providers_words_on_a_failed_start_are_for_its_user_alone(
+    manager, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The start answers them, for the page to show. The error that carries them is the application's own and has no
+    HTTP status to be written by: no log line writes it."""
+    monkeypatch.setattr("manage.vectorstores.document_index.time.sleep", lambda seconds: None)
+
+    def refused(texts: list[str]) -> list[list[float]]:
+        raise RuntimeError("the input is too long: participant PX007, of Ward 9B")
+
+    monkeypatch.setattr(manager.embeddings_used, "embed_documents", refused)
+    with caplog.at_level(logging.DEBUG):
+        ok, message = _init(manager, "lancedb", reuse=False, files=["kidney.pdf"])
+    assert not ok and "PX007" in message and "PX007" not in caplog.text
 
 
 # ---------------------------------------------------------------- what a start reuses

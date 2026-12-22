@@ -22,6 +22,7 @@ import re
 import threading
 import traceback
 from collections.abc import Mapping
+from http import HTTPStatus
 from typing import Any
 
 from utils.settings import get_settings, secret_values
@@ -106,6 +107,13 @@ _QUOTED_WHOLE = re.compile(r"(?<![A-Za-z0-9\\])'(?:[^'\\\n]|\\.)*+'(?![A-Za-z0-9
 # where neither reading closes it, the string was cut before its end, and the rest of its line is the value
 # (_quoted_hidden)
 _QUOTE_OPENS = re.compile(r"(?<![A-Za-z0-9])['\"]")
+# bytes, as Python writes them (b'...', or b"..." when they hold an apostrophe): a quote after a letter opens no string
+# for the readings above, and an HTTP library quotes so what breaks the protocol in a reply ("illegal chunk header:
+# bytearray(b'...')"). Read last, on what they left, to the closing quote or to the end of the line: it only ever hides
+# more
+_BYTES_TEXT = re.compile(
+    r"(?<![A-Za-z0-9])b(?:'(?:[^'\\\n]|\\.)*+'?|\"(?:[^\"\\\n]|\\.)*+\"?)"
+)
 _PATH_PART = r"[^\\/\s'\"():;,]+"
 _PATH_TEXT = re.compile(
     rf"(?<![\w:/.])(?:[A-Za-z]:)?(?:[\\/]{_PATH_PART}(?: {_PATH_PART})*(?=[\\/]))+[\\/]{_PATH_PART}"
@@ -169,7 +177,7 @@ def without_values(text: object) -> str:
     the data ("could not convert string to float: 'Jean Dupont'"), becomes "…", one cut before its closing quote with
     the rest of its line, and a path its file name (an absolute path names the account); on one line.
     """
-    said = _quoted_hidden(str(text))
+    said = _BYTES_TEXT.sub('"…"', _quoted_hidden(str(text)))
     said = _PATH_TEXT.sub(lambda m: m.group(0).replace("\\", "/").rsplit("/", 1)[-1], said)
     return single_line(said)
 
@@ -198,15 +206,48 @@ def exception_kind(exc: BaseException) -> str:
     return kind if not words or words.lower().startswith("unknown error") else f"{kind}: {words}"
 
 
+def status_said(status: int) -> str:
+    """An HTTP status with its standard phrase ("404 Not Found"), for a log line: never the words a server wrote
+    beside it, nor its reply."""
+    try:
+        return f"{status} {HTTPStatus(status).phrase}"
+    except ValueError:  # a code outside the standard ones
+        return str(status)
+
+
+def _answered_status(exc: BaseException) -> int | None:
+    """
+    The HTTP status of the reply an exception was raised for, wherever its library keeps it: ``status_code``
+    (Anthropic's, OpenAI's and Qdrant's errors), ``code`` (Google's), or the ``status_code`` of its ``response``
+    (httpx's and requests'). None when no reply came, or none that could be read as HTTP. HTTP libraries let any three
+    digits through as a status (a gateway's 999); ``code`` is also where other libraries put their own numbers, and is
+    a status from 100 to 599 alone.
+    """
+    for holder, name, last in (
+        (exc, "status_code", 999),
+        (exc, "code", 599),
+        (getattr(exc, "response", None), "status_code", 999),
+    ):
+        status = getattr(holder, name, None)
+        if isinstance(status, int) and 100 <= status <= last:
+            return status
+    return None
+
+
 def exception_said(exc: BaseException) -> str:
     """
     An exception for the log, where a call site chooses it for a service's error (an identity or AI provider's
     reply, a store's refusal): its kind, then its text without quoted strings and paths (:func:`without_values`).
+    An error raised for a reply is written by its kind and the HTTP status alone ("RateLimitError (HTTP 429 Too
+    Many Requests)"): its text is the reply's words, which can repeat what the service was sent, and a library
+    that quotes them in one version writes them bare in the next.
     Where the failure comes from a computation on the data, log the kind alone (:func:`exception_kind`): a text can
     hold a value that no quote surrounds ("KeyError: 990017", "year must be in 1..9999, not 12021").
     """
     kind = type(exc).__name__
     try:
+        if (status := _answered_status(exc)) is not None:
+            return f"{kind} (HTTP {status_said(status)})"
         text = without_values(exc)
     except Exception:  # an exception whose own text cannot be written
         return kind

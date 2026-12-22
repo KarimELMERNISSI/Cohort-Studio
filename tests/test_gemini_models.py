@@ -10,8 +10,14 @@ import pytest
 
 pytest.importorskip("langchain_core", reason="the AI stack is in the optional 'ai' extra")
 
-from manage.rag.providers.gemini import GEMINI_CHAT_MODELS, GeminiChatConnector, is_chat_model
+from manage.rag.providers.gemini import (
+    GEMINI_CHAT_MODELS,
+    GeminiChatConnector,
+    GeminiEmbeddingConnector,
+    is_chat_model,
+)
 from manage.rag.schemas import ProviderConfig, ProviderType
+from utils.logging_config import exception_said
 
 CHAT = ["generateContent", "countTokens"]
 OTHER = "gemini-9.9-example"  # a chat model the application does not declare
@@ -96,6 +102,33 @@ def test_a_refusal_is_logged_without_what_it_quotes(caplog: pytest.LogCaptureFix
         assert _connector(refuses).listed_models() is None
     assert "Could not fetch Gemini models list: RuntimeError" in caplog.text
     assert "CANARY" not in caplog.text and "canary-project" not in caplog.text
+
+
+def test_an_error_google_answers_is_logged_by_its_status(caplog: pytest.LogCaptureFixture) -> None:
+    """Through google-genai itself. The words of the reply are for the user who asked: it can repeat what it was sent.
+    The log gets the error's kind and status, in the connector's own lines and in any line that writes the exception
+    it raises again."""
+    genai = pytest.importorskip("google.genai", reason="the Gemini SDK is in the optional 'ai' extra")
+    httpx = pytest.importorskip("httpx")
+    words = "the prompt is too long: participant PX007, of Ward 9B"
+
+    def refuse(request):
+        error = {"code": 400, "message": words, "status": "INVALID_ARGUMENT"}
+        return httpx.Response(400, json={"error": error})
+
+    config = ProviderConfig(provider=ProviderType.GEMINI, max_retries=1)
+    chat, embeddings = GeminiChatConnector(config=config), GeminiEmbeddingConnector(config)
+    options = {"httpx_client": httpx.Client(transport=httpx.MockTransport(refuse))}
+    chat.client = embeddings.client = genai.Client(api_key="made-up", http_options=options)
+    assert words in chat.invoke("a question").content
+    assert chat.listed_models() is None
+    with pytest.raises(Exception, match="participant PX007") as raised:
+        embeddings.embed_query("a question")
+    said = "ClientError (HTTP 400 Bad Request)"
+    assert exception_said(raised.value) == said
+    lines = [r.getMessage() for r in caplog.records if r.name == "manage.rag.providers.gemini"]
+    assert len(lines) > 3 and all(said in line for line in lines)
+    assert "PX007" not in caplog.text
 
 
 def test_the_list_is_read_through_the_installed_sdk(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -222,6 +222,62 @@ def test_an_exception_is_said_by_its_kind_and_its_text_without_values() -> None:
     assert exception_said(Unwritable()) == "Unwritable"
 
 
+def test_an_error_raised_for_a_reply_is_said_by_its_status() -> None:
+    """Its text is the reply's words, which can repeat what the service was sent: the log gets the kind and the HTTP
+    status, wherever the library keeps it. An error that no reply raised keeps its text."""
+
+    class Refused(Exception):
+        def __init__(self, **kept: object) -> None:
+            super().__init__(f"the prompt is too long: {MARK}")
+            vars(self).update(kept)
+
+    class Reply:
+        status_code = 429
+
+    for kept, said in (
+        ({"status_code": 400, "code": "too_long"}, "Refused (HTTP 400 Bad Request)"),
+        ({"code": 404, "status": "NOT_FOUND"}, "Refused (HTTP 404 Not Found)"),
+        ({"response": Reply()}, "Refused (HTTP 429 Too Many Requests)"),
+        ({"status_code": 529}, "Refused (HTTP 529)"),  # a status with no standard phrase
+        ({"status_code": 999}, "Refused (HTTP 999)"),  # a gateway's own: three digits are a status
+        ({"status_code": 400, "code": 404}, "Refused (HTTP 400 Bad Request)"),  # its own number
+    ):
+        assert exception_said(Refused(**kept)) == said
+    # a request that got no answer, and another library's own code (a text, a number)
+    for kept in (
+        {"response": None},
+        {"status_code": None},
+        {"code": "too_long"},
+        {"code": 7},
+        {"code": 999},
+    ):
+        assert exception_said(Refused(**kept)) == f"Refused: the prompt is too long: {MARK}"
+
+
+def test_the_bytes_of_a_reply_are_hidden() -> None:
+    """An HTTP library quotes as bytes what breaks the protocol in a reply: "illegal chunk header: bytearray(b'...')".
+    The quote follows a letter, so neither reading took it for the start of a string, and the log got what a model's
+    answer held between two of its own quotes."""
+    answer = b'{"content": "participant ' + MARK.encode() + b' takes warfarin"}\r\n'
+    apostrophe = b"the ward's participant " + MARK.encode()
+    after = ") (attempt 2)"
+    for broken, kept in (
+        (answer, after),
+        (apostrophe, after),
+        (b"a \\' of " + MARK.encode(), after),
+        # both kinds of quote: a reading took the closing one for a string inside, and the rest of the line goes too
+        (answer + apostrophe, ""),
+    ):
+        said = without_values(f"illegal chunk header: {bytearray(broken)!r}{after[1:]}")
+        assert said == f'illegal chunk header: bytearray("…"{kept}', broken
+        # cut before its closing quote, it hides the rest of its line, and not the next one
+        cut = without_values(f"illegal status line: {broken!r}"[:-1] + "\nread again")
+        assert cut.startswith('illegal status line: "…"') and cut.endswith("\\nread again")
+        assert MARK not in cut and "participant" not in cut
+    # an apostrophe after a word that ends with the letter opens nothing
+    assert without_values("the web's answer of Bob's server") == "the web's answer of Bob's server"
+
+
 def test_a_quoted_string_that_holds_a_quote_is_hidden_whole() -> None:
     """Python writes a string that holds both kinds of quote with a backslash before its own ('isn\\'t "x"'). Read
     up to that quote, the string was only partly hidden, and a value before the quote stayed in the record."""

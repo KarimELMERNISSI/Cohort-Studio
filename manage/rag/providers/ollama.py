@@ -7,7 +7,6 @@ open-source models (Llama 3.2, Mistral, DeepSeek, Qwen) and local embeddings
 """
 
 import logging
-from http import HTTPStatus
 from typing import Any
 
 import httpx
@@ -15,22 +14,13 @@ from langchain_core.callbacks.manager import CallbackManagerForLLMRun
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
-from utils.logging_config import exception_said, redact_secrets
+from utils.logging_config import exception_said, redact_secrets, status_said
 
 from ..base import BaseEmbeddingConnector, BaseLLMConnector
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_OLLAMA_HOST = "http://localhost:11434"
-
-
-def _status_said(status: int) -> str:
-    """A status code with its standard phrase ("404 Not Found"), for a log line: never the words a server
-    wrote beside it, nor its reply."""
-    try:
-        return f"{status} {HTTPStatus(status).phrase}"
-    except ValueError:  # a code outside the standard ones
-        return str(status)
 
 
 class OllamaChatConnector(BaseLLMConnector):
@@ -102,7 +92,7 @@ class OllamaChatConnector(BaseLLMConnector):
                 if response.status_code != 200:
                     # the server's reply goes to the user who asked, without API keys, and not to the log:
                     # it can repeat what it was sent, and a prompt holds passages of documents and data
-                    logger.error("Ollama answered HTTP %s", _status_said(response.status_code))
+                    logger.error("Ollama answered HTTP %s", status_said(response.status_code))
                     err_msg = f"Ollama HTTP {response.status_code}: {response.text}"
                     return ChatResult(generations=[ChatGeneration(
                         message=AIMessage(content=f"Error from Ollama: {redact_secrets(err_msg)}")

@@ -251,6 +251,43 @@ def test_the_log_at_debug_holds_no_prompt(monkeypatch: pytest.MonkeyPatch) -> No
     assert "a line at DEBUG" in written.getvalue() and "PX007" not in written.getvalue()
 
 
+def test_an_error_anthropic_answers_is_logged_by_its_status(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The words of the reply are for the user who asked, never for the log. The SDK quotes them in version 2.12,
+    which the log's helper hides, and writes them bare in 2.17: what the log holds must not follow the SDK's way of
+    writing. A request that got no answer keeps the SDK's own words."""
+    anthropic, http = _sdk_and_its_http()
+    words = "prompt is too long: participant PX007, of Ward 9B"
+
+    def refused(request):
+        error = {"type": "invalid_request_error", "message": words}
+        return http.Response(400, json={"type": "error", "error": error})
+
+    def silent(request):
+        raise http.ConnectError("no route", request=request)
+
+    def logged(handler) -> tuple[str, list[str]]:
+        caplog.clear()
+        connector, _ = _connector()
+        offline = http.Client(transport=http.MockTransport(handler))
+        connector.client = anthropic.Anthropic(
+            api_key="made-up", max_retries=0, http_client=offline
+        )
+        shown = connector.invoke("a question").content
+        assert connector.listed_models() is None
+        return shown, [r.getMessage() for r in caplog.records if r.name.endswith(".claude")]
+
+    shown, lines = logged(refused)
+    assert words in shown and "PX007" not in caplog.text
+    assert lines == [
+        "Claude API error: BadRequestError (HTTP 400 Bad Request)",
+        "Claude model list unavailable: BadRequestError (HTTP 400 Bad Request)",
+    ]
+    _, lines = logged(silent)
+    assert len(lines) == 2 and all(": APIConnectionError: Connection " in line for line in lines)
+
+
 def test_factory_pairs_claude_with_another_embedding_provider() -> None:
     llm, emb = ConnectorFactory.create_connectors(provider="anthropic", api_key="sk-test")
     assert isinstance(llm, ClaudeChatConnector) and isinstance(emb, OllamaEmbeddingConnector)

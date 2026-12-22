@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 import utils.optional as opt
+from utils.logging_config import exception_said
 
 ROOT = Path(__file__).resolve().parents[1]
 PROVIDERS = ROOT / "manage" / "rag" / "providers"
@@ -157,9 +158,9 @@ def _answer(request):
     )
 
 
-@pytest.mark.parametrize("provider", ["openai", "mistral"])
-def test_the_connectors_work_with_the_installed_openai_sdk(provider: str) -> None:
-    """Offline: the SDK the extra installs builds the requests these connectors send, and parses the answers."""
+def _offline(provider: str, answer):
+    """The chat and the embedding connector of ``provider``, on the SDK the extra installs and a transport that
+    answers here in the provider's place."""
     openai = pytest.importorskip("openai")
     httpx = pytest.importorskip("httpx")
     pytest.importorskip("langchain_core")
@@ -181,18 +182,24 @@ def test_the_connectors_work_with_the_installed_openai_sdk(provider: str) -> Non
     chat, embeddings = chat_class(config=config), embedding_class(config)
     if provider == "mistral":
         assert str(chat.client.base_url).rstrip("/") == mistral.MISTRAL_API_BASE
+    chat.client = embeddings.client = openai.OpenAI(
+        api_key="sk-test",
+        base_url=str(chat.client.base_url),
+        http_client=httpx.Client(transport=httpx.MockTransport(answer)),
+    )
+    return chat, embeddings
+
+
+@pytest.mark.parametrize("provider", ["openai", "mistral"])
+def test_the_connectors_work_with_the_installed_openai_sdk(provider: str) -> None:
+    """Offline: the SDK the extra installs builds the requests these connectors send, and parses the answers."""
     sent = []
 
     def answer(request):
         sent.append(request)
         return _answer(request)
 
-    offline = openai.OpenAI(
-        api_key="sk-test",
-        base_url=str(chat.client.base_url),
-        http_client=httpx.Client(transport=httpx.MockTransport(answer)),
-    )
-    chat.client = embeddings.client = offline
+    chat, embeddings = _offline(provider, answer)
     assert chat.invoke("Bonjour").content == "Salut"
     request = json.loads(sent[-1].content)
     assert request["model"] == "chat-model"
@@ -201,3 +208,27 @@ def test_the_connectors_work_with_the_installed_openai_sdk(provider: str) -> Non
     assert json.loads(sent[-1].content)["model"] == "embedding-model"
     listed = chat.get_available_models()
     assert "mistral-embed" not in listed and ("gpt-5-mini" in listed)
+
+
+@pytest.mark.parametrize("provider", ["openai", "mistral"])
+def test_an_error_the_provider_answers_is_logged_by_its_status(
+    provider: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The words of the reply are for the user who asked: it can repeat what it was sent. The log gets the error's
+    kind and status, in the connector's own lines and in any line that writes the exception it raises again."""
+    httpx = pytest.importorskip("httpx")
+    words = "the prompt is too long: participant PX007, of Ward 9B"
+
+    def refuse(request):
+        error = {"message": words, "type": "invalid_request_error", "param": None, "code": None}
+        return httpx.Response(400, json={"error": error})
+
+    chat, embeddings = _offline(provider, refuse)
+    assert words in chat.invoke("Bonjour").content
+    with pytest.raises(Exception, match="participant PX007") as raised:
+        embeddings.embed_query("Bonjour")
+    said = "BadRequestError (HTTP 400 Bad Request)"
+    assert exception_said(raised.value) == said
+    lines = [r.getMessage() for r in caplog.records if r.name == f"manage.rag.providers.{provider}"]
+    assert len(lines) == 2 and all(line.endswith(f": {said}") for line in lines)
+    assert "PX007" not in caplog.text

@@ -24,9 +24,9 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   Evaluation** on Admin > AI quality. When that search failed (the embedding provider or the vector database did
   not answer), the request went on without passages, and what came back was shown with no word of it: the first
   three in every version since 2.0.0, AI quality since 2.1.0, which brought the page. Each now says so, and the
-  server's log names the error, by its kind and its words without quoted strings or paths. The first three say so
-  too when their search is refused because a start in another tab changed the index, which is new in this version
-  (the section "one start of an index at a time", below).
+  server's log names the error, by its kind, and by its HTTP status or its words without quoted strings or paths.
+  The first three say so too when their search is refused because a start in another tab changed the index, which
+  is new in this version (the section "one start of an index at a time", below).
 - **AI Renaming Suggestions (RAG)** (Explore > Statistics & correlations, **Columns Renaming**). "Your document
   library was not searched for these suggestions." stands under "AI Suggestions available.", for as long as these
   suggestions are kept. An answer that gives no column another name now reads "No new name was suggested."; it
@@ -114,7 +114,7 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   `app_pages/data_insight.py`), in the session and in the engine, running or stopped; an engine built later
   takes the session's (`ui.services.ai_engine`).
 
-### The server's log: an Ollama server's error reply and a chat model's reply are no longer written to it
+### The server's log: an AI provider's error reply and a chat model's reply are no longer written to it
 
 - **A chat request.** When an Ollama server answered a chat request with an error (any status but 200), the
   Ollama connector wrote the server's reply whole into the server's log, after "Ollama HTTP" and the status. A
@@ -138,6 +138,25 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   Ollama query embedding"). A reply over several lines goes on over the lines that follow, up to the next line
   that starts with a date. The Documents chat's "RAG Chat Error" line, and the last line of the traceback under
   it, held the same reply.
+- **The other AI providers: OpenAI, Mistral, Google and Anthropic.** Their libraries put the words of an error reply
+  (a refused key, a spent credit, a prompt that is too long) into the error they raise, and the log wrote that
+  error: whole in 2.3.0, 2.4.0 and 2.4.1 (Claude came with 2.4.0); since "No cell or path in the server's log"
+  (below, not yet released), without what it quotes, which hides the words of Google's and Anthropic's own replies
+  (JSON), and not OpenAI's, Mistral's or a proxy's page. The log now names such an error by its kind and HTTP status
+  ("RateLimitError (HTTP 429 Too Many Requests)"), in every line that writes it and whichever way the library writes
+  its text; a 429 is a limit reached or a spent credit, and the provider's console says which. For a chat request,
+  the user who asked still reads the provider's words where the answer is shown, without API keys, as since 2.4.1.
+  An error raised without a reply (a server that cannot be reached), or for a reply that is not HTTP, keeps its own
+  words, without what they quote, now the bytes of a reply included.
+- In a log kept from 2.3.0 to 2.4.1, look for the lines that hold "OpenAI API Error", "OpenAI embedding error",
+  "Could not list OpenAI models", "Mistral API Error", "Mistral embedding error", "Gemini API", "Gemini embedding",
+  "Embedding attempt with", "Could not fetch Gemini models list", "Claude API error", "Claude model list
+  unavailable" or "RAG Chat Error" (the Documents chat, when the question's embedding failed: the same words, and
+  again on the last line of the traceback under it). A reply over several lines goes on over the lines that follow.
+  OpenAI's and Mistral's lines exist only where the `openai` package had been installed by hand. Versions 2.0.0 to
+  2.2.0, which had Google alone, wrote its words whole on the server's output, after "Gemini API Error (Attempt";
+  2.0.0 also after "Failed to embed batch starting at", "Vector Search Error:", "Error processing" and "Error listing
+  models:"; 2.2.0 also after "DEBUG: RAG Chat Error:" and in the traceback under it.
 - **A chat model's reply that is not JSON, with any provider.** Many AI requests ask the chat model for JSON: the
   suggestions of formulas, concepts and imputations, a proxy, the graph of a document. When a reply could not be
   read as JSON, its first 200 characters were written to the server's log (every version since 2.1.0). A reply can
@@ -218,7 +237,7 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   was sent to it. An answer that holds no suggestion has the line under its message, and Enrich no longer draws
   the **Suggestions** heading over an empty list. Concepts drawn without your library are no longer kept: the
   same request, once the library answers, is drawn from it. The server's log names the error of such a search, by
-  its kind and its words without quoted strings or paths.
+  its kind, and by its HTTP status or its words without quoted strings or paths.
   **AI Renaming Suggestions (RAG)** (Explore > Statistics & correlations), the Variable map's **Generate
   Taxonomy**, **New Taxonomy** and **Enrich Taxonomy**, and a **Quick Evaluation** of `suggest_column_renaming`,
   `query (Q&A)` or `custom` went on without passages too: they have their own section, above.
@@ -232,8 +251,8 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   provider or the vector database did not answer), for another reason than an index changed since the engine
   started, was answered "System Error: " and the error's own text: with LanceDB, the server's paths of the index.
   It is now answered "This question could not be answered. Ask it again; if it fails again, ask a CohortStudio
-  administrator: the server's log names the error.", and the server's log names the error, by its kind and its
-  words without quoted strings or paths, as before. When a chat model answers with an error (a spent quota, a
+  administrator: the server's log names the error.", and the server's log names it, by its kind, and by its HTTP
+  status or its words without quoted strings or paths. When a chat model answers with an error (a spent quota, a
   refused key, a server that does not answer), the chat shows it as before: its provider's message (CohortStudio's
   own words for an Ollama server that cannot be reached or does not answer in time), without API keys.
 - For developers: `RAGManager._drop_connections()`, which every stop and every start runs, drops `concept_cache`.
@@ -1160,7 +1179,8 @@ A script that reads one of these files by its column names needs the new names.
     exception of its chain is named the same way;
   - the application's own log lines name an error on the data by its kind, and the error of a service (the
     identity provider, an AI provider, a store) by its kind and its text without quoted strings and paths (a path
-    keeps its file's name). A rule of the developer guide and a quality gate keep it so;
+    keeps its file's name), or its HTTP status alone when it stands for a reply (the section on an AI provider's
+    error reply, above). A rule of the developer guide and a quality gate keep it so;
   - every command of `manage_users.py` writes its log the same way, and Streamlit's printing of a page's error
     through the package rich, which goes round the log, is turned off in `.streamlit/config.toml`;
   - not covered: a text that a library puts into its own message before logging it (asyncio's "Task exception was
