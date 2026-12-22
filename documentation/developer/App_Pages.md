@@ -5467,7 +5467,7 @@ PDF in a subfolder, which the list never shows, is never indexed: the engine rea
 
 ### def `_retrieval_card` (rag_sidebar.py)
 
-- **Arguments**: ``
+- **Arguments**: `cfg: dict`
 
 - **Returns**: `tuple[ComplexType]`
 

@@ -1404,6 +1404,9 @@ One AI provider, a connector of :data:`manage.rag.providers.AI_PROVIDERS`.
 - **embeds**(`cls`) -> `bool`
   > No description available.
 
+- **takes_temperature**(`cls, model: str`) -> `bool`
+  > Whether the chat model is sent the temperature chosen in Settings; its connector and the page both ask here.
+
 ### class `Ollama` (declarations.py)
 
 No description available.
@@ -2452,6 +2455,9 @@ Chat connector for Google Gemini models via google-genai SDK.
 
 - **get_available_models**(`self`) -> `list[str]`
   > The chat models the key may use (GEMINI_CHAT_MODELS when the API cannot be asked).
+
+- **_temperature**(`self, asked: float`) -> `ComplexType`
+  > The temperature to send: none to a model that chooses its own sampling (declarations.Gemini).
 
 - **_generate**(`self, messages: list[BaseMessage], stop: ComplexType, run_manager: ComplexType`) -> `ChatResult`
   > No description available.
@@ -6004,7 +6010,7 @@ Attributes:
     embedding_model: Name of the embedding model (e.g., 'models/gemini-embedding-2', 'nomic-embed-text').
     api_key: Optional API key for commercial cloud endpoints.
     base_url: Optional custom endpoint URL (crucial for Ollama or local inference servers).
-    temperature: Sampling temperature for generation (0.0 to 1.0).
+    temperature: Sampling temperature for generation (0.0 to 1.0); not sent to a model that chooses its own.
     timeout_seconds: Request timeout in seconds.
     max_retries: Maximum number of retry attempts upon transient network failures.
     extra_headers: Optional HTTP headers for custom gateways.
