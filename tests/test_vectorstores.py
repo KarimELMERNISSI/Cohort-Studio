@@ -5,8 +5,11 @@ import json
 import math
 import os
 import re
+import shutil
+import sqlite3
 import traceback
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
@@ -1335,3 +1338,165 @@ def test_a_name_that_cannot_be_read_for_a_moment_is_not_lost(tmp_path: Path, mon
     for damaged in (b"\xff\xfe\x00", b"", b"../other"):  # it names nothing, and stops nothing
         kept.write_bytes(damaged)
         assert unplaced_collections(tmp_path) == {BUILT: TYPED}
+
+
+@pytest.fixture
+def embedded(tmp_path: Path):
+    """The user's embedded Qdrant index, with the real client: the folder of its files, and a way to open it as a start
+    does."""
+
+    def opened() -> DocumentIndex:
+        return DocumentIndex(open_index(VectorEngine.QDRANT, base_dir=tmp_path, username="alice"), WordHashEmbeddings())
+
+    yield tmp_path / "qdrant" / "storage", opened
+    release_clients()
+
+
+def _files(storage: Path) -> dict[str, bytes]:
+    """The file of passages of each collection in an embedded index's folder, whether the client lists it or not."""
+    return {file.parent.name: file.read_bytes() for file in storage.rglob("*.sqlite")}
+
+
+def test_an_embedded_rebuild_leaves_no_file_of_an_earlier_index(embedded) -> None:
+    """On Windows the client takes a deleted collection out of its list and leaves its file, which it has open: the
+    passages of a document taken away stayed on the disk, rebuild after rebuild. A collection that an earlier version
+    had begun, which no file names, was read at each start. The folder is this index's alone: a rebuild removes them
+    all, and leaves the client's lock file, without which a second program could open the folder meanwhile."""
+    storage, opened = embedded
+    opened().build(PROTOCOL, embedding_label="fake:words")
+    lock = (storage / ".lock").stat().st_ino
+    _filled(opened().backend._client(), "chunks_0a0a0a0a")  # begun by an earlier version
+    left = storage / "collection" / "chunks_0b0b0b0b" / "storage.sqlite"  # and one that it deleted
+    left.parent.mkdir()
+    left.write_bytes(b"protocol.pdf")
+    for documents, new_start in ((KIDNEY, False), (PROTOCOL, False), (KIDNEY, True)):
+        if new_start:
+            release_clients()
+        index = opened()
+        index.build(documents, embedding_label="fake:words")
+        files = _files(storage)
+        assert set(files) == {index.backend.active_collection} == _collections(index.backend._client())
+        (stored,) = files.values()
+        assert (b"kidney.pdf" in stored, b"protocol.pdf" in stored) == (documents is KIDNEY, documents is PROTOCOL)
+        assert index.count() == len(documents) and (storage / ".lock").stat().st_ino == lock
+
+
+def test_an_embedded_index_on_another_disk_through_a_link_is_rebuilt_as_any_other(embedded, tmp_path: Path) -> None:
+    """A link is not removed as a folder is: every earlier collection stayed there, one more at each rebuild."""
+    storage, opened = embedded
+    elsewhere = tmp_path / "another disk"
+    elsewhere.mkdir()
+    storage.parent.mkdir(parents=True)
+    if os.name == "nt":
+        import _winapi  # ty: ignore[unresolved-import]
+
+        _winapi.CreateJunction(str(elsewhere), str(storage))
+    else:
+        storage.symlink_to(elsewhere, target_is_directory=True)
+    index = opened()
+    for documents in (PROTOCOL, KIDNEY):
+        index.build(documents, embedding_label="fake:words")
+        assert set(_files(elsewhere)) == {index.backend.active_collection} and index.count() == len(documents)
+
+
+@pytest.mark.parametrize("damage", ["the list, full of zeros", "the list, cut", "a file of passages"])
+def test_an_embedded_index_that_a_power_cut_damaged_is_built_again(embedded, damage: str) -> None:
+    """A start opened the earlier index before it replaced it: files that could not be read any more stopped each one,
+    for good, with a sentence about an address and a port. They hold no index, and a build needs nothing of them."""
+    storage, opened = embedded
+    opened().build(PROTOCOL, embedding_label="fake:words")
+    _filled(opened().backend._client(), "chunks_0a0a0a0a")  # read after the index's own, which is open by then
+    release_clients()
+    listed, passages = storage / "meta.json", storage / "collection" / "chunks_0a0a0a0a" / "storage.sqlite"
+    if damage == "a file of passages":
+        passages.write_bytes(bytes(passages.stat().st_size))
+    else:
+        listed.write_bytes(bytes(listed.stat().st_size) if "zeros" in damage else listed.read_bytes()[:40])
+    index = opened()
+    assert not index.backend.exists() and index.count() == 0  # what a start looks at before it reuses an index
+    index.build(KIDNEY, embedding_label="fake:words")
+    assert index.count() == len(KIDNEY) and set(_files(storage)) == {index.backend.active_collection}
+
+
+def test_an_embedded_index_that_another_program_has_open_is_left_as_it_is(embedded) -> None:
+    """A second server over the same data folder, say: a look at the index and a start are refused, and no file of it
+    is removed (Linux would remove an open one)."""
+    from qdrant_client import QdrantClient
+
+    storage, opened = embedded
+    opened().build(PROTOCOL, embedding_label="fake:words")
+    release_clients()
+    other_program = QdrantClient(path=str(storage))
+    try:
+        with pytest.raises(VectorStoreError, match="could not be opened at the embedded Qdrant"):
+            opened().backend.exists()
+        with pytest.raises(VectorStoreError, match="could not be opened at the embedded Qdrant"):
+            opened().build(KIDNEY, embedding_label="fake:words")
+        (stored,) = _files(storage).values()
+        assert b"protocol.pdf" in stored and b"kidney.pdf" not in stored
+    finally:
+        other_program.close()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [PermissionError(), sqlite3.OperationalError("unable to open database file"), MemoryError(), ImportError()],
+)
+def test_an_embedded_index_that_cannot_be_opened_for_now_is_not_a_damaged_one(
+    embedded, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """Taken for damaged, a good index would be removed, and every passage sent to be embedded again, by a cloud
+    service perhaps. The start stops at its first look, and the next one finds the index."""
+    from manage.vectorstores import qdrant_index as qi
+
+    def refused(**kwargs):
+        raise error
+
+    monkeypatch.setattr(qi, "_client", refused)
+    with pytest.raises(VectorStoreError, match="could not be opened at the embedded Qdrant"):
+        embedded[1]().backend.exists()
+
+
+@pytest.mark.parametrize("times", [2, 99], ids=["for a moment", "for longer"])
+@pytest.mark.parametrize("held", ["the list of collections", "the earlier files"])
+def test_a_file_of_the_embedded_index_that_another_program_has_open(
+    embedded, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, held: str, times: int
+) -> None:
+    """An antivirus reads a file as soon as it is written, and Windows then neither replaces nor removes it: a start
+    failed now and then as the client wrote its list of collections. Each step is tried again for a moment. For longer,
+    the start fails on the list, and leaves the earlier files, which the log says: they hold the passages of documents
+    taken away since, and the next start removes them, whether it builds the index or not."""
+    storage, opened = embedded
+    opened().build(PROTOCOL, embedding_label="fake:words")
+    replace, remove, refused = os.replace, shutil.rmtree, []
+
+    def replaces(source, target, **kwargs) -> None:
+        if held == "the list of collections" and Path(target).name == "meta.json" and len(refused) < times:
+            refused.append(target)
+            raise PermissionError
+        replace(source, target, **kwargs)
+
+    def removes(folder, *args, **kwargs) -> None:
+        if held == "the earlier files" and len(refused) < times:
+            refused.append(folder)
+            return
+        remove(folder, *args, **kwargs)
+
+    fails = held == "the list of collections" and times == 99
+    index = opened()
+    with monkeypatch.context() as other_program:
+        other_program.setattr(os, "replace", replaces)
+        other_program.setattr(shutil, "rmtree", removes)
+        with pytest.raises(VectorStoreError, match="the embedded Qdrant") if fails else nullcontext():
+            index.build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))
+    said = "Files of the earlier embedded Qdrant index could not be removed: another program has them open"
+    assert (said in caplog.messages) == (held == "the earlier files" and times == 99)
+    assert index.backend.active_collection not in {Path(asked).name for asked in refused}  # never the one in use
+    assert index_matches(index.manifest, _stamps("kidney.pdf")) == (not fails)
+    if not fails:  # it answers from the new index alone
+        assert {hit.metadata["source"] for hit in index.similarity_search("participant kidney", k=9)} == {"kidney.pdf"}
+    if held == "the earlier files":  # what a start asks before it reuses the index
+        assert opened().backend.exists() and opened().count() == len(KIDNEY)
+        assert set(_files(storage)) == {index.backend.active_collection}
+    opened().build(KIDNEY, embedding_label="fake:words")
+    assert set(_files(storage)) == {index.backend.active_collection}

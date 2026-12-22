@@ -15,9 +15,13 @@ server free of collections that nothing names: the earlier one goes while the wo
 it, so a delete that fails is tried again by the next start, and the new name is written before its
 collection is made. Each place has its own folder for both files: the embedded index the engine's
 folder, each server ``servers/<key>`` (the key is a hash of its address as the client reads it), so
-that building in one place never loses, nor is taken for, the index of another. Embedded Qdrant on
-Windows can reload a deleted collection's files when the same name is recreated, so names are never
-reused.
+that building in one place never loses, nor is taken for, the index of another.
+
+A rebuild of the embedded index closes its client, removes the files of every collection, and opens the
+folder again. On Windows the client leaves a deleted collection's files, which it has open: the passages
+of documents taken away since would stay on the disk (and the files are read again when the same name is
+made again, so names are never reused). Files that another program has open then go with a later start.
+Those that cannot be read any more, as a power cut can leave them, hold no index, and are removed too.
 
 Earlier versions kept one manifest and one pointer for every place, and named a server collection
 after the account (``cmp_<user>_chunks_<id>``). Opening the engine moves such an index's manifest to
@@ -29,16 +33,19 @@ server that holds it deletes it too.
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import logging
 import re
 import shutil
+import sqlite3
 import ssl
 import threading
+import time
 import uuid
 from collections.abc import Collection
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -57,6 +64,7 @@ from .base import (
 )
 
 LOCAL_COLLECTION = "chunks"
+COLLECTIONS = "collection"  # the embedded client's own folder, with one for each collection's files
 POINTER_NAME = "collection.txt"  # in each place's folder: the collection in use
 SERVERS = "servers"  # the folder of the servers' folders, in the engine's
 UNPLACED = "unplaced"  # the folder of the unplaced collections' folders, in the engine's
@@ -90,6 +98,30 @@ def _client(*, path: Path | None = None, url: str | None = None, api_key: str | 
                 )
             _CLIENTS[key] = client
         return client
+
+
+def _empty(folder: Path) -> None:
+    """Remove the files of an embedded index, whose client is closed first: Windows does not remove an open file. One
+    that another program has open for more than a moment stays until a start finds it closed
+    (:meth:`QdrantIndex.exists`). The folder and the client's lock file stay: the folder can be a link to another
+    disk, and without the lock file a second program could open it beside this one."""
+    listed, passages = folder / "meta.json", folder / COLLECTIONS
+    with _LOCK:
+        client = _CLIENTS.pop(("path", str(folder), ""), None)
+        with suppress(Exception):  # best effort: the client is dropped either way
+            if client is not None:
+                client.close()
+        for _ in range(5):
+            shutil.rmtree(passages, ignore_errors=True)
+            with suppress(OSError):
+                listed.unlink(missing_ok=True)
+            if not passages.exists() and not listed.exists():
+                return
+            gc.collect()  # a client that could not open the folder holds its files until then
+            time.sleep(0.05)
+    logger.warning(
+        "Files of the earlier embedded Qdrant index could not be removed: another program has them open"
+    )
 
 
 def _read(pointer: Path) -> str:
@@ -257,6 +289,11 @@ def server_indexes(directory: Path) -> list[tuple[str, str, IndexManifest]]:
     return found
 
 
+def _listed(client) -> set[str]:
+    """The names of the collections a client lists."""
+    return {collection.name for collection in client.get_collections().collections}
+
+
 def _held(client, names: Collection[str]) -> list[str]:
     """
     Those of ``names`` that a server holds, looked up in its own list of collections: each names the account, and a
@@ -265,7 +302,7 @@ def _held(client, names: Collection[str]) -> list[str]:
     if not names:
         return []
     try:
-        listed = {collection.name for collection in client.get_collections().collections}
+        listed = _listed(client)
     except Exception as exc:
         _said(exc)  # the kind of the error goes to the log
         return []
@@ -404,6 +441,19 @@ class QdrantIndex(BaseVectorIndex):
                 f"Qdrant could not be opened at {self._place}: {_said(exc)}"
             ) from exc
 
+    def _readable(self) -> bool:
+        """Whether the embedded index's files can be read: not once a power cut damaged them, and they are then no
+        index. A folder that cannot be read for now (another program has it open, the memory is short) raises: it
+        is not damaged, and a build would remove a good index."""
+        try:
+            self._client()
+        except VectorStoreError as exc:
+            for_now = RuntimeError | OSError | MemoryError | ImportError | sqlite3.OperationalError
+            if isinstance(exc.__cause__, for_now):
+                raise
+            return False
+        return True
+
     def ping(self) -> tuple[bool, str]:
         """Whether the server answers as Qdrant with this key, and otherwise what failed, in words (the caller names
         the address): it is asked for its list of collections, not counted (with the server's key, every user's)."""
@@ -429,18 +479,43 @@ class QdrantIndex(BaseVectorIndex):
         return self._pointed() or LOCAL_COLLECTION
 
     def exists(self) -> bool:
+        if self.path is not None:
+            if not self._readable():
+                return False
+            self._remove_unlisted(self.path)
         with self._asking():
             return bool(self._client().collection_exists(self.active_collection))
 
+    def _remove_unlisted(self, folder: Path) -> None:
+        """Remove the files of the collections that the client does not list: a rebuild that found them open in
+        another program had to leave them. A start alone looks at an index, while it holds its place: no collection
+        is being made then."""
+        with self._asking():
+            listed = _listed(self._client())
+        for left in (folder / COLLECTIONS).glob("*"):
+            if left.name not in listed:
+                shutil.rmtree(left, ignore_errors=True)
+
     def reset(self, dim: int) -> None:
         with self._asking():
-            self._reset(dim)
+            for attempt in range(5):
+                try:
+                    return self._reset(dim)
+                except PermissionError:  # Windows: a file open elsewhere for a moment
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.05)
 
     def _reset(self, dim: int) -> None:
         from qdrant_client import models
 
-        client = self._client()
-        self._delete_earlier(client)
+        if self.path is None:
+            client = self._client()
+            self._delete_earlier(client)
+        else:
+            self._readable()  # raises while another program has the folder open: nothing is removed then
+            _empty(self.path)
+            client = _client(path=self.path)
         name = self._generation_name()
         write_atomic(self._pointer, name, prefix=".collection.")
         client.create_collection(
@@ -454,7 +529,7 @@ class QdrantIndex(BaseVectorIndex):
 
     def _delete_earlier(self, client) -> None:
         """
-        Delete what the earlier builds of this place left: the collection in use (one named after the account
+        Delete what the earlier builds left on this server: the collection in use (one named after the account
         included), the manifest's where the two differ (an earlier version wrote the new pointer before it deleted the
         earlier collection, and could stop between the two), and the unplaced ones that the server holds. A delete
         that fails ends the start, while the workspace still names what the server holds: the next start tries again.

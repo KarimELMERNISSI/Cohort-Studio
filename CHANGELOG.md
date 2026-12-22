@@ -29,10 +29,17 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   gives the beginning of the names they used for your account, so that whoever runs the server can find these
   collections and delete them (see "Your index is rebuilt once", below). Where the deployment has a Qdrant server
   (`CMP_QDRANT_URL`), these versions used it even when you had emptied the address.
-- For developers: `QdrantIndex.reset` deletes the earlier collection, writes the new one's name, then makes it.
-  Without a pointer, `active_collection` is the collection the manifest names, never a name worked out from the
-  account's. `unplaced_collections(directory)` gives the server collections that no server's folder can hold, each
-  with its address where one is known, and `unplaced_folder(directory, name)` the folder that keeps one.
+- **The embedded Qdrant, in your workspace.** A rebuild now removes the files of the earlier index before it makes
+  the new one. On Windows they stayed in your workspace, on the machine that runs CohortStudio, with the passages
+  of documents you had removed since; your next **Initialise / reindex** with that engine removes those that are
+  left. A file that another program has open at that moment goes with the next start that finds it closed.
+- An embedded index whose files a power cut had damaged could not be built again: each start failed, with a sentence
+  about an address and a port. Such files now count as no index, and the start builds it.
+- For developers: on a server, `QdrantIndex.reset` deletes the earlier collection, writes the new one's name, then
+  makes it; embedded, it removes the files of every collection first. Without a pointer, `active_collection` is
+  the collection the manifest names, never a name worked out from the account's.
+  `unplaced_collections(directory)` gives the server collections that no server's folder can hold, each with its
+  address where one is known, and `unplaced_folder(directory, name)` the folder that keeps one.
   `QdrantIndex` takes no `collection` any more, and `user_collection` the name an account signs in with.
 
 ### Dependency updates: pandas 3.1.2, pypdf 7.2.0, LanceDB 0.42.1 and six others

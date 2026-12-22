@@ -566,9 +566,12 @@ new run and on the same engine. What it wrote there would mix with what the user
   - Embedding failures are reported after three attempts instead of leaving silent gaps in the index.
 - **Qdrant rebuilds** delete the earlier collection, write the new one's name in `collection.txt` (in one step),
   then make it (on a server `cmp_<32 hexadecimal digits>`, embedded `chunks_<id>`). Whichever step fails, a file of
-  the workspace names each collection that is left, and the next build deletes what this one could not. A name is
-  never used twice: embedded Qdrant on Windows can reload a deleted collection's files when the same name is
-  recreated.
+  the workspace names each collection that is left on a server, and the next build deletes what this one could not.
+  Embedded, the files of every collection in `storage/` are removed first, the client closed: on Windows the client
+  leaves a deleted collection's files, which it has open, and reads them again when the same name is made again (so
+  a name is never used twice). `exists`, which a start alone asks, removes those that another program had open
+  then. A folder that another program has open is refused and left as it is; files that cannot be read any more
+  count as no index.
 - **What 2.4.0 and 2.4.1 left on a Qdrant server.** They kept one manifest and one pointer for every place.
   `adopt_earlier_index` moves the manifest to its server's folder. A server collection that no server's folder can
   hold, such as one that only the pointer named, has a folder of the same form in `unplaced/`: its name in
