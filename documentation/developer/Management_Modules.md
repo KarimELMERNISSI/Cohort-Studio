@@ -4895,7 +4895,7 @@ whether that search answered. This is part of the RAGManager class composition p
 search the library (taxonomy, computed variables) and RAGManager itself share it._
 
 **Imports**:
-`logging`, `collections.abc.Callable`, `typing.Any`, `utils.logging_config.exception_said`
+`logging`, `threading`, `collections.abc.Callable`, `typing.Any`, `utils.logging_config.exception_said`
 
 ### class `LibrarySearchMixin` (rag_library.py)
 
@@ -4909,6 +4909,17 @@ Methods:
     - _library_passages
 
 **Methods:**
+
+- **library_searched**(`self`) -> `ComplexType`
+  > Whether the search of the document library that this thread's last request made answered; None before any
+  > search, and after a request that was stopped before its search.
+  >
+  > It is kept for each thread. When the user touches a page while a request runs, Streamlit runs the page again
+  > at once, in a thread of its own; the first request goes on beside it, on the same engine, until its next look
+  > at the page, and what its search did must not be read as the next request's.
+
+- **library_searched**(`self, answered: ComplexType`) -> `None`
+  > No description available.
 
 - **_library_passages**(`self, query: str, request: str, joined: Callable[ComplexType], k: int`) -> `ComplexType`
   > The library's ``k`` passages for ``query`` as ``joined`` writes them for a prompt, or None when the
@@ -4946,7 +4957,7 @@ The mixin pattern allows splitting a large class into focused modules
 while maintaining a single class interface for existing code._
 
 **Imports**:
-`json`, `logging`, `os`, `re`, `collections.abc.Callable`, `collections.abc.Iterable`, `collections.abc.Sequence`, `pathlib.Path`, `pandas`, `rapidfuzz.process`, `core.workspace.UserScope`, `core.workspace.library_pdfs`, `manage.ai_payload.OLLAMA`, `manage.ai_payload.column_profile`, `manage.ai_payload.document_name`, `manage.ai_payload.frequent_values`, `manage.ai_payload.provider_label`, `manage.ai_payload.recipient`, `manage.ai_payload.safe_stats`, `manage.ai_payload.server_recipient`, `manage.ai_payload.store_recipient`, `manage.ai_payload.taxonomy_for_prompt`, `manage.rag.providers.AI_PROVIDERS`, `manage.rag.providers.cloud_providers`, `manage.rag.providers.declared`, `manage.rag.providers.default_models`, `manage.rag.providers.default_provider`, `manage.rag.providers.embedding_providers`, `manage.rag.providers.server_key`, `manage.server_addresses.ADDRESS_REMOVED`, `prompts.anomaly_criteria_prompt`, `prompts.context_analysis`, `prompts.refine_taxonomy`, `prompts.wise_enrichment`, `utils.llm_utils.ProviderError`, `utils.llm_utils.StructuredOutputHelper`, `utils.llm_utils.clean_json_response`, `utils.llm_utils.parse_json_safe`, `utils.llm_utils.provider_error`, `utils.logging_config.audit_logger`, `utils.logging_config.redact_secrets`, `utils.logging_config.single_line`, `rag_computed_vars.ComputedVarsMixin`, `rag_documents.DocumentsMixin`, `rag_taxonomy.TaxonomyMixin`
+`copy`, `json`, `logging`, `os`, `re`, `collections.abc.Callable`, `collections.abc.Iterable`, `collections.abc.Sequence`, `pathlib.Path`, `pandas`, `rapidfuzz.process`, `core.workspace.UserScope`, `core.workspace.library_pdfs`, `manage.ai_payload.OLLAMA`, `manage.ai_payload.column_profile`, `manage.ai_payload.document_name`, `manage.ai_payload.frequent_values`, `manage.ai_payload.provider_label`, `manage.ai_payload.recipient`, `manage.ai_payload.safe_stats`, `manage.ai_payload.server_recipient`, `manage.ai_payload.store_recipient`, `manage.ai_payload.taxonomy_for_prompt`, `manage.rag.providers.AI_PROVIDERS`, `manage.rag.providers.cloud_providers`, `manage.rag.providers.declared`, `manage.rag.providers.default_models`, `manage.rag.providers.default_provider`, `manage.rag.providers.embedding_providers`, `manage.rag.providers.server_key`, `manage.server_addresses.ADDRESS_REMOVED`, `prompts.anomaly_criteria_prompt`, `prompts.context_analysis`, `prompts.refine_taxonomy`, `prompts.wise_enrichment`, `utils.llm_utils.ProviderError`, `utils.llm_utils.StructuredOutputHelper`, `utils.llm_utils.clean_json_response`, `utils.llm_utils.parse_json_safe`, `utils.llm_utils.provider_error`, `utils.logging_config.audit_logger`, `utils.logging_config.redact_secrets`, `utils.logging_config.single_line`, `rag_computed_vars.ComputedVarsMixin`, `rag_documents.DocumentsMixin`, `rag_taxonomy.TaxonomyMixin`
 
 ### class `RAGManager` (rag_manager.py)
 
@@ -5156,6 +5167,8 @@ Computed Variable Methods (from ComputedVarsMixin):
 
 - **refine_variable_taxonomy**(`self, current_taxonomy, feedback_dict, columns_info`) -> `None`
   > Refines specific variables in the taxonomy based on user feedback.
+  > Returns (taxonomy, error). The refined taxonomy is another one, which the page opens once the request has
+  > answered; the one that is open stays as it is, also when the request is interrupted or fails.
 
 - **suggest_anomaly_criteria**(`self, description, columns, sample_data, mode`) -> `None`
   > Suggests plausibility rules or inclusion criteria based on natural language description.
@@ -5340,14 +5353,16 @@ Methods:
 - **generate_variable_taxonomy**(`self, columns_info, existing_mapping, deep_analysis, progress_callback`) -> `None`
   > Generates a taxonomy mapping for the provided columns.
   > If deep_analysis is True, uses a multi-step pipeline for richer results.
+  > Returns (taxonomy, formulas, error): the formulas, by their id, are those the deep analysis found.
   >
   > Either way the document library is searched once, for the variables' definitions. Afterwards
   > ``library_searched`` says whether that search answered: False when it raised, and the chat model drew the
   > taxonomy without passages; None before any search.
   >
-  > The taxonomy is returned, not opened (``variable_taxonomy`` stays as it was): the page opens it once the
-  > request has answered. A touch of the page stops the request between two steps, and a taxonomy half made
-  > would then stand in place of the one that was open.
+  > Both are returned, not opened (``variable_taxonomy`` stays as it was): the page opens them together, once the
+  > request has answered. A touch of the page stops the request, but only at its next look at the page: until
+  > then it goes on beside the page's next run, on the same engine. What it wrote there would stand in place of
+  > the taxonomy that is open, or mix with one opened meanwhile.
 
 - **_merge_stats**(`self, taxonomy, columns_info`) -> `None`
   > Merges statistical info from columns_info into the taxonomy, only what may be sent (manage.ai_payload):
@@ -5359,21 +5374,21 @@ Methods:
   > existing_mapping: Dict of manual renames (original -> new) to use as ground truth.
 
 - **_generate_advanced_taxonomy**(`self, columns_info, existing_mapping, progress_callback`) -> `None`
-  > Orchestrates the multi-step taxonomy generation pipeline.
+  > Orchestrates the multi-step taxonomy generation pipeline. Returns (taxonomy, formulas, error).
 
-- **_enrich_graph_metadata**(`self, taxonomy, columns_info`) -> `None`
+- **_enrich_graph_metadata**(`self, taxonomy, columns_info, formulas`) -> `None`
   > Step 4: Identify node types and relationships for graph visualization.
 
 - **_identify_standard_concepts**(`self, columns_info, existing_mapping`) -> `None`
   > Step 1: Map variables to standard medical concepts.
 
 - **_enrich_with_formulas**(`self, taxonomy, columns_info`) -> `None`
-  > Step 2: Identify formula relationships (Structured).
+  > Step 2: Identify formula relationships (Structured). Returns the taxonomy and the formulas by their id.
 
 - **_contextualize_variables**(`self, taxonomy, columns_info`) -> `None`
   > Step 3: Add clinical usage and interpretation context.
 
-- **_resolve_formula_links**(`self, taxonomy`) -> `None`
+- **_resolve_formula_links**(`self, taxonomy, formulas`) -> `None`
   > Step 4: Resolve 'External' formula inputs to internal keys via LLM.
 
 - **_unify_synonyms**(`self, new_candidates, existing_keys`) -> `None`

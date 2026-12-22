@@ -2793,7 +2793,8 @@ and a start or a stop of the engine would otherwise show another one under this 
 
 - **Returns**: `None`
 
-Ask the AI engine for a taxonomy of the dataset and open it. Returns the request's error, None once open.
+Ask the AI engine for a taxonomy of the dataset and open it, with its formulas. Returns the request's error,
+None once open.
 
 It is opened whole or not at all: a touch of the page stops the script on the way, and what was open is then
 as it was. The page's next run finds the mark left here and says so: the taxonomy it shows would otherwise be
