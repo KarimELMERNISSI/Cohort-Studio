@@ -57,23 +57,25 @@ def test_ordinary_messages_and_the_setup_token_are_kept() -> None:
         assert redact_secrets(message) == message
 
 
-def test_the_log_shows_neither_the_key_nor_its_traceback(plain_log_records: None) -> None:
-    """The handler's filter alone, on records as Python makes them."""
+@pytest.mark.parametrize("formatted_before", [False, True])
+def test_the_log_shows_neither_the_key_nor_its_traceback(
+    monkeypatch: pytest.MonkeyPatch, plain_log_records: None, formatted_before: bool
+) -> None:
+    """The handler's filter alone, on records as Python makes them; also on a record that a handler without the filter
+    wrote first: a formatter leaves the traceback it made on the record, for the next one."""
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
     handler.addFilter(RedactSecrets())
     logger = logging.getLogger("tests.redaction")
-    logger.addHandler(handler)
-    logger.propagate = False
+    before = [logging.StreamHandler(io.StringIO())] if formatted_before else []
+    monkeypatch.setattr(logger, "handlers", [*before, handler])
+    monkeypatch.setattr(logger, "propagate", False)
     refusal = f"Consumer 'api_key:{GOOGLE}' has been suspended."
+    logger.warning("Embedding attempt failed: %s", refusal)
     try:
-        logger.warning("Embedding attempt failed: %s", refusal)
-        try:
-            raise RuntimeError(refusal)
-        except RuntimeError:
-            logger.exception("All Gemini embedding attempts failed")
-    finally:
-        logger.removeHandler(handler)
+        raise RuntimeError(refusal)
+    except RuntimeError:
+        logger.exception("All Gemini embedding attempts failed")
     written = stream.getvalue()
     assert GOOGLE not in written
     assert written.count(REDACTED) == 2 and "RuntimeError" in written

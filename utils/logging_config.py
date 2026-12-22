@@ -354,7 +354,9 @@ class RedactSecrets(logging.Filter):
         except Exception:  # a malformed call is reported by the handler as usual
             return True
         if record.exc_info and not record.exc_text:
-            record.exc_text = redact_secrets(logging.Formatter().formatException(record.exc_info))
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+        if record.exc_text:  # also the one that another handler's formatter left on the record
+            record.exc_text = redact_secrets(record.exc_text)
         return True
 
 
