@@ -348,6 +348,18 @@ Switches off the LangChain tracing service (LangSmith) at start-up: a tracing va
 environment would send every prompt there, outside the data-sharing confirmation. LangSmith's global switch is
 set off too, which wins over any variable it reads later. Returns the variables that were on.
 
+### def `drop_library_variables` (ai_payload.py)
+
+- **Arguments**: ``
+
+- **Returns**: `list[str]`
+
+Takes out of the process, at start-up, the variables that the AI providers' libraries would follow
+(``library_variables``, declared by each provider): one set for another program sends the requests to another
+address, adds its headers to them, or writes the prompts in the log. Called before any of these libraries is
+loaded, which is when they set their own log; and for good, since each client built reads the others again.
+Returns the names of those that were set, which the log says too; never a value, which can hold a token.
+
 ---
 
 ## authz.py
@@ -3217,6 +3229,15 @@ Embedding connector for Mistral AI embeddings (mistral-embed).
 
 - **embed_query**(`self, text: str`) -> `list[float]`
   > No description available.
+
+### def `_client` (mistral.py)
+
+- **Arguments**: `config: ProviderConfig`
+
+- **Returns**: `Any`
+
+OpenAI's client on Mistral AI's API, without the organisation and the project that its library reads in the
+server's environment (OPENAI_ORG_ID, OPENAI_PROJECT_ID): those of an account at OpenAI.
 
 ---
 
