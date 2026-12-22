@@ -1289,12 +1289,16 @@ configuration (`from_config`), and is loaded when used. A custom provider is ins
      its kind: the gate refuses it in the function that built it, quoted or not.
    - **A quality gate** (`tests/test_quality_gates.py`) reads the logging calls for both: a logger held in a name,
      in an attribute or obtained by `getLogger`, and the names a function gives a caught exception, its text or a
-     reply's words (by `=`, an annotated assignment or `+=`). Not seen: a reply's words read through any other
-     attribute or method (`content_blocks`, `tool_calls`, `iter_lines()`, pypdf's `extract_text()`), a text that
-     another function read and returned, or that is given to a function which writes it
-     (`_report(response.text)`), a reply object written whole, a body read by `getattr`, a prompt itself, a name
-     given by `for`, `with` or `:=`, and an attribute set in another function. Refused though it holds no reply:
-     a name given a reply anywhere in a function counts as one in the whole function, as do the object an
+     reply's words (by `=`, an annotated assignment or `+=`). It follows a reply's words into a function that is
+     given them when a call names it alone, in whichever file it is (`parse_json_safe(reply.content)`): the
+     parameter then holds a reply's words, in that function and in those it gives them to. Not seen: a reply's
+     words read through any other attribute or method (`content_blocks`, `tool_calls`, `iter_lines()`, pypdf's
+     `extract_text()`), a text that another function read and returned, or that is given to a method, to a
+     function of a module that the call names, to a class or to a callback (`self._report(response.text)`,
+     `llm_utils.parse_json_safe(reply.content)`), a reply object written or given whole, a body read by
+     `getattr`, a prompt itself, a name given by `for`, `with` or `:=`, or by the function around, an attribute
+     set in another function, and an exception given to a function (`_failed(exc)`). Refused though it holds no
+     reply: a name given a reply anywhere in a function counts as one in the whole function, as do the object an
      attribute or a key is set on (`self.last = response.text` makes `self` one) and every name given from them;
      so does any `.text` or `.content`, whatever it belongs to (`step.text`). A line refused wrongly goes into
      the gate's `_EXCEPTION_READ`, with its reason.

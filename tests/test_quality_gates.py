@@ -3,6 +3,7 @@
 import ast
 import re
 import tomllib
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -176,15 +177,17 @@ def _is_logger(node: ast.AST, named: set[str]) -> bool:
     return _gives_a_logger(node)
 
 
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 
 
-def _texts_held(scope: ast.AST) -> tuple[set[str], set[str]]:
+def _texts_held(scope: ast.AST, given: Iterable[str] = ()) -> tuple[set[str], set[str]]:
     """The names of ``scope`` (a function, or the module) that hold a text, in two sets: those given an exception
     or its text (``last = exc``, ``err = f"failed: {exc}"``), and those given a reply's words
-    (``err_msg = f"HTTP 500: {response.text}"``); each also from such a name. A name given both is a reply's."""
+    (``err_msg = f"HTTP 500: {response.text}"``); each also from such a name. A name given both is a reply's, and
+    so is each parameter of ``given``, which a call gives a reply's words."""
     held: set[str] = set()
-    replies: set[str] = set()
+    replies: set[str] = set(given)
 
     def walk(node: ast.AST, caught: set[str]) -> bool:
         grew = False
@@ -210,13 +213,82 @@ def _texts_held(scope: ast.AST) -> tuple[set[str], set[str]]:
     return held, replies
 
 
-def _logged_exception_texts(tree: ast.AST, source: str) -> list[tuple[int, str]]:
-    found: list[tuple[int, str]] = []
-    named = _logger_names(tree)
+def _called_by_name(trees: Sequence[ast.AST]) -> list[dict[str, list[_Function]]]:
+    """For each file, the functions that a name alone calls there: its own, and those of the other files that it
+    imports, by the name it gives them. A name alone calls no method: a class's functions are left out."""
+    own: list[dict[str, list[_Function]]] = []
+    everywhere: dict[str, list[_Function]] = {}
+    for tree in trees:
+        methods = {part for node in ast.walk(tree) if isinstance(node, ast.ClassDef) for part in node.body}
+        own.append({})
+        for node in ast.walk(tree):
+            if isinstance(node, _Function) and node not in methods:
+                own[-1].setdefault(node.name, []).append(node)
+                everywhere.setdefault(node.name, []).append(node)
+    imported = [
+        {
+            alias.asname or alias.name: everywhere.get(alias.name, [])
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+        }
+        for tree in trees
+    ]
+    return [elsewhere | here for elsewhere, here in zip(imported, own, strict=True)]
+
+
+def _given_a_reply(function: _Function, call: ast.Call, replies: set[str]) -> set[str]:
+    """The names under which ``function`` holds a reply's words that ``call`` gives it: a parameter, by its place or
+    its keyword, or what gathers the others (``*parts``, ``**extra``)."""
+    asked = function.args
+    places = [parameter.arg for parameter in (*asked.posonlyargs, *asked.args)]
+    keywords = {*places, *(parameter.arg for parameter in asked.kwonlyargs)}
+    rest, others = getattr(asked.vararg, "arg", None), getattr(asked.kwarg, "arg", None)
+    parts = [(places[i] if i < len(places) else rest, part) for i, part in enumerate(call.args)]
+    parts += [(k.arg if k.arg in keywords else others, k.value) for k in call.keywords]
+    return {name for name, part in parts if name and _reads_exception_text(part, set(), replies)}
+
+
+def _parameters_given_a_reply(trees: Sequence[ast.AST]) -> dict[ast.AST, set[str]]:
+    """The parameters that hold a reply's words because a call gives them, by function: from any of the files, when
+    the call names the function alone, and on to the functions it calls in its turn."""
+    calls: dict[ast.AST, list[tuple[ast.Call, list[_Function]]]] = {}
+
+    def collect(node: ast.AST, scope: ast.AST, called: Mapping[str, list[_Function]]) -> None:
+        if isinstance(node, _SCOPES):
+            scope = node
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and called.get(node.func.id):
+            calls.setdefault(scope, []).append((node, called[node.func.id]))
+        for child in ast.iter_child_nodes(node):
+            collect(child, scope, called)
+
+    for tree, called in zip(trees, _called_by_name(trees), strict=True):
+        collect(tree, tree, called)
+    given: dict[ast.AST, set[str]] = {}
+    waiting = list(calls)
+    while waiting:  # each scope once, and again when a call gives it a reply's words that it did not hold
+        scope = waiting.pop()
+        _, replies = _texts_held(scope, given.get(scope, ()))
+        for call, functions in calls[scope]:
+            for function in functions:
+                new = _given_a_reply(function, call, replies) - given.get(function, set())
+                if new:
+                    given.setdefault(function, set()).update(new)
+                    if function in calls:
+                        waiting.append(function)
+    return given
+
+
+def _logged_exception_texts(sources: Mapping[str, str]) -> list[tuple[str, int, str]]:
+    """The logging calls of some files (the text of each, by its name) that write an exception's text or a reply's
+    words: the file, the line and the call."""
+    trees = {name: ast.parse(source) for name, source in sources.items()}
+    given = _parameters_given_a_reply(list(trees.values()))
+    found: list[tuple[str, int, str]] = []
 
     def visit(node: ast.AST, caught: set[str], held: set[str], replies: set[str]) -> None:
         if isinstance(node, _SCOPES):
-            held, replies = _texts_held(node)
+            held, replies = _texts_held(node, given.get(node, ()))
         if isinstance(node, ast.ExceptHandler) and node.name:
             caught = caught | {node.name}
         if (
@@ -229,11 +301,14 @@ def _logged_exception_texts(tree: ast.AST, source: str) -> list[tuple[int, str]]
                 for arg in [*node.args, *(k.value for k in node.keywords if k.arg not in _NOT_TEXT)]
             )
         ):
-            found.append((node.lineno, " ".join((ast.get_source_segment(source, node) or "").split())))
+            said = ast.get_source_segment(sources[name], node) or ""
+            found.append((name, node.lineno, " ".join(said.split())))
         for child in ast.iter_child_nodes(node):
             visit(child, caught, held, replies)
 
-    visit(tree, set(), *_texts_held(tree))
+    for name, tree in trees.items():
+        named = _logger_names(tree)
+        visit(tree, set(), *_texts_held(tree))
     return found
 
 
@@ -255,13 +330,18 @@ def test_a_logging_call_names_a_caught_exception_by_its_kind_or_without_its_valu
     through ``without_values`` either: that function hides what an exception's text quotes, and a reply in
     plain text or HTML quotes nothing.
 
+    A reply's words are followed into a function that is given them when a call names it alone, whichever file it
+    is in (``parse_json_safe(reply.content)``): the parameter then holds a reply's words, in that function and in
+    those it gives them to.
+
     Not seen here: a reply's words read through any other attribute or method (``content_blocks``,
     ``tool_calls``, ``iter_lines()``, pypdf's ``extract_text()``), a text that another function read and
-    returned, or that is given to a function which writes it (``_report(response.text)``), a reply object written
-    whole, a body read by ``getattr``, a prompt itself, a name given by ``for``, ``with`` or ``:=``, and an
-    attribute set in another function. An exception the application raises with a reply's body hides its API
-    keys and quotes it (``{redact_secrets(reply.text)!r}``), so that ``exception_said`` hides it where the
-    exception is caught.
+    returned, or that is given to a method, to a function of a module that the call names, to a class or to a
+    callback (``self._report(response.text)``, ``llm_utils.parse_json_safe(reply.content)``), a reply object
+    written or given whole, a body read by ``getattr``, a prompt itself, a name given by ``for``, ``with`` or
+    ``:=``, or by the function around, an attribute set in another function, and an exception given to a function
+    (``_failed(exc)``). An exception the application raises with a reply's body hides its API keys and quotes it
+    (``{redact_secrets(reply.text)!r}``), so that ``exception_said`` hides it where the exception is caught.
 
     Refused though it holds no reply's words: a name given a reply anywhere in a function is a reply's in the
     whole function, and so are the object an attribute or a key is set on (``self.last = response.text`` makes
@@ -272,14 +352,15 @@ def test_a_logging_call_names_a_caught_exception_by_its_kind_or_without_its_valu
     ``_EXCEPTION_READ`` with its reason.
     """
     hits, used = [], set()
-    for file in _files(*SOURCE_DIRS, "manage_users.py"):
-        rel = file.relative_to(ROOT).as_posix()
-        source = file.read_text(encoding="utf-8")
-        for line, call in _logged_exception_texts(ast.parse(source), source):
-            allowed = [key for key in _EXCEPTION_READ if key[0] == rel and key[1] in call]
-            used.update(allowed)
-            if not allowed:
-                hits.append(f"{rel}:{line}: {call[:120]}")
+    sources = {
+        file.relative_to(ROOT).as_posix(): file.read_text(encoding="utf-8")
+        for file in _files(*SOURCE_DIRS, "manage_users.py")
+    }
+    for rel, line, call in _logged_exception_texts(sources):
+        allowed = [key for key in _EXCEPTION_READ if key[0] == rel and key[1] in call]
+        used.update(allowed)
+        if not allowed:
+            hits.append(f"{rel}:{line}: {call[:120]}")
     assert not hits, "a logging call writes an exception's text or a reply's body:\n" + "\n".join(hits)
     assert used == set(_EXCEPTION_READ), f"entries no call uses: {sorted(set(_EXCEPTION_READ) - used)}"
 
@@ -318,7 +399,7 @@ def test_the_logging_gate_reads_each_way_of_writing_an_exception() -> None:
         "    _audit.info('u %s', last)\n"
         "    _audit.info('v %s', exception_kind(last))\n"
     )
-    found = [line for line, _ in _logged_exception_texts(ast.parse(source), source)]
+    found = [line for _, line, _ in _logged_exception_texts({"a file": source})]
     assert found == [4, 5, 6, 7, 8, 22, 23, 24, 25, 28, 29, 31, 33]
 
 
@@ -360,11 +441,54 @@ def test_the_logging_gate_reads_a_reply_as_it_reads_an_exception() -> None:
         "    logger.error('B %s', exception_said(failure))\n"
         "    logger.debug('C %s', stream.read(200))\n"
     )
-    found = [line for line, _ in _logged_exception_texts(ast.parse(source), source)]
+    found = [line for _, line, _ in _logged_exception_texts({"a file": source})]
     # 9 and 17: a reply through without_values, read directly and through a name; 27, an exception's text through
     # it, is not found; 29: a text that holds a reply beside an exception is a reply's; 31 and 32: the kind of an
     # exception built from a reply is not found, and 33, its text written in the same function, is
     assert found == [2, 3, 4, 6, 9, 12, 15, 17, 18, 19, 20, 21, 29, 33, 34]
+
+
+def test_the_logging_gate_follows_a_reply_into_the_functions_it_is_given_to() -> None:
+    """``parse_json_safe`` wrote the first 200 characters of a chat model's reply into the log. The reply came to it
+    as a parameter, from other files and through another function, and the gate read each function alone."""
+    readers = (
+        "def parse(text, default=None):\n"
+        "    logger.warning('a %s', text[:200])\n"
+        "    logger.warning('b %d characters', len(text))\n"
+        "    logger.warning('c %s', default)\n"
+        "def checked(schema, text):\n"
+        "    start = text[:80]\n"
+        "    logger.debug('d %s', start)\n"
+        "    logger.debug('e %s', schema)\n"
+        "    return parse(text)\n"
+        "def told(message, *parts, hint=None, **extra):\n"
+        "    logger.debug('f %s', message)\n"
+        "    logger.debug('g %s', parts)\n"
+        "    logger.debug('h %s', hint)\n"
+        "    logger.debug('i %s', extra)\n"
+        "class Reader:\n"
+        "    def checked(self, schema, text):\n"
+        "        logger.debug('j %s', schema)\n"
+    )
+    asks = (
+        "from readers import checked, told as say\n"
+        "def parse(text):\n"
+        "    logger.debug('k %s', text)\n"
+        "def ask():\n"
+        "    checked(Proxy, reply.content)\n"
+        "    say('why', 1, reply.text)\n"
+        "    parse('fixed words')\n"
+    )
+    by_keyword = "from readers import told\ntold('why', hint=reply.text)\ntold('why', seen=reply.text)\n"
+    # a parameter written (2, given through ``checked``), a name given from one (7), and what gathers the others
+    # (12); neither a length nor a parameter given something else. The method of the same name is not called by it
+    # alone (17), and a file's own function is not another's (3 of the second). Whichever file is read first
+    for files in ({"readers": readers, "asks": asks}, {"asks": asks, "readers": readers}):
+        found = _logged_exception_texts(files)
+        assert [(name, line) for name, line, _ in found] == [("readers", n) for n in (2, 7, 12)]
+    found = _logged_exception_texts({"readers": readers, "by keyword": by_keyword})
+    assert [line for _, line, _ in found] == [13, 14]
+    assert _logged_exception_texts({"readers": readers}) == []  # no call gives a reply
 
 
 def test_version_is_recorded_in_the_changelog() -> None:

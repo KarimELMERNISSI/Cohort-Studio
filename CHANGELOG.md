@@ -6,7 +6,7 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
-### The server's log: an Ollama server's error reply is no longer written to it
+### The server's log: an Ollama server's error reply and a chat model's reply are no longer written to it
 
 - **A chat request.** When an Ollama server answered a chat request with an error (any status but 200), the
   Ollama connector wrote the server's reply whole into the server's log, after "Ollama HTTP" and the status. A
@@ -30,14 +30,33 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   Ollama query embedding"). A reply over several lines goes on over the lines that follow, up to the next line
   that starts with a date. The Documents chat's "RAG Chat Error" line, and the last line of the traceback under
   it, held the same reply.
+- **A chat model's reply that is not JSON, with any provider.** Many AI requests ask the chat model for JSON: the
+  suggestions of formulas, concepts and imputations, a proxy, the graph of a document. When a reply could not be
+  read as JSON, its first 200 characters were written to the server's log (every version since 2.1.0). A reply can
+  repeat what it was sent: passages of your documents, the summary of a column or, in the dialog **Clean a
+  variable's values** (below, not yet released), the values themselves. Five of these requests read an Ollama
+  server's error reply in the same way, so the log got its start a second time: the graph of a document, the
+  imputation formulas, the notation of the suggested formulas, **Find Proxy** and **Find Alternative Formula**. The
+  log now gets the reply's length alone ("A chat model's reply could not be read as JSON (412 characters)").
+- **A reply that is JSON, with a field of another type than asked**, in **Find Proxy** and **Find Alternative
+  Formula**: a list of names where one was asked for. The library that reads it (Pydantic) printed that field's
+  words, cut when long, on the server's output beside the log (every version since 2.1.0). It no longer does. The
+  log names the field alone, since "No cell or path in the server's log" (below, not yet released).
+- In a log kept from 2.1.0 to 2.4.1, look for the lines that hold "Failed to parse JSON:" (the first 200 characters
+  of a reply) or "Schema validation failed:" (that field's words, whole), and in the server's output for "Pydantic
+  serializer warnings:", whose next lines hold them. Version 2.0.0 wrote the first 200 characters of a reply on the
+  server's output, after "JSON Error in formulas:" or "JSON Error in context:". A reply over several lines goes on
+  over the lines that follow, here too.
 - For developers: the quality gate that reads the logging calls for an exception's text
   (`tests/test_quality_gates.py`) now reads a reply's words too: the `.text`, `.content`, `.json()`, `.read()`
   and `.reason_phrase` of a server's reply, the `.content` and `.text()` of a chat model's, a document's
-  `.page_content`, in the call itself or through a name that was given one. A status and a length (`len`) stay
-  allowed. `without_values` is no way to write a reply: it hides what an exception's text quotes, and a reply in
-  plain text quotes nothing; the gate refuses a reply given to it. An exception raised with a reply's body hides
-  its API keys and quotes it (`{redact_secrets(reply.text)!r}`), and is written where it is caught. The chat
-  connector's line was the only such logging call in the application.
+  `.page_content`, in the call itself or through a name that was given one. It follows them into a function that
+  is given them when a call names it alone, in whichever file it is: `utils.llm_utils.parse_json_safe` wrote the
+  chat model's reply that it was given. A status and a length (`len`) stay allowed. `without_values` is no way to
+  write a reply: it hides what an exception's text quotes, and a reply in plain text quotes nothing; the gate
+  refuses a reply given to it. An exception raised with a reply's body hides its API keys and quotes it
+  (`{redact_secrets(reply.text)!r}`), and is written where it is caught. Beside these two lines, the chat
+  connector's and `parse_json_safe`'s, the gate finds no such logging call in the application.
 
 ### AI engine: each start forgets the concepts drawn before, and the suggestions say when your library was not searched
 

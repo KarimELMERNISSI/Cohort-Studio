@@ -138,7 +138,8 @@ def parse_json_safe(text: str, default: Any = None) -> Any:
     except (ValueError, SyntaxError):
         pass
     
-    logger.warning(f"Failed to parse JSON: {text[:200]}...")
+    # the reply's length, never its words: a chat model repeats what it was sent, values of the data among it
+    logger.warning("A chat model's reply could not be read as JSON (%d characters)", len(text))
     return default if default is not None else {}
 
 

@@ -423,7 +423,8 @@ class ComputedVarsMixin:
             # Use Pydantic validation for structured output
             result, error = validate_and_parse(response.content, ProxyVariable)
             if result:
-                return result.model_dump()
+                # with no warning: of a field of another type than asked, it prints the reply's words
+                return result.model_dump(warnings=False)
             return parse_json_safe(response.content, default={"proxy_found": False})
         except Exception as e:
             logger.warning("suggest_proxy_variable failed: %s", exception_said(e))
@@ -439,7 +440,8 @@ class ComputedVarsMixin:
             # Use Pydantic validation for structured output
             result, error = validate_and_parse(response.content, AlternativeFormula)
             if result:
-                return result.model_dump()
+                # with no warning: of a field of another type than asked, it prints the reply's words
+                return result.model_dump(warnings=False)
             return parse_json_safe(response.content, default={"alternative_found": False})
         except Exception as e:
             logger.warning("suggest_alternative_formula failed: %s", exception_said(e))
