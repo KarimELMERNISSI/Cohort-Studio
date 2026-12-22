@@ -234,20 +234,64 @@ def _answered_status(exc: BaseException) -> int | None:
     return None
 
 
+# The short codes written beside a reply's status: a spent credit and too many requests are both a 429, and a search
+# that fails sends its user to the log. A code is text from the reply, and a library passes on whatever stands there: it
+# is written from this list alone, when it is one of these names, whole. From the providers' public pages, read on
+# 22 December 2026: OpenAI's guide to its error codes ("insufficient_quota" is there an error's type, kept for a server
+# that gives it as the code), and Google's google.rpc.Code, without DATA_LOSS, which would read as a loss of the study's
+# data. Never a name that classes what was sent (a content filter's): it would say something of the data
+_REPLY_CODES = (
+    "credit_balance_exhausted",
+    "insufficient_quota",
+    "organization_spend_limit_exceeded",
+    "project_spend_limit_exceeded",
+    "api_key_spend_limit_exceeded",
+    "organization_usage_limit_exceeded",
+    "rate_limit_exceeded",
+    "slow_down",
+    "model_not_found",
+    "server_is_overloaded",
+    "INVALID_ARGUMENT",
+    "FAILED_PRECONDITION",
+    "OUT_OF_RANGE",
+    "UNAUTHENTICATED",
+    "PERMISSION_DENIED",
+    "NOT_FOUND",
+    "ABORTED",
+    "ALREADY_EXISTS",
+    "RESOURCE_EXHAUSTED",
+    "CANCELLED",
+    "UNKNOWN",
+    "INTERNAL",
+    "UNIMPLEMENTED",
+    "UNAVAILABLE",
+    "DEADLINE_EXCEEDED",
+)
+
+
+def _reply_code(exc: BaseException) -> str:
+    """The short code of the reply an exception was raised for, where the library keeps it (OpenAI's ``code``, Google's
+    ``status``), when it is one of ``_REPLY_CODES``; "" for any other text."""
+    given = [value for name in ("code", "status") if isinstance(value := getattr(exc, name, None), str)]
+    return next((known for known in _REPLY_CODES if known in given), "")
+
+
 def exception_said(exc: BaseException) -> str:
     """
     An exception for the log, where a call site chooses it for a service's error (an identity or AI provider's
     reply, a store's refusal): its kind, then its text without quoted strings and paths (:func:`without_values`).
-    An error raised for a reply is written by its kind and the HTTP status alone ("RateLimitError (HTTP 429 Too
-    Many Requests)"): its text is the reply's words, which can repeat what the service was sent, and a library
-    that quotes them in one version writes them bare in the next.
+    An error raised for a reply is written by its kind, the HTTP status and, when it is a known one, the provider's
+    short code ("RateLimitError (HTTP 429 Too Many Requests, credit_balance_exhausted)"): its text is the reply's
+    words, which can repeat what the service was sent, and a library that quotes them in one version writes them
+    bare in the next.
     Where the failure comes from a computation on the data, log the kind alone (:func:`exception_kind`): a text can
     hold a value that no quote surrounds ("KeyError: 990017", "year must be in 1..9999, not 12021").
     """
     kind = type(exc).__name__
     try:
         if (status := _answered_status(exc)) is not None:
-            return f"{kind} (HTTP {status_said(status)})"
+            code = _reply_code(exc)
+            return f"{kind} (HTTP {status_said(status)}{f', {code}' if code else ''})"
         text = without_values(exc)
     except Exception:  # an exception whose own text cannot be written
         return kind

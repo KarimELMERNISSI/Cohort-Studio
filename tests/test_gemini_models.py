@@ -106,8 +106,8 @@ def test_a_refusal_is_logged_without_what_it_quotes(caplog: pytest.LogCaptureFix
 
 def test_an_error_google_answers_is_logged_by_its_status(caplog: pytest.LogCaptureFixture) -> None:
     """Through google-genai itself. The words of the reply are for the user who asked: it can repeat what it was sent.
-    The log gets the error's kind and status, in the connector's own lines and in any line that writes the exception
-    it raises again."""
+    The log gets the error's kind, status and code, in the connector's own lines and in any line that writes the
+    exception it raises again."""
     genai = pytest.importorskip("google.genai", reason="the Gemini SDK is in the optional 'ai' extra")
     httpx = pytest.importorskip("httpx")
     words = "the prompt is too long: participant PX007, of Ward 9B"
@@ -124,7 +124,7 @@ def test_an_error_google_answers_is_logged_by_its_status(caplog: pytest.LogCaptu
     assert chat.listed_models() is None
     with pytest.raises(Exception, match="participant PX007") as raised:
         embeddings.embed_query("a question")
-    said = "ClientError (HTTP 400 Bad Request)"
+    said = "ClientError (HTTP 400 Bad Request, INVALID_ARGUMENT)"
     assert exception_said(raised.value) == said
     lines = [r.getMessage() for r in caplog.records if r.name == "manage.rag.providers.gemini"]
     assert len(lines) > 3 and all(said in line for line in lines)

@@ -238,7 +238,7 @@ def test_an_error_raised_for_a_reply_is_said_by_its_status() -> None:
 
     for kept, said in (
         ({"status_code": 400, "code": "too_long"}, "Refused (HTTP 400 Bad Request)"),
-        ({"code": 404, "status": "NOT_FOUND"}, "Refused (HTTP 404 Not Found)"),
+        ({"code": 404, "status": "not here"}, "Refused (HTTP 404 Not Found)"),
         ({"response": Reply()}, "Refused (HTTP 429 Too Many Requests)"),
         ({"status_code": 529}, "Refused (HTTP 529)"),  # a status with no standard phrase
         ({"status_code": 999}, "Refused (HTTP 999)"),  # a gateway's own: three digits are a status
@@ -254,6 +254,55 @@ def test_an_error_raised_for_a_reply_is_said_by_its_status() -> None:
         {"code": 999},
     ):
         assert exception_said(Refused(**kept)) == f"Refused: the prompt is too long: {MARK}"
+
+
+def test_a_providers_known_code_is_said_beside_the_status() -> None:
+    """A spent credit and too many requests are both a 429: the code tells them apart. It is text of the reply, so only
+    a name of the closed list is written, and only when the code is that name, whole."""
+
+    class Refused(Exception):
+        def __init__(self, **kept: object) -> None:
+            super().__init__(MARK)
+            vars(self).update(kept)
+
+    spent, busy = "credit_balance_exhausted", "rate_limit_exceeded"
+    for kept, said in (
+        ({"code": spent}, f", {spent}"),
+        ({"code": busy}, f", {busy}"),
+        # the reply's own text, a known name inside it, its other fields, another kind of value
+        ({"code": MARK}, ""),
+        ({"code": f"{busy} for {MARK}"}, ""),
+        ({"type": spent, "param": busy, "message": busy}, ""),
+        ({"code": [busy]}, ""),
+    ):
+        refused = Refused(status_code=429, **kept)
+        assert exception_said(refused) == f"Refused (HTTP 429 Too Many Requests{said})"
+    assert exception_said(Refused(code=busy)) == f"Refused: {MARK}"  # no reply, no status
+
+
+def test_the_code_is_found_where_the_providers_libraries_keep_it() -> None:
+    """The two libraries' own errors, made from a reply as they make them: no request is sent."""
+    openai = pytest.importorskip("openai", reason="the OpenAI SDK is in the optional 'ai' extra")
+    google = pytest.importorskip(
+        "google.genai.errors", reason="google-genai is in the optional 'ai' extra"
+    )
+    http = pytest.importorskip("httpx2", reason="the HTTP library of the OpenAI SDK")
+    reply = http.Response(429, request=http.Request("POST", "http://127.0.0.1:9/v1/embeddings"))
+    body = {
+        "message": MARK,
+        "type": "insufficient_quota",
+        "param": None,
+        "code": "credit_balance_exhausted",
+    }
+    spent = openai.RateLimitError(MARK, response=reply, body=body)
+    assert (
+        exception_said(spent)
+        == "RateLimitError (HTTP 429 Too Many Requests, credit_balance_exhausted)"
+    )
+    refused = google.ClientError(
+        400, {"error": {"code": 400, "message": MARK, "status": "FAILED_PRECONDITION"}}
+    )
+    assert exception_said(refused) == "ClientError (HTTP 400 Bad Request, FAILED_PRECONDITION)"
 
 
 def test_the_bytes_of_a_reply_are_hidden() -> None:

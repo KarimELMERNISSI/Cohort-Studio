@@ -175,8 +175,11 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   (below, not yet released), without what it quotes, which hides the words of Google's and Anthropic's own replies
   (JSON), and not OpenAI's, Mistral's or a proxy's page. The log now names such an error by its kind and HTTP status
   ("RateLimitError (HTTP 429 Too Many Requests)"), in every line that writes it and whichever way the library writes
-  its text; a 429 is a limit reached or a spent credit, and the provider's console says which. For a chat request,
-  the user who asked still reads the provider's words where the answer is shown, without API keys, as since 2.4.1.
+  its text. OpenAI's or Google's short code stands beside the status when it is one of a list written in the
+  application ("credit_balance_exhausted", "rate_limit_exceeded"): a 429 is a limit reached or a spent credit.
+  Without a code, or with Google's "RESOURCE_EXHAUSTED", its one name for a 429, the provider's console says which.
+  For a chat request, the user who asked still reads the provider's words where the answer is shown, without API
+  keys, as since 2.4.1.
   An error raised without a reply (a server that cannot be reached), or for a reply that is not HTTP, keeps its own
   words, without what they quote, now the bytes of a reply included.
 - In a log kept from 2.3.0 to 2.4.1, look for the lines that hold "OpenAI API Error", "OpenAI embedding error",
@@ -1208,8 +1211,8 @@ A script that reads one of these files by its column names needs the new names.
     exception of its chain is named the same way;
   - the application's own log lines name an error on the data by its kind, and the error of a service (the
     identity provider, an AI provider, a store) by its kind and its text without quoted strings and paths (a path
-    keeps its file's name), or its HTTP status alone when it stands for a reply (the section on an AI provider's
-    error reply, above). A rule of the developer guide and a quality gate keep it so;
+    keeps its file's name), or its HTTP status when it stands for a reply (the section on an AI provider's error
+    reply, above). A rule of the developer guide and a quality gate keep it so;
   - every command of `manage_users.py` writes its log the same way, and Streamlit's printing of a page's error
     through the package rich, which goes round the log, is turned off in `.streamlit/config.toml`;
   - not covered: a text that a library puts into its own message before logging it (asyncio's "Task exception was

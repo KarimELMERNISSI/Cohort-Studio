@@ -1300,8 +1300,9 @@ configuration (`from_config`), and is loaded when used. A custom provider is ins
      for a system error. A service's error (the identity provider, an AI provider, a store) goes through
      `exception_said(exc)`: the kind and the text without quoted strings and paths. An error raised for a reply
      (it holds the reply's HTTP status, as the providers' SDKs and httpx keep it) is written there by its kind and
-     that status alone: its text is the reply's words. When unsure whose error it is, the kind alone: pyarrow's
-     write error looked like a store's and quoted the cell.
+     that status, with the provider's short code when it is a name of the closed list `_REPLY_CODES`: its text is
+     the reply's words, and so is any other code. When unsure whose error it is, the kind alone: pyarrow's write
+     error looked like a store's and quoted the cell.
    - **Never** the exception itself, its `str` or an f-string of it, nor a message built from it beforehand or the
      exception kept under another name (`err = f"... {exc}"`, then `logger.error(err)`).
    - **A reply's words** are kept out the same way: a server's body (`response.text`, `response.content`,
