@@ -62,19 +62,22 @@ from pathlib import Path
 # the searches of an index another start has changed (2026-12-21).
 # app_pages to 75 at 77.5, which was past the margin (10,134 of 13,078 statements, 64 over 77), with the page tests of
 # the suggestions drawn without the document library, the Variable map's among them (2026-12-21).
+# app_pages to 77 at 79.9, manage to 87 at 89.3, prompts to 89 at 91.0 and utils to 81 at 83.3, each past the margin
+# (by 117, 212, 2 and 31 statements), with the tests of a taxonomy opened, saved and stopped, of the places that say
+# when the document library was not searched, and of a provider's errors (2026-12-22).
 FLOORS: dict[str, float] = {
-    "app_pages": 75.0,
+    "app_pages": 77.0,
     "biostats": 93.0,
     "core": 94.0,
     "enrich": 87.0,
     "explore": 86.0,
     "graph": 92.0,
     "ingest": 90.0,
-    "manage": 83.0,
+    "manage": 87.0,
     "monitor": 6.0,
-    "prompts": 85.0,
+    "prompts": 89.0,
     "ui": 87.0,
-    "utils": 78.0,
+    "utils": 81.0,
 }
 MARGIN = 4.0  # a package more than this above its floor fails until the floor is raised
 
