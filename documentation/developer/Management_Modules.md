@@ -2423,7 +2423,7 @@ No description available.
 
 _Google Gemini Provider Connectors.
 
-Utilizes the modern `google-genai` SDK (v2.x) with retry logic,
+Utilizes the modern `google-genai` SDK with retry logic,
 temperature controls, and embedding integration._
 
 **Imports**:
@@ -2484,6 +2484,18 @@ Embedding connector for Google Gemini models.
 
 - **embed_query**(`self, text: str`) -> `list[float]`
   > No description available.
+
+### def `google_client` (gemini.py)
+
+- **Arguments**: `api_key: str`
+
+- **Returns**: `Any`
+
+Google's client for a key, on the Gemini API and its stable version. The address, the service and the version are
+named: left out, the SDK takes them from its own defaults (its version 3 changed the API's version) and from the
+server's environment, where a variable set for another program moves every request to another host
+(GOOGLE_GEMINI_BASE_URL), to Google Cloud's service (GOOGLE_GENAI_USE_VERTEXAI) or to another version
+(GOOGLE_GENAI_API_VERSION).
 
 ### def `is_chat_model` (gemini.py)
 
