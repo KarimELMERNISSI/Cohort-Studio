@@ -36,6 +36,7 @@ def test_a_note_on_suggestions_lives_as_long_as_they_do() -> None:
     for note, suggestions in (
         ("ai_suggestions_unsearched", "ai_variable_suggestions"),
         ("refine_suggestions_unsearched", "refine_suggestions_text"),
+        ("ai_renaming_suggestions_unsearched", "ai_renaming_suggestions"),
     ):
         assert BY_NAME[note].lifetime == BY_NAME[suggestions].lifetime, note
         assert BY_NAME[note].owner == BY_NAME[suggestions].owner, note

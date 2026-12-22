@@ -521,6 +521,11 @@ KEYS: tuple[Key, ...] = (
             ),
             ("ai_renaming_suggestions", "app_pages.home", "Statistics: the AI engine's renames"),
             (
+                "ai_renaming_suggestions_unsearched",
+                "app_pages.home",
+                "Statistics: whether those renames were drawn without the document library",
+            ),
+            (
                 "enrichment_candidates",
                 "app_pages.data_insight",
                 "Data insight: the files to enrich with",

@@ -433,6 +433,7 @@ def run_single_evaluation(evaluator, rag, query: str, eval_function: str):
             columns = list(st.session_state.get("df", {}).keys())[:10] if "df" in st.session_state else ["sbp", "dbp", "hr"]
             response_json, error = rag.suggest_column_renaming(columns)
             response = str(response_json) if response_json else str(error)
+            unsearched = getattr(rag, "library_searched", None) is False
         else:
             # Generic Q&A
             response = rag.llm.invoke(f"Context: {context[:2000]}\n\nQuestion: {query}").content

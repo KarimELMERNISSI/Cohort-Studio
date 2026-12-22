@@ -16,6 +16,7 @@ from core.registry import as_code
 from graph.builders.correlation import build_correlation_graph
 from graph.model import LayoutHint, RenderOptions
 from manage.ai_payload import column_profile
+from manage.rag_library import LIBRARY_NOT_SEARCHED
 from ui.components import confirm, no_dataset
 from ui.components.text import plain
 from ui.graph_legend import render_legend
@@ -76,6 +77,20 @@ def _top_correlations(corr_matrix: pd.DataFrame, node_ids, limit: int = 10) -> p
         for other in series.abs().sort_values(ascending=False).head(limit).index:
             rows.append({"Variable": node_id, "Correlated with": other, "r": round(float(corr_matrix.loc[node_id, other]), 3)})
     return pd.DataFrame(rows, columns=["Variable", "Correlated with", "r"])
+
+
+# said under an answer that holds no new name, while an earlier request's names are kept
+EARLIER_NAMES = "The suggestions below are those of an earlier request."
+
+
+def _new_names(suggestions: dict, columns) -> dict:
+    """The suggestions that give a column of the table another name than its own: what the list can offer to apply.
+    A chat model's answer may hold none (it is asked for a name only where one can be improved)."""
+    return {
+        column: suggestions[column]
+        for column in columns
+        if column in suggestions and suggestions[column] != column
+    }
 
 
 class RenameColumnsComponent:
@@ -139,7 +154,11 @@ class RenameColumnsComponent:
                             progress_callback=update_progress
                         )
                         progress_bar.empty()
-                        
+                        # whether these names were drawn without the document library (its search refused or
+                        # failed), kept with them for the line at the head of the list; an engine of older
+                        # code says nothing
+                        unsearched = getattr(st.session_state.rag_manager, "library_searched", None) is False
+
                         if error:
                             st.error(f"Error: {plain(error, limit=500)}")
                         else:
@@ -154,11 +173,22 @@ class RenameColumnsComponent:
                                         else:
                                             st.warning("Could not parse AI response.")
                                     
-                                    if isinstance(suggestions, dict):
+                                    if isinstance(suggestions, dict) and _new_names(suggestions, self.original_df.columns):
                                         st.session_state['ai_renaming_suggestions'] = suggestions
+                                        st.session_state['ai_renaming_suggestions_unsearched'] = unsearched
                                         st.success("Suggestions received!")
                                     else:
-                                        st.code(str(suggestions)[:5000], language="text")  # as written: never Markdown
+                                        # nothing to apply: the answer, right under it its own line, and only then
+                                        # whose the names kept from an earlier request are: this answer's line would
+                                        # be read as theirs, or theirs as this answer's
+                                        if isinstance(suggestions, dict):
+                                            st.info("No new name was suggested.")
+                                        else:
+                                            st.code(str(suggestions)[:5000], language="text")  # as written: never Markdown
+                                        if unsearched:
+                                            st.caption(f":orange[:material/warning:] {LIBRARY_NOT_SEARCHED}")
+                                        if 'ai_renaming_suggestions' in st.session_state:
+                                            st.caption(EARLIER_NAMES)
                                 except Exception as e:
                                     st.error(f"Error parsing suggestions: {plain(e, limit=500)}")
             else:
@@ -168,6 +198,9 @@ class RenameColumnsComponent:
         # Apply AI suggestions if available
         if 'ai_renaming_suggestions' in st.session_state:
             st.info("AI Suggestions available. Click 'Apply' next to the suggestion to use it.")
+            # at the head of the list, in the request's run and in every later one, the expander open or not
+            if st.session_state.get('ai_renaming_suggestions_unsearched'):
+                st.caption(f":orange[:material/warning:] {LIBRARY_NOT_SEARCHED}")
 
         # Layout for search, sorting, and type filter
         col1, col2, col3 = st.columns([1, 2, 2])
