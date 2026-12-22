@@ -77,8 +77,7 @@ NO_INDEX = SERVER_PREFIX + "0" * 32
 _AT_RANDOM = re.compile(rf"{SERVER_PREFIX}[0-9a-f]{{32}}")
 _NAME = re.compile(r"[a-z0-9_]+")  # what a collection's name is made of, in every version
 # Windows neither removes nor replaces a file that another program has open, such as an antivirus that reads what was just
-# written: such a step is tried again after each of these pauses, in seconds (a quarter of a second in all was too short
-# on a busy machine)
+# written: such a step is tried again after each of these pauses, in seconds
 _PAUSES = (0.05, 0.1, 0.2, 0.4, 0.8)
 _CLIENTS: dict[tuple[str, str, str], Any] = {}
 logger = logging.getLogger(__name__)

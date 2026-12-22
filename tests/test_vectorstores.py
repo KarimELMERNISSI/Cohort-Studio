@@ -1401,6 +1401,9 @@ def test_an_embedded_index_on_another_disk_through_a_link_is_rebuilt_as_any_othe
         assert set(_files(elsewhere)) == {index.backend.active_collection} and index.count() == len(documents)
 
 
+# pytest keeps a warning together with its object, and the coverage plugin has it keep this one: the connection, and so
+# its file, stayed open in every run that measured coverage
+@pytest.mark.filterwarnings("ignore:unclosed database:ResourceWarning")
 @pytest.mark.parametrize("damage", ["the list, full of zeros", "the list, cut", "a file of passages"])
 def test_an_embedded_index_that_a_power_cut_damaged_is_built_again(embedded, damage: str) -> None:
     """A start opened the earlier index before it replaced it: files that could not be read any more stopped each one,
