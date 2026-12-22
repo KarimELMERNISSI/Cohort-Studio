@@ -7,6 +7,7 @@ its record keeps the fact with the score."""
 
 from __future__ import annotations
 
+import json
 import logging
 from types import SimpleNamespace
 from typing import Any
@@ -14,6 +15,7 @@ from typing import Any
 import pytest
 from streamlit.testing.v1 import AppTest
 
+import utils.data_paths as dp
 from manage.vectorstores.base import SEARCH_REFUSED
 from tests.ui_layer.drawn_order import after, texts
 from ui.components.text import plain
@@ -187,13 +189,13 @@ def test_a_score_read_later_still_says_that_the_library_was_not_searched() -> No
     at.session_state["evaluator"] = evaluator
     at.run()
     assert not at.exception, [str(e.value)[:300] for e in at.exception]
-    without, searched = at.expander
+    searched, without = at.expander  # the last one recorded first
     line = f":orange[:material/warning:] {LIBRARY_NOT_SEARCHED}"
     assert [c.value for c in without.caption] == [line]
     assert texts(without)[0] == line  # first in the score's details
     assert not searched.caption
     table = at.dataframe[0].value
-    assert list(table["Library searched"]) == ["no", ""]
+    assert list(table["Library searched"]) == ["", "no"]
     # beside the score: added last, the column lies past the table's right edge on a common screen
     assert list(table.columns)[list(table.columns).index("Overall") + 1] == "Library searched"
 
@@ -205,6 +207,41 @@ def test_a_score_read_later_still_says_that_the_library_was_not_searched() -> No
     assert not at.caption and "Library searched" not in at.dataframe[0].value.columns
 
 
+def test_the_details_list_the_last_evaluation_first() -> None:
+    """The list ran from the oldest record to the newest: the score just recorded stood at the table's end, and
+    the Detailed View, which draws five, left it out as soon as the list held six."""
+    evaluator = _Evaluator()
+    evaluator.recorded = [
+        {"function_name": f"run {n}", "eval_id": f"id-{n}", "overall_score": float(n)}
+        for n in range(1, 8)
+    ]
+    at = AppTest.from_function(_details, default_timeout=60)
+    at.session_state["evaluator"] = evaluator
+    at.run()
+    assert not at.exception, [str(e.value)[:300] for e in at.exception]
+    assert list(at.dataframe[0].value["Function"]) == [f"run {n}" for n in range(7, 0, -1)]
+    assert [e.label for e in at.expander] == [
+        f"#{i}: run {n} - Score: {n:.1f}" for i, n in enumerate(range(7, 2, -1), 1)
+    ]
+    # the records themselves, which the export writes, stay in the order they were made
+    assert [e["eval_id"] for e in evaluator.recorded] == [f"id-{n}" for n in range(1, 8)]
+
+
+def test_the_bars_of_the_details_read_a_score_out_of_ten() -> None:
+    """With no format given, Streamlit labelled the bar of a score of 6 out of 10 "6%"."""
+    evaluator = _Evaluator()
+    evaluator.recorded = [{"function_name": "custom", "overall_score": 6.0, "faithfulness": 6}]
+    at = AppTest.from_function(_details, default_timeout=60)
+    at.session_state["evaluator"] = evaluator
+    at.run()
+    assert not at.exception, [str(e.value)[:300] for e in at.exception]
+    columns = json.loads(at.dataframe[0].proto.columns)
+    for name in ("Context", "Faithful", "Relevance"):
+        bar = columns[name]["type_config"]
+        assert bar["type"] == "progress" and bar["format"] == "%g / 10", name
+        assert (bar["min_value"], bar["max_value"]) == (0, 10), name
+
+
 def test_a_test_suite_stops_at_its_first_refused_search_and_says_why() -> None:
     """The test suite read ERROR for each test, without a word of why, and went on with the next one."""
     # the second test's search is refused: the third is not run
@@ -212,6 +249,35 @@ def test_a_test_suite_stops_at_its_first_refused_search_and_says_why() -> None:
     assert [e.value for e in at.error] == [plain(SEARCH_REFUSED)]
     assert engine.searched == 2 and engine.asked == 1 and len(evaluator.recorded) == 1
     assert any("1 passed, 0 failed, 2 not run" in m.value for m in at.markdown)
+
+
+def _whole_page() -> None:
+    from app_pages.rag_monitoring import render_rag_monitoring
+
+    render_rag_monitoring()
+
+
+def test_a_score_just_recorded_is_in_the_other_tabs_at_once(tmp_path, monkeypatch) -> None:
+    """They were drawn before the evaluation ran: "No evaluations recorded yet." stood in both until the next click,
+    and after a second evaluation the list held the first alone."""
+    monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
+    engine = _Engine(refused=99)
+    engine.initialized = True
+    at = AppTest.from_function(_whole_page, default_timeout=60)
+    at.session_state["rag_manager"] = engine
+    at.run()
+    assert [i.value for i in at.info].count("No evaluations recorded yet.") == 1
+    next(s for s in at.selectbox if s.label.startswith("Select RAG")).select("query (Q&A)").run()
+    for asked in (1, 2):
+        hint = next(t for t in at.text_input if t.label.startswith("Search Hint"))
+        hint.input(f"question {asked}")
+        next(b for b in at.button if b.label == "Run Evaluation").click().run()
+        assert not at.exception, [str(e.value)[:300] for e in at.exception]
+        listed = next(d.value for d in at.dataframe if "Overall" in d.value.columns)
+        assert [q[:10] for q in listed["Query"]] == [f"question {n}" for n in range(asked, 0, -1)]
+        # the Overview's table by function
+        counted = next(d.value for d in at.dataframe if "Evaluations" in d.value.columns)
+        assert counted["Evaluations"].sum() == asked
 
 
 class _Unsure(_Engine):

@@ -6,6 +6,16 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
 
 ## [Unreleased]
 
+### AI quality: the last evaluation comes first
+
+- On Admin > AI quality, the table of **Evaluation Details** and its **Detailed View** list the evaluations
+  from the last recorded to the oldest. They ran the other way since 2.1.0, so the score just recorded stood
+  at the table's end, and the Detailed View, which draws five, left it out once the list held more.
+  **Download All Evaluations** keeps the order in which they were recorded.
+- A score just recorded is in **Evaluation Details** and in the **Quality Overview** at once. Both were drawn
+  before the evaluation ran, so they held it from the next click on only (since 2.1.0).
+- The three bars of that table read the score as it is, "6 / 10": a score of 6 out of 10 read "6%".
+
 ### AI engine: the renaming suggestions, the variable map and AI quality say when your library was not searched
 
 - **What was so.** Like the AI suggestions (the section "each start forgets the concepts drawn before", below),
@@ -214,7 +224,7 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   before, and its record now holds a new field, `"library_searched": false`. **Evaluation Details** marks that
   score in its table: "no" under **Library searched**, a column drawn beside **Overall** only when a listed score
   has the mark. Its **Detailed View** shows the line with that score when it is among the five scores drawn there
-  (the oldest of the list). **Download All Evaluations** carries the field. The records of other evaluations have
+  (the last recorded). **Download All Evaluations** carries the field. The records of other evaluations have
   no such field, and the averages of the **Quality Overview** still count that score.
 - **The Documents chat's errors.** In Knowledge > Documents, a question whose search failed (the embedding
   provider or the vector database did not answer), for another reason than an index changed since the engine

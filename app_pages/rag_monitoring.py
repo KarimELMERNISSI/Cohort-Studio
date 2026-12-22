@@ -59,17 +59,19 @@ def render_rag_monitoring():
         "Run Evaluation"
     ])
     
-    with tab1:
-        render_quality_overview(evaluator)
-    
-    with tab2:
-        render_evaluation_details(evaluator)
-    
-    with tab3:
-        render_embedding_health(evaluator)
-    
+    # first, though it is the last tab: an evaluation asked for in this run is recorded here, and the tabs before
+    # it, which read the records, then hold it at once
     with tab4:
         render_run_evaluation(evaluator)
+
+    with tab1:
+        render_quality_overview(evaluator)
+
+    with tab2:
+        render_evaluation_details(evaluator)
+
+    with tab3:
+        render_embedding_health(evaluator)
 
 
 def render_quality_overview(evaluator):
@@ -192,7 +194,9 @@ def render_evaluation_details(evaluator):
     with col2:
         min_score = st.slider("Minimum score", 0.0, 10.0, 0.0, 0.5)
     
-    evaluations = evaluator.get_recent_evaluations(limit=limit)
+    # the records are kept in the order they were made: the last one first here, so that the score just recorded
+    # heads the table and is among the five of the Detailed View
+    evaluations = evaluator.get_recent_evaluations(limit=limit)[::-1]
     
     if not evaluations:
         st.info("No evaluations recorded yet.")
@@ -227,15 +231,17 @@ def render_evaluation_details(evaluator):
                 ["no" if e.get("library_searched") is False else "" for e in evaluations],
             )
 
+        # a score out of 10: with no format given, the bar of a 6 was labelled "6%"
+        score_bar = st.column_config.ProgressColumn(min_value=0, max_value=10, format="%g / 10", width="small")
         st.dataframe(
             df,
             width='stretch',
             hide_index=True,
             column_config={
                 "Query": st.column_config.TextColumn(width="medium"),
-                "Context": st.column_config.ProgressColumn(min_value=0, max_value=10, width="small"),
-                "Faithful": st.column_config.ProgressColumn(min_value=0, max_value=10, width="small"),
-                "Relevance": st.column_config.ProgressColumn(min_value=0, max_value=10, width="small"),
+                "Context": score_bar,
+                "Faithful": score_bar,
+                "Relevance": score_bar,
             }
         )
     
