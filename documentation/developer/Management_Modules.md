@@ -1552,12 +1552,9 @@ Chunks of the user's documents in the selected engine, searched with the selecte
   > This holds for one build of a place at a time, which a hold of the place keeps within one server process: no
   > build runs outside one (:meth:`build`).
   >
-  > The manifest is kept, not deleted, because it says where the index is: on a Qdrant server it is this
-  > workspace's word that it built a collection there (``QdrantIndex`` reads it to find an index an earlier
-  > version named after the account), and Settings reads it to name a server that is no longer offered. For
-  > the same reason none is written before the first index of a place exists: written earlier, it would make
-  > the engine take a collection named after the account, perhaps another installation's, for its own, and
-  > delete it.
+  > The manifest is kept, not deleted, because it says where the index is: on a Qdrant server it names the
+  > collection, which the next build deletes if this one could not, and Settings reads it to name a server that
+  > is no longer offered. None is written before the first index of a place exists: there is none to name.
 
 - **build**(`self, chunks: Sequence[Document]`) -> `IndexManifest`
   > Embed every chunk and replace the index; returns (and stores) the manifest.
@@ -4333,20 +4330,23 @@ _Qdrant engine, in two modes.
   memory and a folder can be opened by one client only, so the client is shared per folder in this
   process. Suited to small and medium libraries (tens of thousands of chunks).
 
-Every rebuild writes a new collection and then drops the previous one; the active name is kept in
-the user's workspace, in ``collection.txt`` next to the index's manifest. Each place has its own
-folder for both: the embedded index the engine's folder, each server ``servers/<key>`` (the key is a
-hash of its address as the client reads it), so that building in one place never loses, nor is
-taken for, the index of another. Embedded Qdrant on Windows can reload a deleted collection's files
-when the same name is recreated, so names are never reused.
+Every rebuild deletes the earlier collection and then makes a new one; the active name is kept in
+the user's workspace, in ``collection.txt`` next to the index's manifest. The order is what keeps a
+server free of collections that nothing names: the earlier one goes while the workspace still names
+it, so a delete that fails is tried again by the next start, and the new name is written before its
+collection is made. Each place has its own folder for both files: the embedded index the engine's
+folder, each server ``servers/<key>`` (the key is a hash of its address as the client reads it), so
+that building in one place never loses, nor is taken for, the index of another. Embedded Qdrant on
+Windows can reload a deleted collection's files when the same name is recreated, so names are never
+reused.
 
 Earlier versions kept one manifest and one pointer for every place, and named a server collection
-after the account (``cmp_<user>_chunks``, then ``cmp_<user>_chunks_<id>``). Opening the engine moves
-such an index's manifest and pointer to its server's folder (the manifest names the server); it is
-never reused there, and the next rebuild on its server deletes it._
+after the account (``cmp_<user>_chunks_<id>``). Opening the engine moves such an index's manifest to
+its server's folder (the manifest names the server and the collection); it is never reused there,
+and the next rebuild on its server deletes it._
 
 **Imports**:
-`__future__.annotations`, `hashlib`, `json`, `logging`, `re`, `ssl`, `threading`, `uuid`, `contextlib.contextmanager`, `pathlib.Path`, `typing.Any`, `urllib.parse.urlparse`, `core.registry.Availability`, `base.MANIFEST_NAME`, `base.BaseVectorIndex`, `base.ChunkRow`, `base.Hit`, `base.IndexManifest`, `base.VectorEngine`, `base.VectorStoreError`
+`__future__.annotations`, `hashlib`, `json`, `logging`, `re`, `ssl`, `threading`, `uuid`, `contextlib.contextmanager`, `pathlib.Path`, `typing.Any`, `urllib.parse.urlparse`, `core.registry.Availability`, `core.workspace.write_atomic`, `base.MANIFEST_NAME`, `base.BaseVectorIndex`, `base.ChunkRow`, `base.Hit`, `base.IndexManifest`, `base.VectorEngine`, `base.VectorStoreError`
 
 ### class `QdrantIndex` (qdrant_index.py)
 
@@ -4376,7 +4376,11 @@ No description available.
   > The file naming the collection in use, in this place's folder.
 
 - **_pointed**(`self`) -> `str`
-  > The collection the pointer names ("" when none; embedded, never a server's, as an earlier version wrote).
+  > The collection the pointer names ("" when none). A name of the other kind of place is none: embedded, a
+  > server's, as an earlier version wrote; on a server, one that no version gives a collection there.
+
+- **_recorded**(`self`) -> `str`
+  > The collection on this server that the manifest names ("" when none, and for an embedded index).
 
 - **named_after_account**(`self`) -> `bool`
   > Whether the index in use on a server was built by an earlier version, under the account's name (read from
@@ -4399,9 +4403,10 @@ No description available.
   > the address): it is asked for its list of collections, not counted (with the server's key, every user's).
 
 - **active_collection**(`self`) -> `str`
-  > Collection holding the current index: the one the pointer names; else the base name of the earliest indexes
-  > (before generations), on a server only when this workspace built one there (two installations can share a
-  > server and a user name); else ``NO_INDEX``.
+  > Collection holding the current index: the one the pointer names. Without a pointer that can be read, on a
+  > server the one the manifest names (an earlier version's index is moved to its server's folder without its
+  > pointer), else ``NO_INDEX``: a name is never worked out from the account, since two installations can share a
+  > server and a user name. Embedded, a name no build gives: there is no index.
 
 - **exists**(`self`) -> `bool`
   > No description available.
@@ -4441,7 +4446,7 @@ One client per folder (local mode allows a single client) or per server and key.
 
 - **Returns**: `str`
 
-The collection a pointer file names ("" when there is none).
+The collection a pointer file names ("" for none: no file, or one that is empty, damaged or unreadable).
 
 ### def `_said` (qdrant_index.py)
 
