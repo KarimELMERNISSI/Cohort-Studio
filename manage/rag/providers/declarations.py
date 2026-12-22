@@ -28,6 +28,9 @@ class BaseAIProvider:
     # where a cloud provider is asked, so who receives what the confirmation names. Its connectors give it to its
     # library, which would else take another from the server's environment
     api_base: ClassVar[str | None] = None
+    # the variables of the server's environment that its library would follow, where CohortStudio decides: who is
+    # asked, what a request carries, what is written of it. Taken out at start-up (manage.ai_payload)
+    library_variables: ClassVar[tuple[str, ...]] = ()
     sdk: ClassVar[str]  # the package its connectors need, beside langchain_core
     key_variable: ClassVar[str | None] = None  # the setting that holds its API key
     key_label: ClassVar[str | None] = None
@@ -97,6 +100,13 @@ class Gemini(BaseAIProvider):
     label = "Google Gemini"
     cloud = True
     api_base = "https://generativelanguage.googleapis.com/"
+    library_variables = (
+        "GOOGLE_GEMINI_BASE_URL",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+        "GOOGLE_GENAI_USE_ENTERPRISE",
+        "GOOGLE_GENAI_API_VERSION",
+        "GOOGLE_GENAI_CLIENT_MODE",  # "record", with a replay id: each request printed with its key, its text kept
+    )
     sdk = "google.genai"
     key_variable = "GOOGLE_API_KEY"
     key_label = "Google GenAI API key"
@@ -132,6 +142,7 @@ class OpenAI(BaseAIProvider):
     label = "OpenAI"
     cloud = True
     api_base = "https://api.openai.com/v1"
+    library_variables = ("OPENAI_BASE_URL", "OPENAI_CUSTOM_HEADERS", "OPENAI_LOG")
     sdk = "openai"
     key_variable = "OPENAI_API_KEY"
     key_label = "OpenAI API key"
@@ -162,6 +173,12 @@ class Claude(BaseAIProvider):
     label = "Anthropic Claude"
     cloud = True
     api_base = "https://api.anthropic.com"
+    library_variables = (
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "ANTHROPIC_LOG",  # "debug": each request in the log, its prompt included
+        "ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE",  # "content": the prompt in an OpenTelemetry trace
+    )
     sdk = "anthropic"
     key_variable = "ANTHROPIC_API_KEY"
     key_label = "Anthropic API key"

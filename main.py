@@ -24,7 +24,7 @@ except SettingsError as exc:  # stopped before a module reads the wrong value; t
 import streamlit as st
 
 from core.expressions import WorkerUnavailable
-from manage.ai_payload import disable_remote_tracing
+from manage.ai_payload import disable_remote_tracing, drop_library_variables
 from manage.iam import IAMConfigurationError
 from manage.iam.authz import is_admin_role
 from manage.workers.pool import BUSY
@@ -73,6 +73,8 @@ def main() -> None:
     # no prompt goes to a tracing service (LangSmith), whatever .env says: it would go round the data-sharing
     # confirmation of Settings
     disable_remote_tracing()
+    # nor to another address, or to the log, by a variable that a provider's library would follow
+    drop_library_variables()
     st.set_page_config(page_title=APP_NAME, page_icon=LOGO, layout="wide")
     apply_theme()
     show_logo()

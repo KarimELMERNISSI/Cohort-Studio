@@ -14,6 +14,7 @@ from manage.ai_payload import (
     column_profile,
     disable_remote_tracing,
     document_name,
+    drop_library_variables,
     frequent_values,
     meaning_of,
     safe_stats,
@@ -215,6 +216,39 @@ def test_remote_tracing_of_the_prompts_is_switched_off(monkeypatch, variable: st
     monkeypatch.setenv("LANGSMITH_TRACING_V2", "true")  # read first by LangSmith: its global switch still wins
     langsmith_utils.get_env_var.cache_clear()
     assert not langsmith_utils.tracing_is_enabled()
+
+
+def test_a_handler_of_langchains_first_tracing_is_switched_off_too(monkeypatch) -> None:
+    """Set to a name ("langchain"), not to "true": every question failed, and the error advised LangSmith."""
+    for name in TRACING_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LANGCHAIN_HANDLER", "langchain")
+    assert disable_remote_tracing() == ["LANGCHAIN_HANDLER"]
+    try:
+        from langchain_core.callbacks import CallbackManager
+    except ImportError:  # no AI stack
+        return
+    assert CallbackManager.configure() is not None  # LangChain asks it at each question
+
+
+def test_the_variables_a_providers_library_would_follow_are_taken_out(
+    monkeypatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Set for another program, one sent the requests to another address, added its headers to them, a token among
+    them, or wrote the prompts in the log."""
+    import os
+
+    from manage.rag.providers import AI_PROVIDERS, declared
+
+    followed = [name for p in AI_PROVIDERS.names() for name in declared(p).library_variables]
+    assert {"OPENAI_BASE_URL", "ANTHROPIC_LOG", "GOOGLE_GENAI_CLIENT_MODE"} < set(followed)
+    for name in followed:
+        monkeypatch.setenv(name, "made-up-value")
+    assert drop_library_variables() == followed
+    assert not [name for name in followed if name in os.environ]
+    assert all(name in caplog.text for name in followed) and "made-up-value" not in caplog.text
+    caplog.clear()
+    assert drop_library_variables() == [] and not caplog.records  # each run of the page asks: said once
 
 
 @pytest.mark.parametrize(

@@ -548,7 +548,8 @@ KNOWN_ENVIRONMENT = {
     "biostats._types",
     # the environment of the parallel imputation's worker process: a process variable, not a setting
     "biostats.mi.parallel",
-    # turns the tracing switches of third-party libraries (LangSmith) off: not settings of the application
+    # switches off what third-party libraries read there (LangSmith's tracing, the variables of the AI providers' own):
+    # not settings of the application
     "manage.ai_payload",
 }
 _ENVIRONMENT_NAMES = {"environ", "environb", "getenv", "getenvb", "putenv", "unsetenv"}

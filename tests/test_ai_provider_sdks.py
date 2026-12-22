@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 import utils.optional as opt
-from manage.rag.providers import cloud_providers, declared
+from manage.rag.providers import AI_PROVIDERS, cloud_providers, declared
 from utils.logging_config import exception_said
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -134,7 +134,7 @@ def test_each_cloud_provider_is_asked_at_the_address_it_declares(
         http = importlib.import_module(library)
 
         def refuse(transport, request, http=http):
-            asked.append(f"{request.url.scheme}://{request.url.host}{request.url.path}")
+            asked.append(request)
             return http.Response(400, json={"error": {"message": "refused"}}, request=request)
 
         monkeypatch.setattr(http.HTTPTransport, "handle_request", refuse)
@@ -142,6 +142,8 @@ def test_each_cloud_provider_is_asked_at_the_address_it_declares(
     monkeypatch.setattr(declaration, "api_base", "https://declared.example.org/v1")
     for variable in ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "GOOGLE_GEMINI_BASE_URL"):
         monkeypatch.setenv(variable, "https://gateway.example.org/v1")
+    for variable in ("OPENAI_ORG_ID", "OPENAI_PROJECT_ID"):  # an account at OpenAI, whose library Mistral AI's uses
+        monkeypatch.setenv(variable, "an-account")
 
     def connector(path: str):
         module, _, name = path.partition(":")
@@ -155,8 +157,29 @@ def test_each_cloud_provider_is_asked_at_the_address_it_declares(
         with pytest.raises(Exception, match="refused"):
             connector(declaration.embedding_connector)(config).embed_query("a question")
     assert len(asked) == (3 if declaration.embeds() else 2)
-    for address in asked:
+    for request in asked:
+        address = f"{request.url.scheme}://{request.url.host}{request.url.path}"
         assert address.startswith(declaration.api_base), address
+        assert ("an-account" in request.headers.values()) == (provider == "openai"), address
+
+
+@pytest.mark.parametrize(
+    "provider", [name for name in AI_PROVIDERS.names() if declared(name).library_variables]
+)
+def test_each_variable_taken_out_at_start_up_is_one_the_library_names(provider: str) -> None:
+    """One misspelt here, or renamed by a new version of the library, would be taken out in vain."""
+    declaration = declared(provider)
+    library = pytest.importorskip(declaration.sdk)
+    left = set(declaration.library_variables)
+    root = Path(library.__file__).parent
+    for file in root.rglob("*.py"):
+        if "tests" in file.relative_to(root).parts:  # the library's own tests set what it reads
+            continue
+        text = file.read_text(encoding="utf-8")
+        left -= {name for name in left if f'"{name}"' in text or f"'{name}'" in text}
+        if not left:
+            break
+    assert not left, f"{declaration.sdk} names no {', '.join(sorted(left))}"
 
 
 def _answer(request):

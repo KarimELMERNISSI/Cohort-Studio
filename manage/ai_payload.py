@@ -73,8 +73,15 @@ DESCRIPTIVE_KEYS = frozenset(
 )
 # of those, the keys that say what one variable is; the others place it among the others, which some of them name
 MEANING_KEYS = frozenset({"standard_name", "description", "unit", "category", "clinical_usage"})
-# environment switches of the LangChain tracing service, which would receive every prompt
-TRACING_VARIABLES = ("LANGSMITH_TRACING", "LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING")
+# environment switches of the LangChain tracing service, which would receive every prompt; with the last two, of its
+# first version, LangChain refuses every question
+TRACING_VARIABLES = (
+    "LANGSMITH_TRACING",
+    "LANGSMITH_TRACING_V2",
+    "LANGCHAIN_TRACING_V2",
+    "LANGCHAIN_TRACING",
+    "LANGCHAIN_HANDLER",
+)
 THIS_MACHINE = frozenset({"", "localhost", "127.0.0.1", "::1"})
 PRIVATE_SUFFIXES = (".local", ".lan", ".internal", ".home.arpa", ".localdomain")
 
@@ -440,8 +447,8 @@ def disable_remote_tracing() -> list[str]:
     environment would send every prompt there, outside the data-sharing confirmation. LangSmith's global switch is
     set off too, which wins over any variable it reads later. Returns the variables that were on.
     """
-    on = ("1", "true", "yes")
-    switched = [name for name in TRACING_VARIABLES if os.environ.get(name, "").strip().lower() in on]
+    off = ("", "0", "false", "no")
+    switched = [name for name in TRACING_VARIABLES if os.environ.get(name, "").strip().lower() not in off]
     for name in TRACING_VARIABLES:
         os.environ[name] = "false"
     try:
@@ -457,6 +464,21 @@ def disable_remote_tracing() -> list[str]:
     return switched
 
 
+def drop_library_variables() -> list[str]:
+    """
+    Takes out of the process, at start-up, the variables that the AI providers' libraries would follow
+    (``library_variables``, declared by each provider): one set for another program sends the requests to another
+    address, adds its headers to them, or writes the prompts in the log. Called before any of these libraries is
+    loaded, which is when they set their own log; and for good, since each client built reads the others again.
+    Returns the names of those that were set, which the log says too; never a value, which can hold a token.
+    """
+    followed = [name for provider in AI_PROVIDERS.names() for name in declared(provider).library_variables]
+    dropped = [name for name in followed if os.environ.pop(name, "")]
+    if dropped:
+        logger.warning("The AI engine does not follow these variables of the environment: %s.", ", ".join(dropped))
+    return dropped
+
+
 __all__ = [
     "MIN_COUNT",
     "MIN_QUANTILE_ROWS",
@@ -466,6 +488,7 @@ __all__ = [
     "column_profile",
     "disable_remote_tracing",
     "document_name",
+    "drop_library_variables",
     "frequent_values",
     "host_of",
     "local_providers",

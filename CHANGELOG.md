@@ -82,6 +82,32 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   with Google Cloud, OpenAI's European address, a gateway), the requests now go straight to the provider's own address:
   choose another provider if that is not allowed.
 
+### AI engine: what else the providers' libraries read in the server's environment is no longer followed
+
+- **What was wrong.** These libraries have switches of their own, read in the server's environment. Set for another
+  program, one of them went round what CohortStudio says of your data:
+  - `ANTHROPIC_LOG`, at `debug` (since 2.4.0): each prompt sent to Claude was written whole in the server's log,
+    whatever `CMP_LOG_LEVEL` says;
+  - `ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE`, at `content` (only in versions under development since 2.4.1): the
+    prompt was in the traces, where the server has an OpenTelemetry agent;
+  - `GOOGLE_GENAI_CLIENT_MODE`, at `record`, with `GOOGLE_GENAI_REPLAY_ID` (switches of Google's own tests): each request
+    to Gemini was printed with its key, and its text kept in a file;
+  - `ANTHROPIC_CUSTOM_HEADERS` and `OPENAI_CUSTOM_HEADERS`: the other program's headers, its token among them, went with
+    each request, to Mistral AI too, which is asked through OpenAI's library;
+  - `LANGCHAIN_HANDLER`, a switch of LangChain's first tracing service: every question failed.
+- **Now** none of them counts: CohortStudio switches them off as it starts, and the log names those that were set, never
+  their values. `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` go to OpenAI as before, and no longer to Mistral AI.
+- **What to do.** After the update, look in the log for "The AI engine does not follow these variables of the
+  environment", which names those of this entry and of the one above (`LANGCHAIN_HANDLER` is named by "Remote tracing of
+  the AI prompts switched off"). Neither line is written when `CMP_LOG_LEVEL` is `ERROR`. `OPENAI_LOG` wrote no prompt.
+  If one of these is named:
+  - `ANTHROPIC_LOG`: look in the logs kept until then for the lines that hold "Request options:", which quote what was
+    sent to Claude;
+  - `ANTHROPIC_CUSTOM_HEADERS` or `OPENAI_CUSTOM_HEADERS`: have the token it holds replaced, since the provider received
+    it;
+  - `GOOGLE_GENAI_CLIENT_MODE`: have the Gemini key replaced, which the server's output may hold, and delete the file it
+    kept, at the path that `GOOGLE_GENAI_REPLAY_ID` gives.
+
 ### Settings: *Creativity (temperature)* is grey with the models that do not use it
 
 - Google's Gemini models since 3.5 Flash, the default among them, ignore the temperature a request carries, and Google

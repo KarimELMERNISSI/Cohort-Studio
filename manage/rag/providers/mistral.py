@@ -28,6 +28,20 @@ except ImportError:
     OpenAI = None
 
 
+def _client(config: ProviderConfig) -> Any:
+    """OpenAI's client on Mistral AI's API, without the organisation and the project that its library reads in the
+    server's environment (OPENAI_ORG_ID, OPENAI_PROJECT_ID): those of an account at OpenAI."""
+    from openai import omit
+
+    openai_s: dict[str, Any] = {"OpenAI-Organization": omit, "OpenAI-Project": omit}
+    return OpenAI(
+        api_key=config.api_key,
+        base_url=config.base_url or Mistral.api_base,
+        timeout=config.timeout_seconds,
+        default_headers=openai_s,
+    )
+
+
 class MistralChatConnector(BaseLLMConnector):
     """
     Chat connector for Mistral AI sovereign models.
@@ -37,11 +51,7 @@ class MistralChatConnector(BaseLLMConnector):
     def __init__(self, config: ProviderConfig, **kwargs: Any):
         super().__init__(config=config, **kwargs)
         if MISTRAL_AVAILABLE and config.api_key:
-            self.client = OpenAI(
-                api_key=config.api_key,
-                base_url=config.base_url or Mistral.api_base,
-                timeout=config.timeout_seconds,
-            )
+            self.client = _client(config)
 
     @property
     def _llm_type(self) -> str:
@@ -108,11 +118,7 @@ class MistralEmbeddingConnector(BaseEmbeddingConnector):
         super().__init__(config)
         self.client = None
         if MISTRAL_AVAILABLE and config.api_key:
-            self.client = OpenAI(
-                api_key=config.api_key,
-                base_url=config.base_url or Mistral.api_base,
-                timeout=config.timeout_seconds,
-            )
+            self.client = _client(config)
 
     def get_available_models(self) -> list[str]:
         return ["mistral-embed"]

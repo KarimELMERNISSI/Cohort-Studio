@@ -1,7 +1,7 @@
 {
   "app_pages/data_enrichment.py": 3,
   "app_pages/visualization.py": 1,
-  "manage/rag/providers/mistral.py": 2,
+  "manage/rag/providers/mistral.py": 1,
   "manage/rag/providers/openai.py": 2,
   "utils/statistics_utils.py": 1,
   "utils/visualization_utils.py": 1

@@ -1708,9 +1708,10 @@ RECIPES = [
                 "A graph engine needs nothing else. A vector database also needs its member in "
                 "<code>VectorEngine</code>, and with a server its list of addresses and its recipient for the "
                 "confirmation. An AI provider also needs its declaration (cloud or not, the address where a cloud "
-                "one is asked, its SDK, the setting of its key, its chat and embedding connectors in "
-                "<code>manage/rag/providers</code>) and its member in <code>ProviderType</code>; an identity "
-                "provider, its name in <code>IAMProviderType</code> and its settings."
+                "one is asked, its SDK and the variables of the environment that it would follow, the setting of its "
+                "key, its chat and embedding connectors in <code>manage/rag/providers</code>) and its member in "
+                "<code>ProviderType</code>; an identity provider, its name in <code>IAMProviderType</code> and its "
+                "settings."
             ),
             "Say where it runs in the architecture explorer's words: its build stops without that.",
         ],

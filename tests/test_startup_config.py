@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from manage.iam import IAMConfig, IAMConfigurationError, IAMManager, IAMProviderType
+from manage.rag.providers import AI_PROVIDERS, declared
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -58,6 +59,43 @@ def test_a_variable_set_in_the_environment_wins_over_the_env_file(tmp_path: Path
         capture_output=True, text=True, env=env, cwd=tmp_path, check=True, timeout=300,
     )
     assert out.stdout.strip().splitlines()[-1].startswith("local_duckdb")  # Docker passes its variables this way
+
+
+AT_THE_SWITCHES = """
+import importlib, importlib.util, logging, sys
+spec = importlib.util.spec_from_file_location("app_main", sys.argv[1])
+app = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(app)
+drop = app.drop_library_variables
+
+def reached():
+    libraries = [name for name in ("anthropic", "openai") if importlib.util.find_spec(name)]
+    loaded = [name for name in libraries if name in sys.modules]
+    dropped = drop()
+    for name in libraries:
+        importlib.import_module(name)
+    print(loaded, dropped, {logging.getLevelName(logging.getLogger(name).level) for name in libraries} <= {"WARNING"})
+    raise SystemExit
+
+app.drop_library_variables = reached
+app.main()
+"""
+
+
+def test_the_libraries_log_switches_go_before_a_library_is_loaded(tmp_path: Path) -> None:
+    """With ANTHROPIC_LOG=debug, each prompt was written in the server's log, whatever CMP_LOG_LEVEL said: the library
+    reads it as it is loaded, after the log is set. One loaded earlier in main.py than this would write them again."""
+    app = tmp_path / "app"
+    app.mkdir()
+    shutil.copy(ROOT / "main.py", app / "main.py")  # no .env next to it: the developer's is not read
+    followed = {name for provider in AI_PROVIDERS.names() for name in declared(provider).library_variables}
+    env = {k: v for k, v in os.environ.items() if k not in followed}  # one set on this machine would be named too
+    env |= {"PYTHONPATH": str(ROOT), "DATA_ROOT": str(tmp_path / "data"), "ANTHROPIC_LOG": "debug", "OPENAI_LOG": "debug"}
+    out = subprocess.run(
+        [sys.executable, "-c", AT_THE_SWITCHES, str(app / "main.py")],
+        capture_output=True, text=True, env=env, cwd=tmp_path, check=True, timeout=300,
+    )
+    assert out.stdout.strip().splitlines()[-1] == "[] ['OPENAI_LOG', 'ANTHROPIC_LOG'] True"
 
 
 @pytest.mark.parametrize("value", ["ldap", "better_authh", "custom", "oidc"])

@@ -151,7 +151,9 @@ recipient, under its own terms.
 - Your documents stay indexed: tick the box again, then **Initialise / reindex** reuses the index.
 
 The prompts are never sent to a tracing service: at start-up the app switches LangChain's tracing (LangSmith) off,
-both its environment variables and LangSmith's own switch, whatever `.env` says.
+both its environment variables and LangSmith's own switch, whatever `.env` says. Nor does it follow the variables with
+which a provider's own library would send them to another address or write them in the server's log
+(`OPENAI_BASE_URL` or `ANTHROPIC_LOG`, say): the server's log names those that were set.
 
 A **Qdrant server** (rather than the embedded Qdrant) stores the text of the indexed passages, each with its PDF's
 name (never the folder it is in), and keeps them after the engine stops; it also receives the vector of each search.
