@@ -2475,7 +2475,9 @@ Embedding connector for Google Gemini models.
   > No description available.
 
 - **_embed_single**(`self, text: str`) -> `list[float]`
-  > Embeds single text with automatic fallback across supported Gemini models.
+  > The vector of a text by the chosen model, or its error: the build of an index asks again. Never another model's:
+  > the vectors of two models are not comparable, so a search finds such a passage at random, while the index names
+  > the chosen model.
 
 - **embed_documents**(`self, texts: list[str]`) -> `list[list[float]]`
   > No description available.
@@ -5987,7 +5989,7 @@ Configuration specification for a specific LLM and Embedding provider.
 Attributes:
     provider: Provider identifier (gemini, ollama, openai, mistral, anthropic, custom).
     model_name: Name of the chat/completion model (e.g., 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-3.8-flash', 'llama3.2', 'gpt-4o-mini').
-    embedding_model: Name of the embedding model (e.g., 'models/gemini-embedding-2', 'models/text-embedding-005', 'nomic-embed-text').
+    embedding_model: Name of the embedding model (e.g., 'models/gemini-embedding-2', 'nomic-embed-text').
     api_key: Optional API key for commercial cloud endpoints.
     base_url: Optional custom endpoint URL (crucial for Ollama or local inference servers).
     temperature: Sampling temperature for generation (0.0 to 1.0).
