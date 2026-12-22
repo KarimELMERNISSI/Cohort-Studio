@@ -4740,7 +4740,7 @@ Provides dashboards for:
 - Manual evaluation triggers_
 
 **Imports**:
-`json`, `sys`, `datetime.datetime`, `pathlib.Path`, `streamlit`, `manage.rag_library.LIBRARY_NOT_SEARCHED`, `manage.vectorstores.base.SEARCH_REFUSED`, `manage.vectorstores.base.IndexChanged`, `ui.components.text.plain`
+`json`, `logging`, `sys`, `datetime.datetime`, `pathlib.Path`, `streamlit`, `manage.rag_library.LIBRARY_NOT_SEARCHED`, `manage.rag_library.NOT_SCORED`, `manage.vectorstores.base.SEARCH_REFUSED`, `manage.vectorstores.base.IndexChanged`, `ui.components.text.plain`, `utils.logging_config.exception_said`
 
 ### def `render_rag_monitoring` (rag_monitoring.py)
 
