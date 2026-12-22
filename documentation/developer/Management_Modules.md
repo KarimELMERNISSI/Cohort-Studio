@@ -5344,6 +5344,10 @@ Methods:
   > Either way the document library is searched once, for the variables' definitions. Afterwards
   > ``library_searched`` says whether that search answered: False when it raised, and the chat model drew the
   > taxonomy without passages; None before any search.
+  >
+  > The taxonomy is returned, not opened (``variable_taxonomy`` stays as it was): the page opens it once the
+  > request has answered. A touch of the page stops the request between two steps, and a taxonomy half made
+  > would then stand in place of the one that was open.
 
 - **_merge_stats**(`self, taxonomy, columns_info`) -> `None`
   > Merges statistical info from columns_info into the taxonomy, only what may be sent (manage.ai_payload):

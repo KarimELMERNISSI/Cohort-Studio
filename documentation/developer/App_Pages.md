@@ -2744,6 +2744,29 @@ Returns list of (version_int, filepath) sorted descending.
 Ensures taxonomy variables have correct related_formula_ids based on registry.
 Run this on load to fix desynchronized files.
 
+### def `_open_taxonomy` (data_insight.py)
+
+- **Arguments**: `rag_manager, taxonomy, formulas, path`
+
+- **Returns**: `None`
+
+Another taxonomy is open: a saved version (``path``), or one the AI engine has just generated (None).
+
+The session and its AI engine, running or stopped, hold the same taxonomy: the page shows a running engine's,
+and a start or a stop of the engine would otherwise show another one.
+
+### def `_generate_taxonomy` (data_insight.py)
+
+- **Arguments**: `rag_manager, columns_info, progress_callback`
+
+- **Returns**: `None`
+
+Ask the AI engine for a taxonomy of the dataset and open it. Returns the request's error, None once open.
+
+It is opened whole or not at all: a touch of the page stops the script on the way, and what was open is then
+as it was. The page's next run finds the mark left here and says so: the taxonomy it shows would otherwise be
+taken for the new one.
+
 ### def `load_and_repair_taxonomy` (data_insight.py)
 
 - **Arguments**: `target_path, rag_manager`
@@ -2753,8 +2776,7 @@ Run this on load to fix desynchronized files.
 Robust loading function:
 1. Loads Taxonomy & Formulas
 2. Repairs Links immediately
-3. Updates Session State
-4. Syncs with RAG Manager (if active)
+3. Opens it: Session State and RAG Manager (running or stopped)
 
 ### def `app` (data_insight.py)
 
