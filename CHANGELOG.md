@@ -108,6 +108,24 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   - `GOOGLE_GENAI_CLIENT_MODE`: have the Gemini key replaced, which the server's output may hold, and delete the file it
     kept, at the path that `GOOGLE_GENAI_REPLAY_ID` gives.
 
+### AI engine: an Ollama or a Qdrant server of your network is no longer asked through a proxy
+
+- **What was wrong, since 2.3.0 for Ollama and 2.4.0 for a Qdrant server.** On a server with a proxy in its environment
+  (`HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`; on Windows and macOS, in the system's settings too), the requests to an
+  Ollama or a Qdrant server went through that proxy, on this machine too, unless `NO_PROXY` held `*`, the address itself,
+  its name or the end of its name: a range such as `10.0.0.0/8`, a `*.lan` and the exceptions of Windows' own settings
+  did not count. For an address in http, the proxy could read them: the questions, the column summaries, the text of the
+  indexed documents and the Qdrant key. The Data sharing card said that they stayed on the server, or named the Ollama or
+  Qdrant server alone.
+- **Now** a server on this machine or on your network (a private address, a Docker service name, a .local, .lan or
+  .internal name) is asked straight. One outside your network, which needs your confirmation, and the cloud providers are
+  reached as the deployment says: over https, a proxy learns the address, not what is sent.
+- **What to do.** If your server has such a proxy without such an exception, and an engine was started with an Ollama (in
+  the log, "connector for provider: ollama") or a Qdrant server at an address in http, tell whoever answers for data
+  protection, and ask whoever runs the proxy what it keeps. A start that failed counts too: a proxy that refused to pass
+  the request on had received its text. If your Ollama or Qdrant server could be reached only through the proxy, give
+  CohortStudio's server a direct route to it: a start now says that it does not answer.
+
 ### Settings: *Creativity (temperature)* is grey with the models that do not use it
 
 - Google's Gemini models since 3.5 Flash, the default among them, ignore the temperature a request carries, and Google

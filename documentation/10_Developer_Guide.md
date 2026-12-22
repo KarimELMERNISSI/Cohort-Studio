@@ -319,7 +319,8 @@ the bricks it touches.
    `utils/settings.py` and `.env.example`, and its chat and embedding connectors as `"module:Class"`, written in
    `manage/rag/providers/<name>.py`), and its member in `ProviderType` (`manage/rag/schemas.py`), through which the
    factory builds every engine. A provider declared not cloud is sent data with no confirmation whenever its address
-   reads as this machine or the private network (`manage/server_addresses.py`). An identity provider: its name in
+   reads as this machine or the private network (`manage/server_addresses.py`): its HTTP clients then take
+   `straight_to(url)`, so that no proxy receives what nobody confirmed. An identity provider: its name in
    `IAMProviderType` (`manage/iam/schemas.py`) and its settings. Then the setting accepts the name, and Settings offers
    it where it can run (not an identity provider, which the setting alone chooses).
 5. Say where it runs in the architecture explorer's words (`FAMILIES` in
@@ -1278,7 +1279,8 @@ replaced by the first address), the engine refuses to start on an address not of
 (`ui.services.stop_engine_off_list`, from `main.py`). `utils.settings.server_address` is the one rule for an address
 (ASCII, http or https, a host, no user name, password, query or fragment; its messages never quote the value), applied
 at start-up to the three variables and to each address added. A file that cannot be read offers the deployment's
-addresses only, says so to administrators, and is not overwritten by an Add.
+addresses only, says so to administrators, and is not overwritten by an Add. `straight_to(url)` gives every HTTP client of
+these servers its `mounts`: on this machine or the private network, no proxy of the environment.
 
 **An unknown connector name stops start-up.** `CMP_IAM_PROVIDER` accepts `local`, `better_auth` (or `betterauth`,
 `better-auth`, `remote`) and `disabled` (or `none`, `off`, `bypass`); `CMP_AI_PROVIDER`, `CMP_VECTOR_STORE` and

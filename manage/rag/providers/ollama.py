@@ -14,6 +14,7 @@ from langchain_core.callbacks.manager import CallbackManagerForLLMRun
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
+from manage.server_addresses import straight_to
 from utils.logging_config import exception_said, redact_secrets, status_said
 
 from ..base import BaseEmbeddingConnector, BaseLLMConnector
@@ -46,7 +47,7 @@ class OllamaChatConnector(BaseLLMConnector):
         """
         endpoint = f"{self.base_url}/api/tags"
         try:
-            with httpx.Client(timeout=3.0) as client:
+            with httpx.Client(timeout=3.0, mounts=straight_to(self.base_url)) as client:
                 resp = client.get(endpoint)
                 if resp.status_code == 200:
                     data = resp.json()
@@ -87,7 +88,7 @@ class OllamaChatConnector(BaseLLMConnector):
             payload["options"]["stop"] = stop
 
         try:
-            with httpx.Client(timeout=self.config.timeout_seconds) as client:
+            with httpx.Client(timeout=self.config.timeout_seconds, mounts=straight_to(self.base_url)) as client:
                 response = client.post(endpoint, json=payload)
                 if response.status_code != 200:
                     # the server's reply goes to the user who asked, without API keys, and not to the log:
@@ -142,7 +143,7 @@ class OllamaEmbeddingConnector(BaseEmbeddingConnector):
         """Call either /api/embed or fallback to /api/embeddings."""
         # Ollama v0.1.34+ supports /api/embed
         url_embed = f"{self.base_url}/api/embed"
-        with httpx.Client(timeout=self.config.timeout_seconds) as client:
+        with httpx.Client(timeout=self.config.timeout_seconds, mounts=straight_to(self.base_url)) as client:
             resp = client.post(
                 url_embed,
                 json={"model": self.config.embedding_model, "input": input_data}

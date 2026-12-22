@@ -12,6 +12,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from manage.server_addresses import straight_to
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_HOST = "http://localhost:11434"
@@ -35,7 +37,7 @@ def _asked(
         return None, NO_ANSWER
     url = (base_url or DEFAULT_HOST).rstrip("/") + path
     try:
-        with httpx.Client(timeout=TIMEOUT) as client:
+        with httpx.Client(timeout=TIMEOUT, mounts=straight_to(base_url)) as client:
             response = client.request(method, url, json=body)
         return (response.json(), None) if response.status_code == 200 else (None, NO_ANSWER)
     except Exception as exc:  # unreachable, refused, late, not JSON: nothing is known

@@ -52,6 +52,7 @@ from urllib.parse import urlparse
 
 from core.registry import Availability
 from core.workspace import earlier_dirname, path_lock, write_atomic
+from manage.server_addresses import straight_to
 
 from .base import (
     MANIFEST_NAME,
@@ -98,7 +99,11 @@ def _client(*, path: Path | None = None, url: str | None = None, api_key: str | 
             else:
                 # no version check: it is one more request with the key, whose reply's text goes to stderr
                 client = QdrantClient(
-                    url=url, api_key=api_key or None, timeout=10, check_compatibility=False
+                    url=url,
+                    api_key=api_key or None,
+                    timeout=10,
+                    check_compatibility=False,
+                    mounts=straight_to(url),
                 )
             _CLIENTS[key] = client
         return client
