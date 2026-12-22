@@ -833,7 +833,17 @@ pooling, short-lived in-memory TTL session caching to eliminate UI latency, and
 resilient error handling._
 
 **Imports**:
-`logging`, `time`, `requests`, `utils.logging_config.exception_said`, `base.BaseIAMProvider`, `schemas.AuthResult`, `schemas.IAMConfig`, `schemas.UserCredentials`, `schemas.UserProfile`, `schemas.UserRole`
+`logging`, `time`, `typing.Any`, `requests`, `requests.adapters.HTTPAdapter`, `manage.server_addresses.straight_to`, `utils.logging_config.exception_said`, `base.BaseIAMProvider`, `schemas.AuthResult`, `schemas.IAMConfig`, `schemas.UserCredentials`, `schemas.UserProfile`, `schemas.UserRole`
+
+### class `_PastTheProxy` (better_auth.py)
+
+Sends straight to the service, whatever proxy the environment names. Turning off all that a session reads there
+(``trust_env``) would also drop the certificates an organisation adds (REQUESTS_CA_BUNDLE).
+
+**Methods:**
+
+- **send**(`self`) -> `requests.Response`
+  > No description available.
 
 ### class `BetterAuthIAMProvider` (better_auth.py)
 
@@ -6360,10 +6370,11 @@ there may leave the user's organisation.
 
 - **Returns**: `ComplexType`
 
-How an HTTP client reaches the server at an address (httpx's ``mounts``). On this machine or the private network:
-straight, whatever proxy the environment names (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY). The Data sharing card then says
-that the server alone receives the prompts and the documents, or that they stay on this one, and asks no
-confirmation: a proxy would receive them too. Elsewhere: as the deployment says (None).
+How an HTTP client reaches the server at an address (httpx's ``mounts``; the sign-in reads its schemes). On this
+machine or the private network: straight, whatever proxy the environment names (HTTP_PROXY, HTTPS_PROXY,
+ALL_PROXY). The Data sharing card then says that the server alone receives the prompts and the documents, or that
+they stay on this one, and asks no confirmation: a proxy would receive them too. Elsewhere: as the deployment says
+(None).
 
 ---
 
