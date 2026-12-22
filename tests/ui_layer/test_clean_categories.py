@@ -316,7 +316,7 @@ def test_cleaning_again_starts_from_the_last_choices_with_their_offers_ticked() 
     _ok(at)
     assert _one(at.selectbox, "clean_variable::").value == "sex"
     assert "cleaned into sex_clean" in _one(at.selectbox, "clean_variable::").format_func("sex")
-    assert at.button(key="clean_apply::sex").label == "Write sex\\_clean again (sex kept)"
+    assert at.button(key="clean_apply::sex").label == "Write sex_clean again (sex kept)"
     assert "Female" in (_group(at, "written").value or [])  # applied, so ticked
     _group(at, "written").unselect("Female").run()  # unticked: back to its spelling
     _ok(at)

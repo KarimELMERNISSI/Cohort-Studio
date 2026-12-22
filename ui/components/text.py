@@ -7,8 +7,9 @@ import unicodedata
 
 # CommonMark lets a backslash escape any ASCII punctuation; these start a link, an image, a format, a heading, a list,
 # a table, HTML, a formula, a character reference ("&colon;"), or one of Streamlit's colour and icon directives
-# (":red[...]", ":material/...:")
-_MARKDOWN = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~$:/&])")
+# (":red[...]", ":material/...:"). An underscore between two letters or digits formats nothing and stays as it is:
+# a field's label is also its name for a screen reader, which reads the label's source
+_MARKDOWN = re.compile(r"([\\`*{}\[\]()#+\-.!|<>~$:/&]|(?<![^\W_])_|_(?![^\W_]))")
 # in an answer: a link or an image, a colour, badge or icon directive, a formula
 _IN_ANSWER = re.compile(r"([\[\]:$])")
 # shown as written: Markdown draws nothing in code
@@ -32,10 +33,11 @@ _BREAK = "\N{ZERO WIDTH SPACE}"
 def plain(text: object, *, limit: int | None = None) -> str:
     """
     ``text`` for Markdown (st.markdown, a caption, a notice, a button label), shown as written: its punctuation is
-    escaped, so a link, an image, a colour, an icon, a character reference or a heading in it stays text; a zero-width
-    space follows the colon of an icon's or the logo's name, which Streamlit reads after the escapes; and "<=", "->",
-    "--"... between spaces, which it would draw as symbols ("age <= 85" read "age ≤ 85"), are put in code. White space
-    is collapsed, and a text longer than ``limit`` characters is cut.
+    escaped, but for an underscore inside a name ("weight_kg"), so a link, an image, a colour, an icon, a character
+    reference or a heading in it stays text; a zero-width space follows the colon of an icon's or the logo's name,
+    which Streamlit reads after the escapes; and "<=", "->", "--"... between spaces, which it would draw as symbols
+    ("age <= 85" read "age ≤ 85"), are put in code. White space is collapsed, and a text longer than ``limit``
+    characters is cut.
     """
     value = " ".join(str(text if text is not None else "").split())
     if limit is not None and len(value) > limit:

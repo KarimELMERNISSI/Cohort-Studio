@@ -51,7 +51,7 @@ def test_the_famd_preview_leaves_the_date_out_and_reaches_100_percent() -> None:
     _by_label(at.checkbox, "Show Explained Variance").check().run()
     assert not at.exception, [str(e.value)[:300] for e in at.exception]
     # the 55 heights not recorded are named, where the library said "Input contains NaN."
-    assert any(w.value.startswith("Missing values in height\\_cm \\(55\\)") for w in at.warning)
+    assert any(w.value.startswith("Missing values in height_cm \\(55\\)") for w in at.warning)
     complete = [c if c != "height_cm" else "heart_rate" for c in columns.value]
     _by_label(at.multiselect, "Choose columns to apply the selected transformation:").set_value(
         complete

@@ -136,7 +136,7 @@ def test_the_choice_is_shown_with_why_and_what_cannot_run_here(fake: str, tmp_pa
     assert missing[0] == (
         "**Down**: library too old. Install it on the server with `uv sync --extra graph-yfiles`."
     )
-    assert missing[1].startswith("**ext**: not\\_installed\\_pkg\\_zz is not installed")
+    assert missing[1].startswith("**ext**: not_installed_pkg_zz is not installed")
     assert missing[1].endswith("Install it on the server with `uv sync --extra ai`.")
     assert not at.caption  # nothing set aside
     assert not _saved_file(tmp_path).exists()  # seeding never fires on_change

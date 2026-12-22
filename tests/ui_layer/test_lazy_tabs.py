@@ -453,6 +453,8 @@ def test_a_column_renamed_and_renamed_back_is_not_renamed_again(app: AppTest) ->
     app.session_state[home.TAB_KEY] = "Columns Renaming"
     app.run()
     apply = "Apply Renaming"
+    # the label is the field's name for a screen reader, which reads it as it is written
+    assert app.text_input(key="rename_weight_kg").label == "Rename weight_kg to:"
     app.text_input(key="rename_age").set_value("age_years")
     next(b for b in app.button if b.label == apply).click().run()
     app.run()  # the rename is applied after the inputs of that run: the inputs of the new names come next

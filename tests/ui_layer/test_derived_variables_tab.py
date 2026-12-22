@@ -71,7 +71,7 @@ def test_a_definition_is_checked_before_it_is_added(data_root: Path) -> None:
     _ok(at)
     assert any("No derived variable is declared" in c.value for c in at.caption)
     _declare(at, "bmi", BMI)
-    evidence = "gives the recorded value in 190 of 190 rows where bmi, weight\\_kg and height\\_cm are recorded"
+    evidence = "gives the recorded value in 190 of 190 rows where bmi, weight_kg and height_cm are recorded"
     assert any(evidence in c.value for c in at.caption), [c.value for c in at.caption]
     at.button(key="derived_save").click().run()
     _ok(at)
@@ -103,7 +103,7 @@ def test_an_inverse_is_added_and_kept_when_the_definition_is_edited(data_root: P
     _ok(at)
     assert _declared(at)["bmi"]["inverses"] == {"weight_kg": WEIGHT}
     captions = " ".join(c.value for c in at.caption)
-    assert "where weight\\_kg, bmi and height\\_cm are recorded" in captions
+    assert "where weight_kg, bmi and height_cm are recorded" in captions
     # edited: a new source, the same formula, the inverse kept
     at.button(key="derived_edit::bmi").click().run()
     assert at.text_input(key="derived_form_formula").value == BMI

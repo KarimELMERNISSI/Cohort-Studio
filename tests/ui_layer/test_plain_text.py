@@ -1,6 +1,7 @@
 """Text from outside the application (a language model's answer, an imported file) is shown as it is written."""
 
 import html
+import itertools
 import re
 
 import pytest
@@ -27,6 +28,22 @@ def test_outside_text_stays_text(text: object, shown: str) -> None:
     assert plain(text) == shown
 
 
+def test_an_underscore_is_escaped_only_where_it_could_format() -> None:
+    """A field's label is also its name for a screen reader, which reads the label's source: "weight\\_kg" was read
+    with its backslash. In CommonMark an underscore between two letters or digits opens and closes nothing: it stays
+    bare there and nowhere else, in every text of up to five of these characters."""
+    assert plain("weight_kg, x_2 and _it_") == r"weight_kg, x_2 and \_it\_"
+    for size in range(1, 6):
+        for letters in itertools.product("aé_ .", repeat=size):
+            text = " ".join("".join(letters).split())
+            around = f" {text} "
+            written = "".join(
+                c if c.isalnum() or c == " " or (c == "_" and (a + b).isalnum()) else "\\" + c
+                for a, c, b in (around[i : i + 3] for i in range(len(text)))
+            )
+            assert plain(text) == written
+
+
 def test_a_long_text_is_cut() -> None:
     assert plain("x" * 50, limit=10) == "x" * 9 + "…"
 
@@ -43,7 +60,7 @@ def test_a_long_text_is_cut() -> None:
         # an icon and the logo, drawn whatever the escapes: a zero-width space after the colon
         (
             ":material_warning: alert :streamlit:",
-            r"\:" + ZW + r"material\_warning\: alert \:" + ZW + r"streamlit\:",
+            r"\:" + ZW + r"material_warning\: alert \:" + ZW + r"streamlit\:",
         ),
         # not drawn anew without a space on each side: escaped only
         ("x<=5 and -->", r"x\<=5 and \-\-\>"),
