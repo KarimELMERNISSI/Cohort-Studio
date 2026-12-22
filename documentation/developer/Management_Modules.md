@@ -4552,7 +4552,7 @@ Contains all computed variable suggestion and validation methods.
 This is part of the RAGManager class composition pattern._
 
 **Imports**:
-`hashlib`, `json`, `logging`, `unicodedata`, `core.derived.KINDS`, `core.derived.DerivedVariable`, `enrich.formulas.MAX_FORMULA_LENGTH`, `enrich.formulas.formula_from_model`, `enrich.formulas.read_formula`, `manage.ai_payload.document_name`, `manage.ai_payload.meaning_of`, `utils.llm_utils.ProviderError`, `utils.llm_utils.parse_json_safe`, `utils.llm_utils.provider_error`, `utils.llm_utils.validate_and_parse`, `utils.logging_config.exception_said`, `utils.logging_config.redact_secrets`, `rag_schemas.AlternativeFormula`, `rag_schemas.ProxyVariable`
+`hashlib`, `json`, `logging`, `unicodedata`, `core.derived.KINDS`, `core.derived.DerivedVariable`, `enrich.formulas.MAX_FORMULA_LENGTH`, `enrich.formulas.formula_from_model`, `enrich.formulas.read_formula`, `manage.ai_payload.document_name`, `manage.ai_payload.meaning_of`, `utils.llm_utils.ProviderError`, `utils.llm_utils.parse_json_safe`, `utils.llm_utils.provider_error`, `utils.llm_utils.validate_and_parse`, `utils.logging_config.exception_said`, `utils.logging_config.redact_secrets`, `rag_library.LibrarySearchMixin`, `rag_schemas.AlternativeFormula`, `rag_schemas.ProxyVariable`
 
 ### class `ComputedVarsMixin` (rag_computed_vars.py)
 
@@ -4886,6 +4886,51 @@ and direct validation for structural metrics.
 
 ---
 
+## rag_library.py
+
+_Library Search Mixin for RAGManager.
+
+The search of the document library that a request of the AI engine makes before it asks the chat model, and
+whether that search answered. This is part of the RAGManager class composition pattern: the mixins whose requests
+search the library (taxonomy, computed variables) and RAGManager itself share it._
+
+**Imports**:
+`logging`, `collections.abc.Callable`, `typing.Any`, `utils.logging_config.exception_said`
+
+### class `LibrarySearchMixin` (rag_library.py)
+
+What the engine's requests share when they search the document library.
+
+A search that is refused (the index changed since the engine started) or that fails (the embedding provider, the
+vector database) does not stop a request: the chat model is asked without passages. The engine records it in
+``library_searched``, which the page reads right after its request to say so under what it shows.
+
+Methods:
+    - _library_passages
+
+**Methods:**
+
+- **_library_passages**(`self, query: str, request: str, joined: Callable[ComplexType], k: int`) -> `ComplexType`
+  > The library's ``k`` passages for ``query`` as ``joined`` writes them for a prompt, or None when the
+  > search was refused or failed.
+  >
+  > ``library_searched`` is False from the search's start and True once it has answered, so a request that is
+  > cut short in between never reads as searched. A search that raises is named in the server's log by
+  > ``request`` (the request in a few words: "the AI suggestions") and by the exception's kind and words. The
+  > query is not written (it holds column names), and what the exception quotes is hidden. When the engine was
+  > stopped meanwhile, the line says that instead: nothing is wrong with the library.
+
+### def `passage_texts` (rag_library.py)
+
+- **Arguments**: `docs: list[Any]`
+
+- **Returns**: `str`
+
+The passages of a search one after the other, without their documents' names: what the requests about the
+dataset's variables put in their prompt.
+
+---
+
 ## rag_manager.py
 
 _RAG Manager - Core Module.
@@ -5105,6 +5150,9 @@ Computed Variable Methods (from ComputedVarsMixin):
   > Enriches an existing taxonomy using 'Wise Enrichment' strategy (Formula-centric).
   > Returns (new_candidates, new_formulas, error) where new_candidates is a dict of proposed variables.
   > Does NOT merge automatically.
+  >
+  > Afterwards ``library_searched`` says whether the document library was searched for the formulas: False
+  > when its search raised, and the chat model drew the candidates without passages; None before any search.
 
 - **refine_variable_taxonomy**(`self, current_taxonomy, feedback_dict, columns_info`) -> `None`
   > Refines specific variables in the taxonomy based on user feedback.
@@ -5248,7 +5296,7 @@ Contains all variable taxonomy generation and enrichment methods.
 This is part of the RAGManager class composition pattern._
 
 **Imports**:
-`json`, `manage.ai_payload.frequent_values`, `manage.ai_payload.safe_stats`
+`json`, `manage.ai_payload.frequent_values`, `manage.ai_payload.safe_stats`, `rag_library.LibrarySearchMixin`
 
 ### class `TaxonomyMixin` (rag_taxonomy.py)
 
@@ -5285,10 +5333,17 @@ Methods:
 
 - **suggest_column_renaming**(`self, columns, strategy, progress_callback`) -> `None`
   > Suggests standardized column names based on medical literature.
+  >
+  > Afterwards ``library_searched`` says whether the document library was searched for these names: False
+  > when its search raised, and the chat model drew them without passages; None before any search.
 
 - **generate_variable_taxonomy**(`self, columns_info, existing_mapping, deep_analysis, progress_callback`) -> `None`
   > Generates a taxonomy mapping for the provided columns.
   > If deep_analysis is True, uses a multi-step pipeline for richer results.
+  >
+  > Either way the document library is searched once, for the variables' definitions. Afterwards
+  > ``library_searched`` says whether that search answered: False when it raised, and the chat model drew the
+  > taxonomy without passages; None before any search.
 
 - **_merge_stats**(`self, taxonomy, columns_info`) -> `None`
   > Merges statistical info from columns_info into the taxonomy, only what may be sent (manage.ai_payload):
