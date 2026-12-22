@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -72,7 +73,6 @@ class _Engine(TaxonomyMixin):
         self.current_role = "Medical Researcher"
         self.adherence_guidance = ""
         self.variable_taxonomy: dict = {}
-        self.formulas_registry: dict = {}
 
     @staticmethod
     def _clean_json_response(text: str) -> str:
@@ -84,11 +84,13 @@ def _renaming(engine: Any) -> tuple[object, object]:
 
 
 def _simple_map(engine: Any) -> tuple[object, object]:
-    return engine.generate_variable_taxonomy(COLUMNS)
+    taxonomy, _, error = engine.generate_variable_taxonomy(COLUMNS)
+    return taxonomy, error
 
 
 def _deep_map(engine: Any) -> tuple[object, object]:
-    return engine.generate_variable_taxonomy(COLUMNS, deep_analysis=True)
+    taxonomy, _, error = engine.generate_variable_taxonomy(COLUMNS, deep_analysis=True)
+    return taxonomy, error
 
 
 # each request, the words that name it in the log, and what its prompt holds in place of the passages
@@ -158,6 +160,39 @@ def test_passages_that_cannot_be_written_count_as_not_searched() -> None:
     searcher = _Searcher()
     assert searcher._library_passages("blood pressure", "the test", unreadable) is None
     assert searcher.library_searched is False
+
+
+def test_a_request_left_behind_says_nothing_of_the_next_ones_search() -> None:
+    """When the user touches a page, Streamlit runs it again at once, in a thread of its own, and the first request
+    goes on beside the next one, on the same engine, until it looks at the page. Its search answered late, and a
+    request drawn without the library then read as searched."""
+    searcher = _Searcher()
+    asked, answer = threading.Event(), threading.Event()
+
+    class _Slow(_Library):
+        def similarity_search(self, query: str, k: int = 4) -> list[Any]:
+            asked.set()
+            assert answer.wait(30)
+            return super().similarity_search(query, k)
+
+    read: list[bool | None] = []
+
+    def left_behind() -> None:
+        searcher._library_passages("blood pressure", "the test")
+        read.append(searcher.library_searched)
+
+    searcher.vector_store = _Slow()
+    first = threading.Thread(target=left_behind)
+    first.start()
+    assert asked.wait(30)
+    searcher.vector_store = _Library()
+    searcher.vector_store.fails = OSError("the vector database did not answer")
+    assert searcher._library_passages("blood pressure", "the test") is None
+    answer.set()
+    first.join(30)
+    assert read == [True] and searcher.library_searched is False
+    # nor does one engine's search say anything of another's
+    assert _Searcher().library_searched is None
 
 
 def test_a_search_that_raises_is_named_in_the_log_by_its_request_and_its_kind(
@@ -274,7 +309,7 @@ def test_a_column_name_that_is_not_text_does_not_stop_the_search() -> None:
     """A name that was not text raised inside the search's own guard, so the variable map was drawn without the
     library and nothing said so; the name is now written as text in the query."""
     engine = _Engine()
-    _, error = engine.generate_variable_taxonomy([{"name": 2019}, {"name": "sbp"}])
+    _, _, error = engine.generate_variable_taxonomy([{"name": 2019}, {"name": "sbp"}])
     assert error is None and engine.library_searched is True
     assert engine.vector_store.asked == [("Dataset variables definition: 2019, sbp", 5)]
 

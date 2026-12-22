@@ -7,6 +7,7 @@ search the library (taxonomy, computed variables) and RAGManager itself share it
 """
 
 import logging
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -46,9 +47,20 @@ class LibrarySearchMixin:
     # the document index of the running engine (RAGManager sets it at each start and stop)
     vector_store: Any
 
-    # whether the last request's search of the document library answered; None before any search, and after a
-    # request that was stopped before its search
-    library_searched: bool | None = None
+    @property
+    def library_searched(self) -> bool | None:
+        """Whether the search of the document library that this thread's last request made answered; None before any
+        search, and after a request that was stopped before its search.
+
+        It is kept for each thread. When the user touches a page while a request runs, Streamlit runs the page again
+        at once, in a thread of its own; the first request goes on beside it, on the same engine, until its next look
+        at the page, and what its search did must not be read as the next request's.
+        """
+        return getattr(self.__dict__.get("_searches"), "answered", None)
+
+    @library_searched.setter
+    def library_searched(self, answered: bool | None) -> None:
+        self.__dict__.setdefault("_searches", threading.local()).answered = answered
 
     def _library_passages(
         self,

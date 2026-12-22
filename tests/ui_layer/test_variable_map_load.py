@@ -6,8 +6,10 @@ session and its AI engine, running or stopped, hold the same one.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
+from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,9 +18,11 @@ from typing import Any
 import pandas as pd
 import pytest
 import streamlit as st
+from streamlit.runtime.scriptrunner import get_script_run_ctx
 from streamlit.testing.v1 import AppTest
 
 import utils.data_paths as dp
+from app_pages.data_insight import load_and_repair_taxonomy
 from manage.rag_taxonomy import TaxonomyMixin
 from ui.components.text import plain
 from utils.llm_utils import clean_json_response
@@ -76,24 +80,42 @@ def test_loading_a_version_from_the_empty_page_brings_its_formulas(workspace: Pa
     assert taxonomy["bmi"]["related_formula_ids"] == ["f_bmi"]  # links repaired from the registry
     assert sorted(taxonomy["weight_kg"]["related_formula_ids"]) == ["f_bmi"]
     assert Path(at.session_state["loaded_path"]) == saved  # Overwrite targets the loaded version
-    # and the engine's next start finds the same one
-    assert engine.variable_taxonomy == taxonomy and engine.formulas_registry == FORMULAS
+    assert engine.variable_taxonomy == taxonomy  # and the engine's next start finds the same one
 
 
 # --- a taxonomy the AI engine generates ------------------------------------------------------------------------------
 
 
+NEW_FORMULA = {"id": "f_new", "output_variable": "height_cm", "input_variables": ["weight_kg"]}
+
+
+def left_behind(meanwhile: Callable[[], object]) -> None:
+    """A touch of the page as Streamlit answers it: the page's next run starts at once, on the same session and the
+    same engine (``meanwhile`` is what it does there), and this run goes on until its next look at the page, where
+    it ends."""
+    meanwhile()
+    this_run = get_script_run_ctx()
+    assert this_run is not None and this_run.script_requests is not None
+    this_run.script_requests.request_stop()
+
+
 class Steps(TaxonomyMixin):
     """The engine's own generation of a taxonomy, in its five steps, over a library whose search answers or fails. The
-    user touches the page while the chat model answers question ``touched``."""
+    user touches the page while the chat model answers question ``touched``: the script stops there or, with
+    ``meanwhile``, goes on with the answer beside the page's next run (``left_behind``)."""
 
     initialized, current_role, adherence_guidance = True, "Medical Researcher", ""
     enrich_variable_taxonomy = None  # the page takes an engine without it for one of older code
     names = ("Body weight (new)", "Body height (new)")
 
-    def __init__(self, touched: int | None = None, searched: bool = True) -> None:
+    def __init__(
+        self,
+        touched: int | None = None,
+        searched: bool = True,
+        meanwhile: Callable[[], object] | None = None,
+    ) -> None:
         self.variable_taxonomy: dict = {}
-        self.formulas_registry: dict = {}
+        self.meanwhile = meanwhile
         self.vector_store = self.llm = self
         self.touched, self.searched, self.questions = touched, searched, 0
         self.asked: list[str] = []
@@ -115,29 +137,35 @@ class Steps(TaxonomyMixin):
             {"weight_kg": {"clinical_usage": "Follow-up of nutrition."}},
             {
                 "formulas": [
-                    {"id": "f_new", "output_variable": "bsa", "input_variables": ["weight_kg"]}
+                    NEW_FORMULA | {"output_variable": "stature", "input_variables": ["mass"]}
                 ]
             },
-            {},
+            # the last one is a variable of the saved version's formula, not of this taxonomy's
+            {"stature": "height_cm", "mass": "weight_kg", "bmi": "weight_kg"},
             {},
         )
 
-    def invoke(self, prompt: str) -> Any:
+    def question(self) -> None:
         self.questions += 1
-        self.asked.append(prompt)
-        if self.questions == self.touched:
+        if self.questions == self.touched and self.meanwhile:
+            left_behind(self.meanwhile)
+        elif self.questions == self.touched:
             st.rerun()  # stops the script as a touch of the page does
+
+    def invoke(self, prompt: str) -> Any:
+        self.asked.append(prompt)
+        self.question()
         return SimpleNamespace(content=json.dumps(self.answers()[self.questions - 1]))
 
     def refine_variable_taxonomy(self, taxonomy: dict, feedback: dict, columns: list) -> Any:
-        """As the engine does: it holds the refined taxonomy from then on."""
+        """As the engine does: the refined taxonomy is returned, another one than the one that is open."""
+        self.question()
         refined = {
             name: entry | {"standard_name": f"{name}: {feedback[name]}"}
             for name, entry in taxonomy.items()
             if name in feedback
         }
-        self.variable_taxonomy = taxonomy | refined
-        return self.variable_taxonomy, None
+        return taxonomy | refined, None
 
     def left_to_finish(self) -> None:
         self.touched, self.questions = None, 0
@@ -187,13 +215,49 @@ def said_of_a_stop(at: AppTest) -> list[str]:
 def test_the_engine_returns_a_generated_taxonomy_and_opens_nothing() -> None:
     engine = Steps()
     engine.variable_taxonomy = opened = {"age": {"standard_name": "Age"}}
+    engine.library_searched = None
+    held = set(vars(engine))
     for deep in (False, True):
         engine.left_to_finish()
-        taxonomy, error = engine.generate_variable_taxonomy(
+        taxonomy, formulas, error = engine.generate_variable_taxonomy(
             [{"name": "weight_kg"}, {"name": "height_cm"}], deep_analysis=deep
         )
         assert error is None and list(taxonomy) == ["weight_kg", "height_cm"]
+        assert formulas == ({"f_new": NEW_FORMULA} if deep else {})
         assert engine.variable_taxonomy is opened and list(opened) == ["age"]
+        assert set(vars(engine)) == held  # nor does it hold the formulas
+
+
+REFINED = {"weight_kg": {"standard_name": "Weight at admission"}}
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [REFINED, REFINED | {"height_cm": "tall"}],
+    ids=["an answer", "an answer that breaks off"],
+)
+def test_the_engine_returns_a_refined_taxonomy_and_opens_nothing(
+    tmp_path: Path, answer: dict
+) -> None:
+    """The refined taxonomy took the place of the engine's own, which the page shows: a version loaded while the
+    request was answered was replaced by it, under that version's name. An answer that could be read in part left
+    its first variables changed under the message of an error."""
+    pytest.importorskip("langchain_core", reason="the AI stack is in the optional 'ai' extra")
+    import manage.rag_manager as rm
+
+    manager = rm.RAGManager(documents_dir=str(tmp_path), provider="ollama")
+    manager.llm = SimpleNamespace(invoke=lambda prompt: SimpleNamespace(content=json.dumps(answer)))
+    manager.initialized = True
+    manager.variable_taxonomy = opened = copy.deepcopy(TAXONOMY)
+    refined, error = manager.refine_variable_taxonomy(
+        opened,
+        {"weight_kg": "at admission", "height_cm": "standing"},
+        [{"name": "weight_kg", "stats": {"50%": 71.0}}],
+    )
+    assert (error is None) is (answer == REFINED)
+    assert refined["weight_kg"]["standard_name"] == "Weight at admission"
+    assert refined["bmi"] == TAXONOMY["bmi"]
+    assert manager.variable_taxonomy is opened and opened == TAXONOMY
 
 
 @pytest.mark.parametrize("touched", [1, 2, 3, 4, 5])
@@ -226,11 +290,41 @@ def test_a_generation_stopped_on_the_way_leaves_what_was_open(
     click(at, "New Taxonomy")  # replaced were kept, and saved with it
     assert engine.questions == 5 and names_shown(at) == list(Steps.names)
     assert [t.value for t in at.toast] == ["The new taxonomy is open."]
-    assert list(at.session_state["offline_formulas"]) == ["f_new"]
+    # its formula in the dataset's own names
+    assert at.session_state["offline_formulas"] == {"f_new": NEW_FORMULA}
+    opened = at.session_state["offline_taxonomy"]
+    assert [opened[c]["node_type"] for c in ("weight_kg", "height_cm")] == [
+        "Input-Internal",
+        "Derived-Internal",
+    ]
     assert "Overwrite" not in [b.label for b in at.button]  # it is no version yet
     for _ in range(2):
         assert not said_of_a_stop(at)
         run(at)
+
+
+@pytest.mark.parametrize("touched", [1, 2, 3, 4, 5])
+def test_a_generation_left_behind_changes_nothing_of_the_version_opened_meanwhile(
+    workspace: Path, touched: int
+) -> None:
+    """The generation wrote the formulas it was answered into the engine's, which were by then those of the version
+    the user had just loaded: they stood among that version's own, whose variables it renamed, and Overwrite wrote
+    them to it."""
+    saved = _save_version("vmap_user")
+    engine = Steps(touched, meanwhile=lambda: load_and_repair_taxonomy(str(saved), engine))
+    at = open_map(engine)
+    click(at, "Load v1")
+    before = json.loads(json.dumps(at.session_state["offline_taxonomy"]))
+    click(at, "New Taxonomy")
+    assert engine.questions == touched  # the script ended at its next look at the page
+    run(at)
+    assert not said_of_a_stop(at)  # the version was opened since
+    assert names_shown(at) == SAVED_NAMES
+    assert engine.variable_taxonomy == at.session_state["offline_taxonomy"] == before
+    assert at.session_state["offline_formulas"] == FORMULAS
+    click(at, "Overwrite")
+    formulas = saved.with_name("formulas_metadata.json")
+    assert json.loads(formulas.read_text(encoding="utf-8")) == FORMULAS
 
 
 @pytest.mark.parametrize("touched", [1, 2, 5])
@@ -283,8 +377,8 @@ def test_a_version_loaded_replaces_the_engines_taxonomy_running_or_stopped(works
         engine.initialized = True  # started again, when it was stopped
         for _ in range(2):
             assert names_shown(at) == SAVED_NAMES
+            assert at.session_state["offline_formulas"] == FORMULAS
             run(at)
-        assert engine.formulas_registry == FORMULAS
 
 
 def test_a_version_that_cannot_be_read_leaves_what_is_open(workspace: Path) -> None:
@@ -350,16 +444,36 @@ def test_the_names_the_user_gave_the_columns_go_with_the_request(
     assert "weight_at_admission" in engine.asked[0]
 
 
+def refine_weight(at: AppTest) -> None:
+    next(m for m in at.multiselect if m.label == "Select variables:").select("weight_kg")
+    run(at)
+    at.text_area(key="feed_weight_kg").input("without shoes")
+    click(at, "Refine Selected Variables")
+
+
+def test_a_refinement_left_behind_changes_nothing_of_the_version_opened_meanwhile(
+    workspace: Path,
+) -> None:
+    saved = _save_version("vmap_user")
+    engine = Steps(meanwhile=lambda: load_and_repair_taxonomy(str(saved), engine))
+    at = open_map(engine)
+    click(at, "Generate Taxonomy")
+    engine.touched, engine.questions = 1, 0
+    refine_weight(at)
+    assert engine.questions == 1
+    run(at)
+    assert names_shown(at) == SAVED_NAMES
+    assert engine.variable_taxonomy == at.session_state["offline_taxonomy"]
+    assert Path(at.session_state["loaded_path"]) == saved
+
+
 def test_a_refined_taxonomy_stays_open_without_its_engine(workspace: Path) -> None:
     """The session holds the refined taxonomy too: it stays open once the engine stops."""
     _save_version("vmap_user")
     engine = Steps()
     at = open_map(engine)
     click(at, "Load v1")
-    next(m for m in at.multiselect if m.label == "Select variables:").select("weight_kg")
-    run(at)
-    at.text_area(key="feed_weight_kg").input("without shoes")
-    click(at, "Refine Selected Variables")
+    refine_weight(at)
     for running in (True, False):
         engine.initialized = running
         run(at)

@@ -30,7 +30,6 @@ class _Engine:
 
     initialized = True
     variable_taxonomy = TAXONOMY
-    formulas_registry: dict = {}
     fails = False
 
     def __init__(self, searched: bool | None, suggestions: list[dict]) -> None:

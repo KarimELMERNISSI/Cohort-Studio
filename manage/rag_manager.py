@@ -9,6 +9,7 @@ This is the main RAGManager class that composes functionality from mixin classes
 The mixin pattern allows splitting a large class into focused modules
 while maintaining a single class interface for existing code.
 """
+import copy
 import json
 import logging
 import os
@@ -315,10 +316,8 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
         # (Enrich's cards, the variable map) is the session's, and is sent only at a click of the user.
         self.concept_cache = {}
         
-        # Variable Taxonomy
+        # Variable Taxonomy: the one open on the Variable map, which opens it here (its formulas are the session's)
         self.variable_taxonomy = {}
-        # Formulas Registry
-        self.formulas_registry = {}
         
         self.embedding_provider: str | None = None
         self.embedding_base_url: str | None = None
@@ -1056,11 +1055,13 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
     def refine_variable_taxonomy(self, current_taxonomy, feedback_dict, columns_info):
         """
         Refines specific variables in the taxonomy based on user feedback.
+        Returns (taxonomy, error). The refined taxonomy is another one, which the page opens once the request has
+        answered; the one that is open stays as it is, also when the request is interrupted or fails.
         """
         if not self.initialized:
             return current_taxonomy, "RAG system not initialized."
             
-        updated_taxonomy = current_taxonomy.copy()
+        updated_taxonomy = copy.deepcopy(current_taxonomy)
         variables_to_refine = [v for v in feedback_dict.keys() if v in updated_taxonomy]
         
         if not variables_to_refine:
@@ -1102,8 +1103,6 @@ class RAGManager(TaxonomyMixin, DocumentsMixin, ComputedVarsMixin):
                     updated_taxonomy[var].update(new_data)
                     
             updated_taxonomy = self._merge_stats(updated_taxonomy, columns_info)
-            self.variable_taxonomy = updated_taxonomy
-            
             return updated_taxonomy, None
             
         except Exception as e:

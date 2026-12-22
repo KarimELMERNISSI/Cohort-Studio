@@ -179,19 +179,17 @@ def _open_taxonomy(rag_manager, taxonomy, formulas, path, unsearched: bool) -> N
         st.session_state.pop(key, None)
     if rag_manager:
         rag_manager.variable_taxonomy = taxonomy
-        rag_manager.formulas_registry = formulas
 
 
 def _generate_taxonomy(rag_manager, columns_info, progress_callback):
-    """Ask the AI engine for a taxonomy of the dataset and open it. Returns the request's error, None once open.
+    """Ask the AI engine for a taxonomy of the dataset and open it, with its formulas. Returns the request's error,
+    None once open.
 
     It is opened whole or not at all: a touch of the page stops the script on the way, and what was open is then
     as it was. The page's next run finds the mark left here and says so: the taxonomy it shows would otherwise be
     taken for the new one."""
     st.session_state["taxonomy_generation"] = True
-    # filled as the generation goes: the open taxonomy keeps its own, and the new one takes none of them
-    rag_manager.formulas_registry = {}
-    taxonomy, error = rag_manager.generate_variable_taxonomy(
+    taxonomy, formulas, error = rag_manager.generate_variable_taxonomy(
         columns_info,
         existing_mapping=st.session_state.get("rename_dict", {}),
         deep_analysis=True,
@@ -200,8 +198,7 @@ def _generate_taxonomy(rag_manager, columns_info, progress_callback):
     if error or not taxonomy:
         st.session_state.pop("taxonomy_generation", None)
         return error or "The AI engine's answer holds no variable. Generate the taxonomy again."
-    unsearched = getattr(rag_manager, "library_searched", None) is False  # an engine of older code says nothing
-    _open_taxonomy(rag_manager, taxonomy, rag_manager.formulas_registry, None, unsearched)
+    _open_taxonomy(rag_manager, taxonomy, formulas, None, rag_manager.library_searched is False)
     return None
 
 
@@ -310,7 +307,6 @@ def app():
     elif st.session_state.offline_taxonomy:
         taxonomy = st.session_state.offline_taxonomy
         
-    # the session's formulas, not the engine's: a generation that was stopped leaves the engine those it had found
     formulas_registry = st.session_state.get("offline_formulas", {})
     taxonomy_unsearched = bool(st.session_state.get("taxonomy_unsearched"))
 

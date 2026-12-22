@@ -88,21 +88,22 @@ class TaxonomyMixin(LibrarySearchMixin):
         """
         Generates a taxonomy mapping for the provided columns.
         If deep_analysis is True, uses a multi-step pipeline for richer results.
+        Returns (taxonomy, formulas, error): the formulas, by their id, are those the deep analysis found.
 
         Either way the document library is searched once, for the variables' definitions. Afterwards
         ``library_searched`` says whether that search answered: False when it raised, and the chat model drew the
         taxonomy without passages; None before any search.
 
-        The taxonomy is returned, not opened (``variable_taxonomy`` stays as it was): the page opens it once the
-        request has answered. A touch of the page stops the request between two steps, and a taxonomy half made
-        would then stand in place of the one that was open.
+        Both are returned, not opened (``variable_taxonomy`` stays as it was): the page opens them together, once the
+        request has answered. A touch of the page stops the request, but only at its next look at the page: until
+        then it goes on beside the page's next run, on the same engine. What it wrote there would stand in place of
+        the taxonomy that is open, or mix with one opened meanwhile.
         """
         self.library_searched = None
         if deep_analysis:
-            res = self._generate_advanced_taxonomy(columns_info, existing_mapping, progress_callback)
-        else:
-            res = self._generate_simple_taxonomy(columns_info, existing_mapping, deep_analysis=False, progress_callback=progress_callback)
-        return res
+            return self._generate_advanced_taxonomy(columns_info, existing_mapping, progress_callback)
+        taxonomy, error = self._generate_simple_taxonomy(columns_info, existing_mapping, deep_analysis=False, progress_callback=progress_callback)
+        return taxonomy, {}, error
 
     def _merge_stats(self, taxonomy, columns_info):
         """
@@ -199,35 +200,35 @@ class TaxonomyMixin(LibrarySearchMixin):
             return None, f"Generation Error: {e!s}"
 
     def _generate_advanced_taxonomy(self, columns_info, existing_mapping, progress_callback):
-        """Orchestrates the multi-step taxonomy generation pipeline."""
+        """Orchestrates the multi-step taxonomy generation pipeline. Returns (taxonomy, formulas, error)."""
         if not self.initialized:
-            return None, "RAG system not initialized."
+            return None, {}, "RAG system not initialized."
             
         taxonomy = {}
         
         if progress_callback: progress_callback(10, "Step 1/5: Standardizing variables...")
         standard_mapping, error = self._identify_standard_concepts(columns_info, existing_mapping)
-        if error: return None, error
+        if error: return None, {}, error
         
         if progress_callback: progress_callback(30, "Step 2/5: Adding clinical context...")
         taxonomy = self._contextualize_variables(standard_mapping, columns_info)
         
         if progress_callback: progress_callback(50, "Step 3/5: Identifying related formulas...")
-        taxonomy = self._enrich_with_formulas(taxonomy, columns_info)
+        taxonomy, formulas = self._enrich_with_formulas(taxonomy, columns_info)
         
         if progress_callback: progress_callback(70, "Step 4/5: Resolving external links...")
-        taxonomy = self._resolve_formula_links(taxonomy)
+        taxonomy = self._resolve_formula_links(taxonomy, formulas)
 
         if progress_callback: progress_callback(90, "Step 5/5: Enriching graph metadata...")
-        taxonomy = self._enrich_graph_metadata(taxonomy, columns_info)
+        taxonomy = self._enrich_graph_metadata(taxonomy, columns_info, formulas)
         
         taxonomy = self._merge_stats(taxonomy, columns_info)
-        return taxonomy, None
+        return taxonomy, formulas, None
 
-    def _enrich_graph_metadata(self, taxonomy, columns_info):
+    def _enrich_graph_metadata(self, taxonomy, columns_info, formulas):
         """Step 4: Identify node types and relationships for graph visualization."""
         formula_outputs = set()
-        for f in self.formulas_registry.values():
+        for f in formulas.values():
             if f.get('output_variable'):
                 formula_outputs.add(f['output_variable'])
 
@@ -267,10 +268,11 @@ class TaxonomyMixin(LibrarySearchMixin):
         return self._generate_simple_taxonomy(columns_info, existing_mapping, deep_analysis=False)
 
     def _enrich_with_formulas(self, taxonomy, columns_info):
-        """Step 2: Identify formula relationships (Structured)."""
+        """Step 2: Identify formula relationships (Structured). Returns the taxonomy and the formulas by their id."""
         from prompts import formula_enrichment
         
         updated_taxonomy = taxonomy.copy()
+        found = {}
         
         vars_desc_list = []
         for k, v in taxonomy.items():
@@ -297,7 +299,7 @@ class TaxonomyMixin(LibrarySearchMixin):
                 for f in formulas:
                     f_id = f.get('id')
                     if f_id:
-                        self.formulas_registry[f_id] = f
+                        found[f_id] = f
                 
                 var_updates = data.get('variable_updates', {})
                 std_to_orig = {v.get('standard_name', '').lower(): k for k, v in taxonomy.items()}
@@ -321,7 +323,7 @@ class TaxonomyMixin(LibrarySearchMixin):
         except Exception:
             pass  # optional step: the taxonomy is returned without formula links
 
-        return updated_taxonomy
+        return updated_taxonomy, found
 
     def _contextualize_variables(self, taxonomy, columns_info):
         """Step 3: Add clinical usage and interpretation context."""
@@ -355,12 +357,12 @@ class TaxonomyMixin(LibrarySearchMixin):
             
         return updated_taxonomy
 
-    def _resolve_formula_links(self, taxonomy):
+    def _resolve_formula_links(self, taxonomy, formulas):
         """Step 4: Resolve 'External' formula inputs to internal keys via LLM."""
         updated_taxonomy = taxonomy.copy()
         
         unresolved_vars = set()
-        for f in self.formulas_registry.values():
+        for f in formulas.values():
             for inp in f.get('input_variables', []):
                 if inp not in taxonomy:
                     unresolved_vars.add(inp)
@@ -384,7 +386,7 @@ class TaxonomyMixin(LibrarySearchMixin):
             cleaned_response = self._clean_json_response(response.content)
             mapping = json.loads(cleaned_response)
             
-            for f_id, f_data in self.formulas_registry.items():
+            for f_id, f_data in formulas.items():
                 new_inputs = []
                 for inp in f_data.get('input_variables', []):
                     mapped_key = mapping.get(inp)
@@ -396,13 +398,13 @@ class TaxonomyMixin(LibrarySearchMixin):
                     else:
                         new_inputs.append(inp)
                 
-                self.formulas_registry[f_id]['input_variables'] = new_inputs
+                f_data['input_variables'] = new_inputs
                 
                 out = f_data.get('output_variable')
                 if out:
                     mapped_out = mapping.get(out)
                     if mapped_out and mapped_out in taxonomy:
-                        self.formulas_registry[f_id]['output_variable'] = mapped_out
+                        f_data['output_variable'] = mapped_out
                         current_links = updated_taxonomy[mapped_out].get('related_formula_ids', [])
                         if f_id not in current_links:
                             updated_taxonomy[mapped_out]['related_formula_ids'] = current_links + [f_id]

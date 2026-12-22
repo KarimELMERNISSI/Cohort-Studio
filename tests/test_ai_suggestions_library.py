@@ -120,6 +120,28 @@ def test_a_search_that_fails_after_one_that_answered_takes_nothing_kept() -> Non
     assert len(asked) == 2 and PASSAGE in asked[0] and PASSAGE not in asked[1]
 
 
+def test_concepts_answered_after_a_start_of_the_engine_are_kept_nowhere(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every stop and every start of the engine drops the kept concepts. A request the user left behind can still
+    be waiting for its concepts then, drawn from the passages of the run that ended: kept, they would be sent to
+    the next run's chat model."""
+    engine = _Engine()
+    answer = engine.llm.invoke
+    started: list[dict] = []
+
+    def invoke(prompt: str) -> Any:
+        if not started:  # a start (RAGManager._drop_connections) while the first question, the concepts, is answered
+            started.append({})
+            engine.concept_cache = started[0]
+        return answer(prompt)
+
+    monkeypatch.setattr(engine.llm, "invoke", invoke)
+    assert engine.suggest_computed_variables(COLUMNS)[1] is None
+    assert len(engine.llm.concepts_asked()) == 1
+    assert engine.concept_cache is started[0] and engine.concept_cache == {}
+
+
 def test_a_search_that_raises_is_named_in_the_log_by_its_kind(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

@@ -170,6 +170,10 @@ class ComputedVarsMixin(LibrarySearchMixin):
         else:
             retrieval_query = f"clinical scores formulas using {', '.join(columns[:50])}"
             
+        # the concepts kept by this run of the engine, taken before its library is searched: a start or a stop puts an
+        # empty cache in their place, also while the chat model still answers this request, and what it draws from
+        # this run's passages is then kept nowhere
+        kept = self.concept_cache
         # a search that raises gives the chat model no passage, and the page says so under the suggestions
         context_text = self._library_passages(retrieval_query, "the AI suggestions", _passages) or ""
 
@@ -182,12 +186,12 @@ class ComputedVarsMixin(LibrarySearchMixin):
 
         # The cache holds only concepts drawn from a search of the library: concepts drawn without it are not kept,
         # so that the same request, once the library answers, is drawn from it, and the line under it stays true
-        if self.library_searched and cache_key in self.concept_cache:
-            theoretical_concepts = self.concept_cache[cache_key]
+        if self.library_searched and cache_key in kept:
+            theoretical_concepts = kept[cache_key]
         else:
             theoretical_concepts = self._get_theoretical_formulas(search_hint, suggestion_mode, context_text, num_suggestions * 2, columns, use_taxonomy)
             if self.library_searched:
-                self.concept_cache[cache_key] = theoretical_concepts
+                kept[cache_key] = theoretical_concepts
 
         if progress_callback: progress_callback(50, "Mapping formulas to dataset...")
         final_suggestions_json = self._map_formulas_to_data(theoretical_concepts, columns, allow_missing_variables, num_suggestions, use_taxonomy, existing_categories)

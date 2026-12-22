@@ -51,7 +51,6 @@ class _Engine:
     does not say. Once ``fails`` is set, a request gets a provider's error."""
 
     initialized = True
-    formulas_registry: dict = {}
 
     def __init__(self, searched: bool | None, taxonomy: dict | None = None, **answers: Any) -> None:
         self.searched = searched
@@ -69,7 +68,7 @@ class _Engine:
 
     def generate_variable_taxonomy(self, columns_info, **kwargs):
         self._asked()
-        return (None, "its quota is spent") if self.fails else (dict(TAXONOMY), None)
+        return (None, {}, "its quota is spent") if self.fails else (dict(TAXONOMY), {}, None)
 
     def enrich_variable_taxonomy(self, taxonomy, columns_info, distance=1, progress_callback=None):
         self._asked()
@@ -262,9 +261,9 @@ def _map(engine: _Engine) -> AppTest:
 
 
 @pytest.mark.parametrize("button", ["Generate Taxonomy", "New Taxonomy"])
-@SEARCHED
+@pytest.mark.parametrize("searched", [False, True], ids=["not searched", "searched"])
 def test_a_taxonomy_generated_without_the_library_says_so_above_its_tabs(
-    workspace: Path, searched: bool | None, button: str
+    workspace: Path, searched: bool, button: str
 ) -> None:
     """The generating run ends in a rerun, which takes its messages with it: the line is kept with the taxonomy and
     drawn above its tabs, first on the page, for as long as that taxonomy is the one open."""
@@ -650,7 +649,7 @@ def test_a_generation_stopped_on_the_way_leaves_the_line_of_what_is_open(
     _click(at, "Load v1")
     at.session_state["enrichment_candidates"] = PROPOSALS[0]
     _click(at, "New Taxonomy")
-    assert engine.questions == touched and engine.library_searched is searched
+    assert engine.questions == touched  # the first question comes after the search
     # the stop is said over the line, which was read as the new taxonomy's
     for stopped in ([NOT_CHANGED], []):
         said = [*stopped, *([TAXONOMY_LINE] if searched else [])]
