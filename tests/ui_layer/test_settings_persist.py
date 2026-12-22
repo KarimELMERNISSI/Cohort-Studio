@@ -2563,29 +2563,40 @@ def test_a_qdrant_server_outside_the_network_gets_its_own_confirmation(
     assert not app.exception, [str(e.value)[:300] for e in app.exception]
 
 
-def test_settings_moves_an_earlier_server_index_and_names_an_unrecorded_one(
+def test_settings_moves_an_earlier_server_index_and_names_what_it_left_on_a_server(
     app: AppTest, tmp_path: Path
 ) -> None:
     """Whatever the engine shown, Settings moves an earlier version's server index to its server's folder (no request
-    is made), and names a collection an earlier version left on a server it did not record."""
+    is made), and names a collection an earlier version left on a server it did not record: one that its pointer
+    named beside the manifest of another, too. The beginning of such names, for this account, is given with them."""
     pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
     from manage.vectorstores.base import IndexManifest
     from manage.vectorstores.qdrant_index import POINTER_NAME, server_folder
 
+    def said(*words: str) -> list[str]:
+        return [c.value for c in app.caption if all(word in c.value for word in words)]
+
+    assert not said(
+        "cmp_persist_user_chunks_"
+    )  # no server is chosen or known: nothing to say of one
     directory = tmp_path / "users" / "persist_user" / "vectors" / "qdrant"
     url, legacy = "https://a.example.org:6333", "cmp_persist_user_chunks_ab12cd34"
     IndexManifest(
         engine="qdrant", embedding="ollama:old", dim=8, chunks=2, location=f"{url} ({legacy})"
     ).save(directory)
-    (directory / POINTER_NAME).write_text(legacy, encoding="utf-8")
-    app.run()
-    assert (server_folder(directory, url) / "manifest.json").exists()
-    assert not (directory / "manifest.json").exists() and not (directory / POINTER_NAME).exists()
-    (directory / POINTER_NAME).write_text(
-        "cmp_persist_user_chunks_ff00ff00", encoding="utf-8"
-    )  # no manifest
-    app.run()
-    assert any("cmp_persist_user_chunks_ff00ff00" in c.value for c in app.caption)
+    (directory / POINTER_NAME).write_text("cmp_persist_user_chunks_ff00ff00", encoding="utf-8")
+    for _ in range(2):  # named at each visit, not only when the files are moved
+        app.run()
+        assert (server_folder(directory, url) / "manifest.json").exists()
+        assert (
+            not (directory / "manifest.json").exists() and not (directory / POINTER_NAME).exists()
+        )
+        assert len(said(url, legacy)) == 1  # the index, on a server the list does not offer
+        assert said("your workspace does not name", "Building your index on that server") == said(
+            "`cmp_persist_user_chunks_ff00ff00`"
+        )
+        assert len(said("`cmp_persist_user_chunks_ff00ff00`")) == 1
+        assert len(said("version 2.4.1 or earlier", "begin with `cmp_persist_user_chunks_`")) == 1
     assert not app.exception, [str(e.value)[:300] for e in app.exception]
 
 

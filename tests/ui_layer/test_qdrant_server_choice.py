@@ -34,11 +34,11 @@ def _settings_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _vector_card(role: str) -> AppTest:
+def _vector_card(role: str, account: str = "") -> AppTest:
     at = AppTest.from_file(MAIN, default_timeout=240)
     at.run()
     at.session_state["user_authenticated"] = True
-    at.session_state["username"] = f"{role}_user"
+    at.session_state["username"] = account or f"{role}_user"
     at.session_state["user_role"] = role
     at.run()
     at.switch_page(nav.page_path("settings")).run()
@@ -80,6 +80,116 @@ def test_a_researcher_chooses_the_embedded_mode_or_a_listed_server() -> None:
     _ok(at)
     assert at.selectbox(key=KEY).value == SERVER
     assert f"rag_qdrant_api_key::{SERVER}" in [t.key for t in at.text_input]  # a key box of its own
+
+
+def test_the_names_an_earlier_version_gave_this_account_are_told_where_a_server_is_used() -> None:
+    """Version 2.4.1 and earlier could leave a collection on a server that no file of the workspace names. Whoever runs
+    the server can find it by the beginning of its name, made of the account's: the card writes it as that version did.
+    With the embedded Qdrant and no trace of a server, there is nothing to say."""
+    from core.workspace import UserScope
+    from manage.server_addresses import QDRANT_ADDRESSES
+
+    QDRANT_ADDRESSES.add(SERVER, by=UserScope.for_user("an_admin", "admin"))
+    at = _vector_card("researcher")
+    assert "cmp_researcher_user" not in _texts(at)
+    at.selectbox(key=KEY).select(SERVER).run()
+    _ok(at)
+    assert (
+        "If you used a Qdrant server with version 2.4.1 or earlier, ask whoever runs it to delete the collections "
+        "whose names begin with `cmp_researcher_user_chunks_`: such a version could leave some there, and this one "
+        "reuses none." in _texts(at)
+    )
+
+
+def test_an_e_mail_account_is_told_the_names_an_earlier_version_gave_it(tmp_path: Path) -> None:
+    """2.4.0 and 2.4.1 named a collection after the folder they gave the account, which for an e-mail address is not its
+    folder now: the card gave a beginning that no collection has, and did not say that the index was an earlier
+    version's. This address is long: a name is given whole, or whoever runs the server finds nothing."""
+    from core.workspace import UserScope, safe_dirname
+    from manage.server_addresses import QDRANT_ADDRESSES
+    from manage.vectorstores.base import IndexManifest
+    from manage.vectorstores.qdrant_index import POINTER_NAME
+
+    account = "anna.vanderlinden@cardiology.university-hospital.example.org"
+    begins = "cmp_anna_vanderlinden_cardiology_university_hospital_example_org_chunks_"
+    QDRANT_ADDRESSES.add(SERVER, by=UserScope.for_user("an_admin", "admin"))
+    directory = tmp_path / "users" / safe_dirname(account) / "vectors" / "qdrant"
+    IndexManifest(
+        engine="qdrant",
+        embedding="ollama:e",
+        dim=8,
+        chunks=42,
+        location=f"{SERVER} ({begins}00ff00ff)",
+    ).save(directory)
+    (directory / POINTER_NAME).write_text(f"{begins}ab12cd34", encoding="utf-8")
+    at = _vector_card("researcher", account)
+    at.selectbox(key=KEY).select(SERVER).run()
+    _ok(at)
+    shown = _texts(at)
+    assert "Your index on the Qdrant server was built by an earlier version" in shown
+    assert (
+        f"An earlier version left a collection named after your account, `{begins}ab12cd34`, on a Qdrant server your "
+        "workspace does not name. Building your index on that server (**Initialise / reindex** without reusing the "
+        "index) deletes it; if you no longer use that server, ask whoever runs it to delete it."
+        in shown
+    )
+    assert f"whose names begin with `{begins}`: such a version could leave some there" in shown
+
+
+def test_the_name_of_a_collection_is_said_when_nothing_else_tells_of_a_server(
+    tmp_path: Path,
+) -> None:
+    """All that is left of a server may be the name that a first start of 2.4.1, stopped half-way, had written: no
+    server is listed or known. The card says it whatever the engine shown, and how the names of others would begin."""
+    from manage.vectorstores.qdrant_index import POINTER_NAME
+
+    begins = "cmp_researcher_user_chunks_"
+    pointer = tmp_path / "users" / "researcher_user" / "vectors" / "qdrant" / POINTER_NAME
+    pointer.parent.mkdir(parents=True)
+    pointer.write_text(f"{begins}ab12cd34", encoding="utf-8")
+    at = _vector_card("researcher")
+    _ok(at)
+    shown = _texts(at)
+    assert f"`{begins}ab12cd34`, on a Qdrant server your workspace does not name." in shown
+    assert f"whose names begin with `{begins}`" in shown
+
+
+def test_a_server_the_workspace_knows_is_not_passed_over_for_another_place(tmp_path: Path) -> None:
+    """The list still offers the server that holds an index, and the user now chooses the embedded Qdrant, or LanceDB:
+    the card named neither the server nor what an earlier version could have left there. An index at an address typed
+    without its scheme is named with that address, what it holds and its day, and no advice to add it to the list,
+    which refuses it."""
+    from core.workspace import UserScope
+    from manage.server_addresses import QDRANT_ADDRESSES
+    from manage.vectorstores.base import IndexManifest
+    from manage.vectorstores.qdrant_index import server_folder
+
+    QDRANT_ADDRESSES.add(SERVER, by=UserScope.for_user("an_admin", "admin"))
+    directory = tmp_path / "users" / "researcher_user" / "vectors" / "qdrant"
+    begins = "cmp_researcher_user_chunks_"
+    index = {"engine": "qdrant", "embedding": "ollama:e", "dim": 8, "chunks": 42}
+    IndexManifest(**index, location=f"{SERVER} ({begins}00ff00ff)").save(
+        server_folder(directory, SERVER)
+    )
+    at = _vector_card("researcher")
+    for engine in ("qdrant", "lancedb"):
+        at.segmented_control(key="rag_vector_engine").set_value(engine).run()
+        _ok(at)
+        assert f"whose names begin with `{begins}`" in _texts(at)
+    IndexManifest(
+        **index,
+        documents=("kidney.pdf", "liver.pdf"),
+        built_at="2026-12-01T10:00:00",
+        location=f"qdrant-b.lan:6333 ({begins}ab12cd34)",
+    ).save(directory)
+    at.run()
+    _ok(at)
+    day = chr(0xA0).join(("1", "Dec", "2026"))  # a date is never broken across two lines
+    assert (
+        f"`{begins}ab12cd34` (42 chunks from 2 document(s), built {day}), on the Qdrant server "
+        "`qdrant-b.lan:6333`. Building your index" in _texts(at)
+    )
+    assert "which this list does not offer" not in _texts(at)
 
 
 def test_an_administrator_adds_a_server_and_removes_it() -> None:
@@ -148,6 +258,8 @@ def test_an_index_left_on_a_removed_server_is_named_with_its_collection(tmp_path
         f"No index here yet: Initialise / reindex builds one here; your index on `{SERVER}` is not used."
         in shown
     )
+    # the server is known: whoever runs it is also told how an earlier version named this account's collections
+    assert "whose names begin with `cmp_researcher_user_chunks_`" in shown
 
 
 def test_an_unfinished_index_left_on_a_removed_server_is_named_as_what_it_is(

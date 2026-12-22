@@ -193,19 +193,25 @@ def case_folders(username: str | None, accounts: Collection[str] = ()) -> list[P
     return sorted(found)
 
 
+def earlier_dirname(username: str | None) -> str:
+    """
+    The folder 2.4.1 and earlier gave ``username``: the name with each run of characters other than ASCII letters,
+    digits, "_", "." and "-" replaced by "_", and those three trimmed from its ends. "" for a name they gave none:
+    nothing is left of it, or more than 64 characters.
+    """
+    trimmed = _UNSAFE_CHARS.sub("_", (username or "").strip()).strip("._-")
+    return trimmed if len(trimmed) <= 64 else ""
+
+
 def earlier_folders(username: str | None) -> list[str]:
     """
-    The folders earlier versions gave ``username`` that are not its folder now: the name with each run of characters
-    other than ASCII letters, digits, "_", "." and "-" replaced by "_" and those three trimmed from its ends, and "_"
-    with 32 hexadecimal characters of its SHA-256.
+    The folders earlier versions gave ``username`` that are not its folder now: :func:`earlier_dirname`, and "_" with
+    32 hexadecimal characters of the name's SHA-256.
     """
     name = (username or "").strip()
     if not name:
         return []
-    found = []
-    trimmed = _UNSAFE_CHARS.sub("_", name).strip("._-")
-    if trimmed and len(trimmed) <= 64:
-        found.append(trimmed)
+    found = [trimmed] if (trimmed := earlier_dirname(name)) else []
     found.append("_" + hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:32])
     current = safe_dirname(name)
     return [folder for folder in dict.fromkeys(found) if folder != current]
@@ -540,6 +546,7 @@ __all__ = [
     "all_user_scopes",
     "data_root",
     "case_folders",
+    "earlier_dirname",
     "earlier_folders",
     "earlier_workspaces",
     "is_device_name",

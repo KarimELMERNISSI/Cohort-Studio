@@ -3,6 +3,7 @@ neither the engines nor the AI stack (it runs without the optional 'ai' group)."
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -81,16 +82,38 @@ def test_an_unknown_setting_is_refused_without_its_value(monkeypatch: pytest.Mon
 
 
 def test_each_engine_opens_its_own_index(tmp_path: Path) -> None:
-    from manage.vectorstores.qdrant_index import user_collection
-
     lance = VECTOR_STORES.get("lancedb").open(tmp_path / "lancedb", url="http://ignored:1")
     assert lance.location == str(tmp_path / "lancedb")  # embedded only: an address does not apply
     qdrant = VECTOR_STORES.get("qdrant")
     embedded = qdrant.open(tmp_path / "qdrant")
     assert embedded.mode == "embedded" and embedded.location == str(tmp_path / "qdrant" / "storage")
     shared = qdrant.open(tmp_path / "qdrant", url="http://qdrant:6333", username="Dr. Alice-Smith")
-    assert shared.mode == "server" and shared.collection == user_collection("Dr. Alice-Smith")
-    assert user_collection("Dr. Alice-Smith") == "cmp_dr_alice_smith_chunks"
+    assert shared.mode == "server" and "alice" not in shared.location
+
+
+@pytest.mark.parametrize(
+    ("account", "named"),
+    [
+        ("alice", "cmp_alice_chunks"),
+        ("J.Doe", "cmp_j_doe_chunks"),
+        ("j.smith@example.org", "cmp_j_smith_example_org_chunks"),
+        ("o'neil@example.org", "cmp_o_neil_example_org_chunks"),
+        ("Dr. Alice-Smith", "cmp_dr__alice_smith_chunks"),
+        ("drlee.", "cmp_drlee_chunks"),
+        ("dr_lee-", "cmp_dr_lee_chunks"),
+        ("a" * 64, f"cmp_{'a' * 64}_chunks"),
+        ("a" * 65, "cmp_shared_chunks"),
+        (None, "cmp_shared_chunks"),
+    ],
+)
+def test_the_names_an_earlier_version_gave_an_account_are_known(
+    account: str | None, named: str
+) -> None:
+    """2.4.0 and 2.4.1 named a collection after the folder they gave the account, which for an e-mail address is not its
+    folder now. Each name here is what the code of both gives, before its "_" and eight characters."""
+    from manage.vectorstores.qdrant_index import user_collection
+
+    assert user_collection(account) == named
 
 
 def test_an_engine_that_cannot_run_names_the_group_to_install(
@@ -128,17 +151,16 @@ def test_a_server_collection_is_never_named_after_the_account(tmp_path: Path) ->
         LOCAL_COLLECTION,
         POINTER_NAME,
         QdrantIndex,
-        user_collection,
     )
 
-    server = QdrantIndex(
-        tmp_path, url="https://qdrant.example.org:6333", collection=user_collection("alice")
-    )
+    server = QdrantIndex(tmp_path, url="https://qdrant.example.org:6333")
     names = {server._generation_name() for _ in range(3)}
     assert len(names) == 3 and all(re.fullmatch(r"cmp_[0-9a-f]{32}", name) for name in names)
     assert not server.named_after_account  # nothing built yet
-    (tmp_path / POINTER_NAME).write_text("cmp_alice_chunks_ab12cd34", encoding="utf-8")
-    assert server.named_after_account
+    # by the form of its name: made again from the account's folder of today, an e-mail account's was not recognised
+    for earlier in ("cmp_alice_chunks_ab12cd34", "cmp_j_smith_example_org_chunks_ab12cd34"):
+        (tmp_path / POINTER_NAME).write_text(earlier, encoding="utf-8")
+        assert server.named_after_account
     (tmp_path / POINTER_NAME).write_text(names.pop(), encoding="utf-8")
     assert not server.named_after_account
     embedded = QdrantIndex(tmp_path / "local", path=tmp_path / "local" / "storage")
@@ -176,6 +198,11 @@ class _FakeServer:
     def collection_exists(self, name: str) -> bool:
         self.asked.append(name)
         return name in self.collections
+
+    def get_collections(self) -> SimpleNamespace:
+        return SimpleNamespace(
+            collections=[SimpleNamespace(name=name) for name in self.collections]
+        )
 
     def create_collection(self, name: str, vectors_config) -> None:
         self.collections.add(name)
@@ -248,9 +275,7 @@ def test_no_server_index_is_assumed_without_a_trace_in_the_workspace(tmp_path: P
     from manage.vectorstores.base import IndexManifest
     from manage.vectorstores.qdrant_index import NO_INDEX, QdrantIndex, user_collection
 
-    server = QdrantIndex(
-        tmp_path, url="https://shared.example.org:6333", collection=user_collection("admin")
-    )
+    server = QdrantIndex(tmp_path, url="https://shared.example.org:6333")
     assert not server.named_after_account and server.active_collection != user_collection("admin")
     directory = tmp_path / "qdrant"
     IndexManifest(

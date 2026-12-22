@@ -170,16 +170,21 @@ the card names it with its collection, for that server's administrator to delete
 for one in **Qdrant API key**, in each session; the deployment's key (`CMP_QDRANT_API_KEY`) goes to the deployment's
 server only.
 
-An index that an earlier version built on a server is named after your account and gives the folder of each PDF: it is
-never reused, the card says so, and the next **Initialise / reindex** rebuilds it, which deletes the old one. A
-collection that a start with an earlier version filled may stay on the server all the same (one that the start did not
-finish, for example): no page names it, no start deletes it, and a start cut short may have ended without a word. So
-**if you used a Qdrant server with an earlier version,** ask whoever runs it to delete every collection named `cmp_`,
-your account's name, `_chunks_` and eight characters. Your account's name is written there in lower case, with one `_`
-for each run of characters other than a to z, digits and `_` (for the account `J.Doe`: `cmp_j_doe_chunks_` and eight
-characters; where no one signs in, the name is `local_researcher`). This version never reuses such a collection, so
-deleting them loses nothing it needs; an installation of an earlier version that uses that server under the same
-account name builds its index again at its next start.
+An index that version 2.4.0 or 2.4.1 built on a server is named after your account and gives the folder of each PDF: it
+is never reused, the card says so, and the next **Initialise / reindex** rebuilds it, which deletes the old one. A start
+of these versions that stopped half-way may have left another collection on a server: where a file of your workspace
+still names it, the card does too, and a start that builds your index on that server, without reusing one, deletes it.
+These versions could also leave one that no file names. So **if you used a Qdrant server with one of them,** ask whoever
+runs it to delete every collection whose name begins with `cmp_`, your account's name and `_chunks_`. The card writes
+that beginning for your account where a Qdrant server is chosen, or your workspace knows one (for the account `J.Doe`:
+`cmp_j_doe_chunks_`; for `j.smith@example.org`: `cmp_j_smith_example_org_chunks_`; where no one signs in:
+`cmp_local_researcher_chunks_`). This version never reuses such a collection, so deleting them loses nothing it needs.
+
+**If you run a Qdrant server that CohortStudio uses,** you can delete every collection named `cmp_`, an account's name,
+`_chunks_` and eight characters: it comes from one of these versions, whatever the account, one that was deleted since
+included, and this version uses none. Its own are named `cmp_` and 32 characters. An installation that still runs one
+of these versions with that server builds an index again, at its next start, when its collection is deleted; two
+accounts can share a beginning (`J.Doe` and `j-doe`).
 
 ### Choosing the vector database
 

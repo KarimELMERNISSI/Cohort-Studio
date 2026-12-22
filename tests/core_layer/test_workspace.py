@@ -11,6 +11,7 @@ import utils.data_paths as dp
 from core.workspace import (
     UserScope,
     all_user_scopes,
+    earlier_dirname,
     earlier_folders,
     library_pdfs,
     move_earlier_workspace,
@@ -224,6 +225,23 @@ def test_a_folder_created_empty_before_the_move_is_replaced(root: Path) -> None:
     (root / "users" / "_drlee_x2e_" / "traces" / "snapshots").mkdir(parents=True)
     moved, _ = move_earlier_workspace("drlee.", lambda: ["drlee."])
     assert moved and (root / "users" / "_drlee_x2e_" / "datasets" / "cohort_v1.parquet").exists()
+
+
+@pytest.mark.parametrize(
+    ("name", "folder"),
+    [
+        ("alice", "alice"),
+        ("j.smith@chl.lu", "j.smith_chl.lu"),
+        (" .J  Doe-_", "J_Doe"),
+        ("a" * 64, "a" * 64),
+        ("a" * 65, ""),
+        ("@", ""),
+        (None, ""),
+    ],
+)
+def test_the_folder_an_earlier_version_gave_a_name(name: str | None, folder: str) -> None:
+    """2.4.1's rule, which the names of its collections on a Qdrant server follow too ("" where it gave no folder)."""
+    assert earlier_dirname(name) == folder
 
 
 def test_a_name_that_is_its_own_folder_has_nothing_to_move(root: Path) -> None:

@@ -16,9 +16,24 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   delete it fails, and the next start with that server tries again.
 - The file of your workspace that names the collection in use is written in one step. Left empty by a power cut,
   it made the next rebuild forget the collection, which stayed on the server.
+- **After an upgrade from 2.4.0 or 2.4.1.** These versions kept one description of an index and one name of a
+  collection for every server and for the embedded index. A start of theirs that stopped half-way on a server
+  left a collection there that only that name pointed to, and the upgrade dropped the name. The Vector database
+  card now names such a collection, and an index whose server's address was typed without `https://` or `http://`,
+  with how much it holds and since when. A start that builds your index on the server that holds one of them,
+  without reusing an index, deletes it. That start looks for it in the server's own list of collections: its name
+  holds your account's, and a server that does not hold it is not told it.
+- **What no file names.** Those versions also lost the name of a collection for good: on a server that you left for
+  another place after a whole build; when a start stopped half-way on a server before they built your index
+  elsewhere; when they could not delete it. Where a Qdrant server is chosen, or your workspace knows one, the card
+  gives the beginning of the names they used for your account, so that whoever runs the server can find these
+  collections and delete them (see "Your index is rebuilt once", below). Where the deployment has a Qdrant server
+  (`CMP_QDRANT_URL`), these versions used it even when you had emptied the address.
 - For developers: `QdrantIndex.reset` deletes the earlier collection, writes the new one's name, then makes it.
   Without a pointer, `active_collection` is the collection the manifest names, never a name worked out from the
-  account's.
+  account's. `unplaced_collections(directory)` gives the server collections that no server's folder can hold, each
+  with its address where one is known, and `unplaced_folder(directory, name)` the folder that keeps one.
+  `QdrantIndex` takes no `collection` any more, and `user_collection` the name an account signs in with.
 
 ### Dependency updates: pandas 3.1.2, pypdf 7.2.0, LanceDB 0.42.1 and six others
 
@@ -444,14 +459,17 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
     (for a Qdrant server, the same server): its index is rebuilt from the documents selected, and holds no
     passage of another.
   - **If you used a Qdrant server with an earlier version,** ask whoever runs it to delete every collection
-    named `cmp_`, your account's name, `_chunks_` and eight characters. Your account's name is written there in
-    lower case, with one `_` for each run of characters other than a to z, digits and `_` (for the account
-    `J.Doe`: `cmp_j_doe_chunks_` and eight characters; where no one signs in, the name is `local_researcher`).
-    This release never reuses such a collection, so deleting them loses nothing it needs. The first **Initialise
-    / reindex** with that server deletes the one your workspace recorded, but one that a start filled and did not
-    finish may stay there: no page names it and no start deletes it, and a start cut short may have ended without
-    a word. An installation of an earlier version that uses that server under the same account name builds its
-    index again at its next start.
+    whose name begins with `cmp_`, your account's name and `_chunks_`. The Vector database card writes that
+    beginning for your account where a Qdrant server is chosen, or your workspace knows one (for the account
+    `J.Doe`: `cmp_j_doe_chunks_`; for `j.smith@example.org`: `cmp_j_smith_example_org_chunks_`; where no one signs
+    in: `cmp_local_researcher_chunks_`). This release never reuses such a collection, so deleting them loses
+    nothing it needs. A start that builds your index on that server deletes those your workspace names; one whose
+    name an earlier version lost is named by no page.
+  - **If you run a Qdrant server that CohortStudio uses,** you can delete every collection named `cmp_`, an
+    account's name, `_chunks_` and eight characters: it comes from an earlier version, whatever the account, one
+    that was deleted since included, and this release uses none. Its own are named `cmp_` and 32 characters. An
+    installation that still runs an earlier version with that server builds an index again, at its next start, when
+    its collection is deleted; two accounts can share a beginning (`J.Doe` and `j-doe`).
 
   What was already sent stays with each recipient, under its own terms.
 - **The line at the button.** With **Reuse the existing index** on and an index of the selected documents, a
@@ -2490,8 +2508,7 @@ with its own form and button, the first columns of the file already chosen. They
     address means the embedded Qdrant, as the field says: the administrator's server was used. An address written
     without a scheme or a port is read as the client reads it (https with a key, port 6333), so the card no longer
     calls such a connection unencrypted, and its spellings share one index. A collection an earlier version left on
-    a server without recording which one is named on the card, where that version built no Qdrant index of yours
-    to its end; for the other cases, see "Your index is rebuilt once", above.
+    a server without recording which one is named on the card (see "A Qdrant server", above).
   - With Claude, the graph extraction uploaded each PDF to Anthropic (whose client has a files API too) and left it
     there. The file API is now used with Gemini only; the other providers receive the document's text.
   - LangChain's tracing service (LangSmith) is switched off at start-up, its four environment switches and its own

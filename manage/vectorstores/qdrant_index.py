@@ -22,7 +22,9 @@ reused.
 Earlier versions kept one manifest and one pointer for every place, and named a server collection
 after the account (``cmp_<user>_chunks_<id>``). Opening the engine moves such an index's manifest to
 its server's folder (the manifest names the server and the collection); it is never reused there,
-and the next rebuild on its server deletes it.
+and the next rebuild on its server deletes it. A collection that the old pointer alone named, so
+without its server, is kept by name (:func:`unplaced_collections`), and the next rebuild on the
+server that holds it deletes it too.
 """
 
 from __future__ import annotations
@@ -31,16 +33,18 @@ import hashlib
 import json
 import logging
 import re
+import shutil
 import ssl
 import threading
 import uuid
+from collections.abc import Collection
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from core.registry import Availability
-from core.workspace import write_atomic
+from core.workspace import earlier_dirname, path_lock, write_atomic
 
 from .base import (
     MANIFEST_NAME,
@@ -55,10 +59,14 @@ from .base import (
 LOCAL_COLLECTION = "chunks"
 POINTER_NAME = "collection.txt"  # in each place's folder: the collection in use
 SERVERS = "servers"  # the folder of the servers' folders, in the engine's
+UNPLACED = "unplaced"  # the folder of the unplaced collections' folders, in the engine's
 SERVER_PREFIX = "cmp_"  # every collection on a server, of every version
 DEFAULT_PORT = 6333  # the client's, for an address that gives none
 # a name no collection has (a new one's is a random UUID's): this workspace has built nothing on the server
 NO_INDEX = SERVER_PREFIX + "0" * 32
+# the names this version gives on a server, NO_INDEX's form too: an earlier version's hold "_chunks_"
+_AT_RANDOM = re.compile(rf"{SERVER_PREFIX}[0-9a-f]{{32}}")
+_NAME = re.compile(r"[a-z0-9_]+")  # what a collection's name is made of, in every version
 _CLIENTS: dict[tuple[str, str, str], Any] = {}
 logger = logging.getLogger(__name__)
 _LOCK = threading.Lock()
@@ -90,7 +98,7 @@ def _read(pointer: Path) -> str:
         name = pointer.read_text(encoding="utf-8").strip()
     except OSError, UnicodeDecodeError:
         return ""
-    return name if re.fullmatch(r"[a-z0-9_]+", name) else ""
+    return name if _NAME.fullmatch(name) else ""
 
 
 _NOT_QDRANT = {"JSONDecodeError", "ValidationError"}  # a reply that is not Qdrant's
@@ -171,25 +179,70 @@ def _built_on_server(manifest: IndexManifest | None) -> tuple[str, str] | None:
     collection = rest[:-1] if rest.endswith(")") else ""
     if not separator or not url or not collection.startswith(SERVER_PREFIX):
         return None
-    return url, collection
+    return (url, collection) if _NAME.fullmatch(collection) else None
+
+
+def unplaced_collections(directory: Path) -> dict[str, str]:
+    """
+    The server collections an earlier version left that no server's folder can hold, each with the address that version
+    built it at ("" where it kept none): one that its pointer alone named (a build that stopped half-way, on the
+    server of its manifest's index or on another); one at an address without ``https://`` or ``http://``, which can
+    be either; its index on a server where this version has one. A rebuild on the server that holds one deletes it.
+    """
+    found = {}
+    for folder in (directory / UNPLACED).glob("*"):
+        name, built = _read(folder / POINTER_NAME), _built_on_server(IndexManifest.load(folder))
+        if name.startswith(SERVER_PREFIX):
+            found[name] = built[0] if built is not None else ""
+    return dict(sorted(found.items()))
+
+
+def unplaced_folder(directory: Path, name: str) -> Path:
+    """
+    The folder of one of :func:`unplaced_collections`, like a server's: the pointer and, where the build reached its
+    end, the manifest, the only record of the documents it holds and of its day. A folder each, so that none is read
+    to keep one more. Its own name is short: the collection's holds the account's, which can be long, and a path has a
+    limit on Windows.
+    """
+    return directory / UNPLACED / hashlib.sha256(name.encode("utf-8")).hexdigest()[:16]
 
 
 def adopt_earlier_index(directory: Path) -> None:
     """
-    An earlier version kept one manifest and one pointer for every place, in ``directory``, both written by the last
-    build. One built on a server moves to that server's folder (the manifest names the server), so that a build
-    elsewhere neither loses it nor is taken for it. Reads and writes the workspace only.
+    An earlier version kept one manifest and one pointer for every place, in ``directory``: the manifest of the last
+    build that reached its end, the pointer of the last one begun. The manifest of an index on a server moves to that
+    server's folder, so that a build elsewhere neither loses it nor is taken for it. A server collection that no
+    server's folder can hold has one of its own (:func:`unplaced_collections`). Reads and writes the workspace only,
+    and each name and manifest is in its new place before it leaves the old one.
+
+    One session at a time: at the first start after an upgrade, a second tab that had read the old files removed those
+    that the first one's build had just written in their place, and the index had to be built again.
     """
-    manifest = IndexManifest.load(directory)
-    built = _built_on_server(manifest)
-    if manifest is None or built is None:
-        return
-    target = server_folder(directory, built[0])
-    if not (target / MANIFEST_NAME).exists():
-        manifest.save(target)  # it names the collection too: no pointer is needed beside it
-    (directory / MANIFEST_NAME).unlink(missing_ok=True)
-    if _read(directory / POINTER_NAME).startswith(SERVER_PREFIX):
-        (directory / POINTER_NAME).unlink(missing_ok=True)
+    with path_lock(directory / POINTER_NAME):
+        manifest = IndexManifest.load(directory)
+        built = _built_on_server(manifest)
+        pointed = _read(directory / POINTER_NAME)
+        unplaced = {pointed} if pointed.startswith(SERVER_PREFIX) else set()
+        if manifest is not None and built is not None:
+            url, collection = built
+            target = server_folder(directory, url)
+            there = _built_on_server(IndexManifest.load(target))
+            if "//" not in url or (there is not None and there[1] != collection):
+                unplaced.add(collection)
+                manifest.save(unplaced_folder(directory, collection))
+            else:
+                unplaced.discard(collection)
+                if there is None:
+                    # it names the collection too: no pointer is needed beside it
+                    manifest.save(target)
+        for name in unplaced:
+            pointer = unplaced_folder(directory, name) / POINTER_NAME
+            write_atomic(pointer, name, prefix=".collection.")
+        # the pointer first: left alone, it would name as without its server an index that its server's folder holds
+        if pointed.startswith(SERVER_PREFIX):
+            (directory / POINTER_NAME).unlink(missing_ok=True)
+        if built is not None:
+            (directory / MANIFEST_NAME).unlink(missing_ok=True)
 
 
 def server_indexes(directory: Path) -> list[tuple[str, str, IndexManifest]]:
@@ -204,15 +257,19 @@ def server_indexes(directory: Path) -> list[tuple[str, str, IndexManifest]]:
     return found
 
 
-def unrecorded_collection(directory: Path) -> str | None:
+def _held(client, names: Collection[str]) -> list[str]:
     """
-    A server collection an earlier version's pointer names without the manifest that names its server (a build that
-    stopped half-way): which server holds it cannot be known, so it can only be reported.
+    Those of ``names`` that a server holds, looked up in its own list of collections: each names the account, and a
+    server that does not hold it is not told it. A key that may not list the collections finds none.
     """
-    name = _read(directory / POINTER_NAME)
-    return (
-        name if name.startswith(SERVER_PREFIX) and IndexManifest.load(directory) is None else None
-    )
+    if not names:
+        return []
+    try:
+        listed = {collection.name for collection in client.get_collections().collections}
+    except Exception as exc:
+        _said(exc)  # the kind of the error goes to the log
+        return []
+    return [name for name in names if name in listed]
 
 
 def release_clients() -> None:
@@ -226,11 +283,14 @@ def release_clients() -> None:
         _CLIENTS.clear()
 
 
-def user_collection(username: str | None) -> str:
-    """The name earlier versions gave a user's collection on a server, after the account: kept to find an index built
-    then (:attr:`QdrantIndex.named_after_account`), which the next rebuild replaces."""
-    safe = re.sub(r"[^a-z0-9_]+", "_", (username or "shared").lower()).strip("_") or "shared"
-    return f"cmp_{safe}_chunks"
+def user_collection(account: str | None) -> str:
+    """
+    How 2.4.0 and 2.4.1 named the collections of an account on a server, before ``_`` and eight characters: after the
+    folder they gave the name it signs in with (``shared`` where they gave none), which for an e-mail address is not
+    its folder now. Kept so that Settings can say which names to look for: this version makes none from an account.
+    """
+    safe = re.sub(r"[^a-z0-9_]+", "_", earlier_dirname(account).lower()).strip("_") or "shared"
+    return f"{SERVER_PREFIX}{safe}_chunks"
 
 
 class QdrantIndex(BaseVectorIndex):
@@ -246,7 +306,7 @@ class QdrantIndex(BaseVectorIndex):
         path: Path | None = None,
         url: str | None = None,
         api_key: str | None = None,
-        collection: str = LOCAL_COLLECTION,
+        engine_dir: Path | None = None,
     ) -> None:
         super().__init__(manifest_dir)
         if path is None and not url:
@@ -254,7 +314,8 @@ class QdrantIndex(BaseVectorIndex):
         self.path = path
         self.url = url
         self.api_key = api_key
-        self.collection = collection
+        # on a server, the folder of every place: it names the unplaced collections, which a rebuild looks for
+        self.engine_dir = engine_dir
 
     @classmethod
     def availability(cls) -> Availability:
@@ -270,12 +331,11 @@ class QdrantIndex(BaseVectorIndex):
         api_key: str | None = None,
     ) -> QdrantIndex:
         adopt_earlier_index(directory)  # the workspace only: no request is made
-        if url:  # a server shared by every session: one collection per user, its manifest in the server's folder
+        # a server shared by every session: one collection per user, its manifest in the server's folder. The user's
+        # name is not used: no server is told it
+        if url:
             return cls(
-                server_folder(directory, url),
-                url=url,
-                api_key=api_key,
-                collection=user_collection(username),
+                server_folder(directory, url), url=url, api_key=api_key, engine_dir=directory
             )
         return cls(directory, path=directory / "storage")
 
@@ -287,7 +347,7 @@ class QdrantIndex(BaseVectorIndex):
         """The name of a new collection: at random on a server (never the account), ``chunks_<id>`` embedded."""
         if self.url:
             return f"cmp_{uuid.uuid4().hex}"
-        return f"{self.collection}_{uuid.uuid4().hex[:8]}"
+        return f"{LOCAL_COLLECTION}_{uuid.uuid4().hex[:8]}"
 
     @property
     def remote(self) -> bool:
@@ -311,12 +371,10 @@ class QdrantIndex(BaseVectorIndex):
 
     @property
     def named_after_account(self) -> bool:
-        """Whether the index in use on a server was built by an earlier version, under the account's name (read from
-        the workspace: no request is made). It is never reused: its rebuild deletes it."""
-        active = self.active_collection
-        return bool(self.url) and (
-            active == self.collection or active.startswith(f"{self.collection}_")
-        )
+        """Whether the index in use on a server was built by an earlier version, under the account's name: any name
+        that is not of this version's form (read from the workspace: no request is made). It is never reused: its
+        rebuild deletes it."""
+        return bool(self.url) and not _AT_RANDOM.fullmatch(self.active_collection)
 
     @contextmanager
     def _asking(self):
@@ -368,7 +426,7 @@ class QdrantIndex(BaseVectorIndex):
         """
         if self.url:
             return self._pointed() or self._recorded() or NO_INDEX
-        return self._pointed() or self.collection
+        return self._pointed() or LOCAL_COLLECTION
 
     def exists(self) -> bool:
         with self._asking():
@@ -382,12 +440,7 @@ class QdrantIndex(BaseVectorIndex):
         from qdrant_client import models
 
         client = self._client()
-        # the collection in use, one named after the account included, and the manifest's where the two differ (an
-        # earlier version wrote the new pointer before it deleted the earlier collection, and could stop between the
-        # two). A delete that fails ends the start here, while both files still name what the server holds
-        for earlier in sorted({self.active_collection, self._recorded()} - {"", NO_INDEX}):
-            if client.collection_exists(earlier):
-                client.delete_collection(earlier)
+        self._delete_earlier(client)
         name = self._generation_name()
         write_atomic(self._pointer, name, prefix=".collection.")
         client.create_collection(
@@ -398,6 +451,21 @@ class QdrantIndex(BaseVectorIndex):
             client.create_payload_index(
                 name, field_name="source", field_schema=models.PayloadSchemaType.KEYWORD
             )
+
+    def _delete_earlier(self, client) -> None:
+        """
+        Delete what the earlier builds of this place left: the collection in use (one named after the account
+        included), the manifest's where the two differ (an earlier version wrote the new pointer before it deleted the
+        earlier collection, and could stop between the two), and the unplaced ones that the server holds. A delete
+        that fails ends the start, while the workspace still names what the server holds: the next start tries again.
+        """
+        for name in sorted({self.active_collection, self._recorded()} - {"", NO_INDEX}):
+            if client.collection_exists(name):
+                client.delete_collection(name)
+        if self.engine_dir is not None:
+            for name in _held(client, unplaced_collections(self.engine_dir)):
+                client.delete_collection(name)
+                shutil.rmtree(unplaced_folder(self.engine_dir, name), ignore_errors=True)
 
     def add(self, rows: list[ChunkRow]) -> None:
         if not rows:
@@ -486,6 +554,7 @@ __all__ = [
     "release_clients",
     "server_folder",
     "server_indexes",
-    "unrecorded_collection",
+    "unplaced_collections",
+    "unplaced_folder",
     "user_collection",
 ]

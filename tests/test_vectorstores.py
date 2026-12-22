@@ -979,3 +979,359 @@ def test_a_damaged_pointer_never_stands_for_the_collection_named_after_the_accou
     index.build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))
     assert theirs in _collections(client) and ours not in _collections(client)
     assert len(_collections(client)) == 2 and _sources(client) == {"kidney.pdf"}
+
+
+OTHER = "https://b.example.org:6333"
+LEFT = "cmp_alice_chunks_ab12cd34"  # as 2.4.0 and 2.4.1 named a collection of the account "alice"
+BUILT = "cmp_alice_chunks_00ff00ff"
+TYPED = "a.example.org:6333"  # SERVER as it could be typed then: https with a key, http without one
+EMBEDDED = "/srv/data/users/alice/vectors/qdrant/storage"  # where an embedded index's manifest says it is
+
+
+@pytest.fixture
+def places(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Two Qdrant servers and the embedded one, each stood for by a client in memory that keeps the names it is given;
+    the engine's folder in the workspace, the clients, and a way to open the user's index in a place."""
+    from qdrant_client import QdrantClient
+
+    from manage.vectorstores import qdrant_index as qi
+
+    class Stood(QdrantClient):
+        def __init__(self) -> None:
+            super().__init__(location=":memory:")
+            self.told: list[str] = []
+            self.lists = 0  # how many times its list of collections was asked for
+
+        def collection_exists(self, collection_name: str, **kwargs) -> bool:
+            self.told.append(collection_name)
+            return super().collection_exists(collection_name, **kwargs)
+
+        def get_collections(self, **kwargs):
+            self.lists += 1
+            return super().get_collections(**kwargs)
+
+    clients = {SERVER: Stood(), OTHER: Stood(), "": Stood()}
+    monkeypatch.setattr(qi, "_client", lambda *, path=None, url=None, api_key=None: clients[url or ""])
+    directory = tmp_path / "vectors" / "qdrant"
+
+    def opened(url: str = "") -> DocumentIndex:
+        return DocumentIndex(qi.QdrantIndex.open(directory, username="alice", url=url), WordHashEmbeddings())
+
+    yield directory, clients, opened
+    for client in clients.values():
+        client.close()
+
+
+def _of_2_4_1(directory: Path, *, location: str = "", pointer: str = "") -> None:
+    """What 2.4.0 and 2.4.1 kept for every place, in the engine's folder: the manifest of the last build that reached
+    its end (none without a location), and a pointer to the collection of the last one begun."""
+    directory.mkdir(parents=True, exist_ok=True)
+    if location:
+        stored = {
+            "engine": "qdrant", "embedding": "fake:words", "dim": DIM, "chunks": 2, "documents": ["kidney.pdf"],
+            "location": location, "built_at": "2026-12-01T10:00:00",
+        }  # fmt: skip
+        (directory / "manifest.json").write_text(json.dumps(stored), encoding="utf-8")
+    if pointer:
+        (directory / "collection.txt").write_text(pointer, encoding="utf-8")
+
+
+def _filled(client, name: str) -> None:
+    """A collection of an earlier version on a server: a passage of the protocol, with its PDF's path."""
+    from qdrant_client import models
+
+    client.create_collection(name, vectors_config=models.VectorParams(size=DIM, distance=models.Distance.COSINE))
+    payload = {"text": "a passage", "source": "/srv/data/users/alice/documents/protocol.pdf"}
+    client.upsert(name, points=[models.PointStruct(id=1, vector=[1.0] * DIM, payload=payload)])
+
+
+@pytest.mark.parametrize(
+    ("location", "pointer", "servers", "unplaced"),
+    [
+        ("", LEFT, [], {LEFT: ""}),
+        (f"{SERVER} ({BUILT})", LEFT, [(SERVER, BUILT)], {LEFT: ""}),
+        (EMBEDDED, LEFT, [], {LEFT: ""}),
+        (f"{SERVER} ({BUILT})", BUILT, [(SERVER, BUILT)], {}),
+        (f"{SERVER} ({BUILT})", "", [(SERVER, BUILT)], {}),
+        (EMBEDDED, "chunks_ab12cd34", [], {}),
+        (f"{TYPED} ({BUILT})", BUILT, [], {BUILT: TYPED}),
+        (f"{TYPED} ({BUILT})", LEFT, [], {BUILT: TYPED, LEFT: ""}),
+        (f"{SERVER} (cmp_alice/../../other)", LEFT, [], {LEFT: ""}),
+    ],
+    ids=[
+        "a first build stopped", "a rebuild stopped", "a server's build stopped after an embedded index",
+        "an index built to its end", "its pointer gone already", "an embedded index",
+        "an address without its scheme", "the same, a rebuild stopped", "a name that no version gives",
+    ],
+)  # fmt: skip
+def test_an_upgrade_keeps_the_name_of_each_collection_left_on_a_server(
+    places, location: str, pointer: str, servers: list[tuple[str, str]], unplaced: dict[str, str]
+) -> None:
+    """2.4.0 and 2.4.1 wrote the pointer as a build began and the manifest at its end, one of each for every place. The
+    pointer of a build that stopped was dropped with the manifest's move, or written over by the next embedded build:
+    its collection stayed on a server, with passages and named after the account, and no file said its name. An address
+    typed without its scheme is one of two servers: the manifest does not say which, and its address is kept."""
+    from manage.vectorstores.qdrant_index import (
+        UNPLACED,
+        adopt_earlier_index,
+        server_indexes,
+        unplaced_collections,
+    )
+
+    directory, clients, opened = places
+    _of_2_4_1(directory, location=location, pointer=pointer)
+    for _ in range(2):  # each draw of Settings looks again
+        adopt_earlier_index(directory)
+        assert [(url, name) for url, name, _ in server_indexes(directory)] == servers
+        assert unplaced_collections(directory) == unplaced
+        assert (directory / UNPLACED).exists() == bool(unplaced)  # an embedded index's name is not kept there
+    opened().build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))  # an embedded build
+    assert [(url, name) for url, name, _ in server_indexes(directory)] == servers
+    assert unplaced_collections(directory) == unplaced
+    assert not clients[SERVER].told and not clients[OTHER].told
+
+
+@pytest.mark.parametrize(
+    ("location", "pointer", "servers", "unplaced"),
+    [
+        (f"{SERVER} ({BUILT})", LEFT, [(SERVER, BUILT)], {LEFT: ""}),
+        (f"{SERVER} ({BUILT})", BUILT, [(SERVER, BUILT)], {}),
+        (f"{TYPED} ({BUILT})", BUILT, [], {BUILT: TYPED}),
+    ],
+    ids=["a rebuild stopped", "an index built to its end", "an address without its scheme"],
+)
+def test_an_upgrade_cut_short_loses_no_name(
+    places,
+    monkeypatch: pytest.MonkeyPatch,
+    location: str,
+    pointer: str,
+    servers: list[tuple[str, str]],
+    unplaced: dict[str, str],
+) -> None:
+    """A name is written in its new place, with its address, before the old files go: cut in between, the next look
+    ends the move."""
+    from manage.vectorstores.qdrant_index import (
+        adopt_earlier_index,
+        server_indexes,
+        unplaced_collections,
+    )
+
+    directory, _, _ = places
+    _of_2_4_1(directory, location=location, pointer=pointer)
+    unlink = Path.unlink
+    for goes in (0, 1):  # cut before the first old file goes, then before the second
+        gone: list[Path] = []
+
+        def cut_after(self: Path, missing_ok: bool = False, gone: list[Path] = gone, goes: int = goes) -> None:
+            if len(gone) == goes:
+                raise CutShort
+            gone.append(self)
+            unlink(self, missing_ok=missing_ok)
+
+        with monkeypatch.context() as cutting:
+            cutting.setattr(Path, "unlink", cut_after)
+            with pytest.raises(CutShort):
+                adopt_earlier_index(directory)
+        assert unplaced_collections(directory) == unplaced
+        assert [(url, name) for url, name, _ in server_indexes(directory)] == servers
+    adopt_earlier_index(directory)
+    assert unplaced_collections(directory) == unplaced
+    assert not (directory / "manifest.json").exists() and not (directory / "collection.txt").exists()
+
+
+def test_a_second_tab_never_removes_the_files_of_a_build(places, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two tabs at the first start after an upgrade. One had read the old files when the other moved them and built the
+    embedded index, whose files take the same places: the first then removed the new ones for the old, and the index
+    had to be built again. One moves them at a time."""
+    import threading
+
+    from manage.vectorstores import qdrant_index as qi
+
+    directory, _, opened = places
+    _of_2_4_1(directory, location=f"{SERVER} ({BUILT})", pointer=LEFT)
+    read = qi._read
+    tabs: list[threading.Thread] = []
+
+    def other_tab() -> None:
+        opened().build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))
+
+    def read_then_wait(pointer: Path) -> str:
+        name = read(pointer)
+        if not tabs:  # the first tab has read both old files: the other one starts, and has half a second to build
+            tabs.append(threading.Thread(target=other_tab))
+            tabs[0].start()
+            tabs[0].join(0.5)
+        return name
+
+    monkeypatch.setattr(qi, "_read", read_then_wait)
+    qi.adopt_earlier_index(directory)
+    tabs[0].join()
+    index = opened()
+    assert index.count() == 2 and index.manifest is not None and index.manifest.complete
+    assert qi.unplaced_collections(directory) == {LEFT: ""}
+
+
+def test_the_index_of_an_earlier_version_put_back_for_a_while_is_named_too(places) -> None:
+    """An earlier version put back over this one builds on the server again, in its own files: this version keeps its
+    own index of that server, and the other's collection by name, with the server, until a rebuild there deletes both."""
+    from manage.vectorstores.qdrant_index import server_indexes, unplaced_collections
+
+    directory, clients, opened = places
+    opened(SERVER).build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))
+    (ours,) = _collections(clients[SERVER])
+    _of_2_4_1(directory, location=f"{SERVER} ({LEFT})", pointer=LEFT)
+    _filled(clients[SERVER], LEFT)
+    index = opened(SERVER)
+    assert index.backend.active_collection == ours and index.count() == 2
+    assert [(url, name) for url, name, _ in server_indexes(directory)] == [(SERVER, ours)]
+    assert unplaced_collections(directory) == {LEFT: SERVER}
+    index.build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))
+    assert len(_collections(clients[SERVER])) == 1 and _sources(clients[SERVER]) == {"kidney.pdf"}
+    assert unplaced_collections(directory) == {}
+
+
+def test_a_rebuild_deletes_what_an_earlier_version_left_on_its_server_and_tells_no_other(places) -> None:
+    """Which server holds a collection that only the pointer named is not known: it may not be the manifest's. A
+    rebuild looks for it in the server's own list, so that a server that does not hold it is not told a name made of
+    the account's, and deletes it where it is. A collection that this workspace does not name stays, even one named
+    after the same account: another installation may use the server."""
+    from manage.vectorstores.qdrant_index import unplaced_collections
+
+    directory, clients, opened = places
+    theirs = "cmp_alice_chunks_99999999"
+    _of_2_4_1(directory, location=f"{SERVER} ({BUILT})", pointer=LEFT)
+    for url, ours in ((SERVER, BUILT), (OTHER, LEFT)):
+        _filled(clients[url], ours)
+        _filled(clients[url], theirs)
+    kidney = _stamps("kidney.pdf")
+    opened(SERVER).build(KIDNEY, embedding_label="fake:words", documents=kidney)
+    assert BUILT not in _collections(clients[SERVER]) and len(_collections(clients[SERVER])) == 2
+    assert LEFT not in clients[SERVER].told and unplaced_collections(directory) == {LEFT: ""}  # still named
+    opened(OTHER).build(KIDNEY, embedding_label="fake:words", documents=kidney)
+    assert LEFT not in _collections(clients[OTHER]) and len(_collections(clients[OTHER])) == 2
+    assert all(theirs in _collections(clients[url]) for url in (SERVER, OTHER))
+    assert unplaced_collections(directory) == {}
+    asked = clients[OTHER].lists  # no name is kept any more: a build has nothing to look for in the server's list
+    opened(OTHER).build(KIDNEY, embedding_label="fake:words", documents=kidney)
+    assert clients[OTHER].lists == asked
+
+
+def test_an_index_at_an_address_without_its_scheme_is_found_on_its_server(places) -> None:
+    """2.4.1 kept the address as typed, and its client read it as https with a key, as http without one. Taken for the
+    http one, the index of an https server was never looked for there, and stayed."""
+    from manage.vectorstores.qdrant_index import unplaced_collections
+
+    directory, clients, opened = places
+    _of_2_4_1(directory, location=f"{TYPED} ({BUILT})", pointer=BUILT)
+    _filled(clients[SERVER], BUILT)
+    opened(SERVER).build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))
+    assert _sources(clients[SERVER]) == {"kidney.pdf"} and unplaced_collections(directory) == {}
+
+
+def test_the_names_kept_at_two_moments_add_up_and_go_one_by_one(places) -> None:
+    """An earlier version put back twice, and stopped half-way each time: both names are kept, and a rebuild that
+    finds one of them forgets that one alone."""
+    from manage.vectorstores.qdrant_index import adopt_earlier_index, unplaced_collections
+
+    directory, clients, opened = places
+    for pointer in (LEFT, BUILT):
+        _of_2_4_1(directory, pointer=pointer)
+        adopt_earlier_index(directory)
+    assert unplaced_collections(directory) == {BUILT: "", LEFT: ""}
+    _filled(clients[OTHER], BUILT)
+    opened(OTHER).build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))
+    assert unplaced_collections(directory) == {LEFT: ""} and _sources(clients[OTHER]) == {"kidney.pdf"}
+
+
+def test_what_is_known_of_an_index_without_its_server_is_kept_until_it_is_deleted(places) -> None:
+    """The manifest of 2.4.1 is the only record of the documents an index on a server holds, and since when. That of
+    an address typed without its scheme went as Settings was opened, before any click: the name alone was kept."""
+    from manage.vectorstores.base import IndexManifest
+    from manage.vectorstores.qdrant_index import (
+        UNPLACED,
+        adopt_earlier_index,
+        unplaced_collections,
+        unplaced_folder,
+    )
+
+    directory, clients, opened = places
+    _of_2_4_1(directory, location=f"{TYPED} ({BUILT})", pointer=LEFT)
+    adopt_earlier_index(directory)
+    built, stopped = (unplaced_folder(directory, name) for name in (BUILT, LEFT))
+    record = IndexManifest.load(built)
+    assert record is not None and (record.documents, record.chunks) == (("kidney.pdf",), 2)
+    assert record.built_at == "2026-12-01T10:00:00"
+    assert IndexManifest.load(stopped) is None  # nothing says what a build that stopped had stored
+    whole = (built / "manifest.json").read_bytes()
+    (built / "manifest.json").write_bytes(b"\0" * 40)  # damaged: the name does not go with it
+    assert unplaced_collections(directory) == {BUILT: "", LEFT: ""}
+    (built / "manifest.json").write_bytes(whole)
+    _filled(clients[SERVER], BUILT)
+    opened(SERVER).build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))
+    assert unplaced_collections(directory) == {LEFT: ""} and list((directory / UNPLACED).iterdir()) == [stopped]
+
+
+@pytest.mark.parametrize("refused", ["the list", "the delete"])
+def test_a_collection_left_on_a_server_stays_named_until_it_is_deleted(
+    places, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, refused: str
+) -> None:
+    """A key may not list the collections: the start goes on, the log says that the list was not had, and the name is
+    kept. A delete that fails ends the start, as for the collection in use, and the next one deletes it."""
+    from manage.vectorstores.qdrant_index import unplaced_collections
+
+    directory, clients, opened = places
+    client = clients[SERVER]
+    _of_2_4_1(directory, pointer=LEFT)
+    _filled(client, LEFT)
+
+    def refuses(*args, **kwargs):
+        raise TimeoutError
+
+    def build() -> None:
+        opened(SERVER).build(KIDNEY, embedding_label="fake:words", documents=_stamps("kidney.pdf"))
+
+    with monkeypatch.context() as refusing, caplog.at_level("INFO", logger="manage.vectorstores.qdrant_index"):
+        refusing.setattr(client, "get_collections" if refused == "the list" else "delete_collection", refuses)
+        if refused == "the list":
+            build()
+        else:
+            with pytest.raises(VectorStoreError, match="no answer"):
+                build()
+    assert "A Qdrant request failed (TimeoutError)" in caplog.messages
+    assert unplaced_collections(directory) == {LEFT: ""} and LEFT in _collections(client)
+    build()
+    assert unplaced_collections(directory) == {} and _sources(client) == {"kidney.pdf"}
+
+
+def test_a_name_that_cannot_be_read_for_a_moment_is_not_lost(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A list of the names in one file, read wrong while another program held it (a backup, an antivirus), was written
+    again without them. Each has a folder: keeping one more touches no other. Its name is short, whatever the
+    account's: with the collection's, a long account's path was over Windows' limit, and Settings stopped."""
+    from manage.vectorstores.qdrant_index import (
+        UNPLACED,
+        adopt_earlier_index,
+        unplaced_collections,
+    )
+
+    assert unplaced_collections(tmp_path) == {}
+    _of_2_4_1(tmp_path, pointer=LEFT)
+    adopt_earlier_index(tmp_path)
+    (folder,) = (tmp_path / UNPLACED).iterdir()
+    assert len(folder.name) == 16
+    kept = folder / "collection.txt"
+    read = Path.read_text
+
+    def held(self: Path, *args, **kwargs) -> str:
+        if self == kept:
+            raise PermissionError
+        return read(self, *args, **kwargs)
+
+    with monkeypatch.context() as other_program:
+        other_program.setattr(Path, "read_text", held)
+        _of_2_4_1(tmp_path, location=f"{TYPED} ({BUILT})")
+        adopt_earlier_index(tmp_path)
+        assert unplaced_collections(tmp_path) == {BUILT: TYPED}
+    assert unplaced_collections(tmp_path) == {BUILT: TYPED, LEFT: ""}
+    for damaged in (b"\xff\xfe\x00", b"", b"../other"):  # it names nothing, and stops nothing
+        kept.write_bytes(damaged)
+        assert unplaced_collections(tmp_path) == {BUILT: TYPED}

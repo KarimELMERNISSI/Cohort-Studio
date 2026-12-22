@@ -569,6 +569,12 @@ new run and on the same engine. What it wrote there would mix with what the user
   the workspace names each collection that is left, and the next build deletes what this one could not. A name is
   never used twice: embedded Qdrant on Windows can reload a deleted collection's files when the same name is
   recreated.
+- **What 2.4.0 and 2.4.1 left on a Qdrant server.** They kept one manifest and one pointer for every place.
+  `adopt_earlier_index` moves the manifest to its server's folder. A server collection that no server's folder can
+  hold, such as one that only the pointer named, has a folder of the same form in `unplaced/`: its name in
+  `collection.txt` and, where a build of theirs reached its end, its manifest, the only record of its address, its
+  documents and its day. A rebuild on a server looks for these names in that server's own list of collections,
+  deletes the ones it finds and forgets them. The server is not asked about a name: it holds the account's.
 - **Adding an engine** — one module implementing `BaseVectorIndex` (`availability`, `exists`, `reset`, `add`, `query`,
   `count`, optional `optimize`) and one registration in `VECTOR_STORES`; `tests/test_vectorstores.py` runs the same
   contract tests on every engine. The engine never writes nor deletes the manifest itself (`DocumentIndex` does,

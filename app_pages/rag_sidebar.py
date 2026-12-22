@@ -76,7 +76,9 @@ from manage.vectorstores.qdrant_index import (
     explicit_address,
     server_folder,
     server_indexes,
-    unrecorded_collection,
+    unplaced_collections,
+    unplaced_folder,
+    user_collection,
 )
 from ui import preferences, uploads
 from ui.components import confirm
@@ -1639,9 +1641,11 @@ def _vector_card(selected_files: list[str]) -> dict:
                     st.caption(f":orange[:material/warning:] {note}")
         for warning in advice.warnings:
             st.warning(warning, icon=":material/storage:")
+        on_server = engine == VectorEngine.QDRANT and qdrant_url
+        known = server_indexes(base_dir / "qdrant")
         stranded = [
             (url, collection, left)
-            for url, collection, left in server_indexes(base_dir / "qdrant")
+            for url, collection, left in known
             if not QDRANT_ADDRESSES.offered(url)  # removed by an administrator, or never listed: nothing is sent there
         ]
         for url, collection, left in stranded:
@@ -1659,14 +1663,29 @@ def _vector_card(selected_files: list[str]) -> dict:
                 "administrator to add that address, as written here; if it should go instead, ask whoever runs that "
                 f"server to delete the collection {_shown(collection)}."
             )
-        if leftover := unrecorded_collection(base_dir / "qdrant"):
+        unplaced = unplaced_collections(base_dir / "qdrant")
+        for collection, address in unplaced.items():
+            where = f"the Qdrant server {_shown(address)}" if address else "a Qdrant server your workspace does not name"
+            left = IndexManifest.load(unplaced_folder(base_dir / "qdrant", collection))
+            held = (
+                f" ({left.chunks:,} chunks from {len(left.documents)} document(s), built {_day(left.built_at)})"
+                if left is not None
+                else ""  # a build that stopped half-way: nothing says what it holds
+            )
             st.caption(
-                f"An earlier version left a collection named after your account, {preferences.shown(leftover)}, "
-                "on a Qdrant server it did not record: delete it there if it still exists."
+                f"An earlier version left a collection named after your account, {_shown(collection)}{held}, on {where}. "
+                "Building your index on that server (**Initialise / reindex** without reusing the index) deletes it; if "
+                "you no longer use that server, ask whoever runs it to delete it."
+            )
+        if on_server or known or unplaced:
+            # the workspace cannot name every one (a server left for another after a whole build): the names' beginning
+            st.caption(
+                "If you used a Qdrant server with version 2.4.1 or earlier, ask whoever runs it to delete the "
+                f"collections whose names begin with {_shown(f'{user_collection(_account())}_')}: such a version could "
+                "leave some there, and this one reuses none."
             )
 
         # the index of the place in use: a Qdrant server's is kept in a folder of its own
-        on_server = engine == VectorEngine.QDRANT and qdrant_url
         place = server_folder(base_dir / engine, qdrant_url) if on_server else base_dir / engine
         manifest = IndexManifest.load(place)
         # a start of this place in another tab or session holds it now (the lock is read, never taken): what the
