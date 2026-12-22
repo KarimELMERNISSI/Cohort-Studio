@@ -11,7 +11,7 @@ import unicodedata
 
 from core.derived import KINDS, DerivedVariable
 from enrich.formulas import MAX_FORMULA_LENGTH, formula_from_model, read_formula
-from manage.ai_payload import document_name, taxonomy_for_prompt
+from manage.ai_payload import document_name, meaning_of
 from utils.llm_utils import ProviderError, parse_json_safe, provider_error, validate_and_parse
 from utils.logging_config import exception_said, redact_secrets
 
@@ -189,7 +189,9 @@ class ComputedVarsMixin:
         if progress_callback: progress_callback(30, "Generating theoretical concepts...")
 
         columns_hash = hashlib.md5(json.dumps(sorted(columns)).encode()).hexdigest()
-        cache_key = hashlib.md5(f"{search_hint}_{suggestion_mode}_{self.adherence_score}_{columns_hash}_{use_taxonomy}".encode()).hexdigest()
+        # and what the map says of them: with another map open, or this one refined, the concepts are drawn anew
+        said = json.dumps(meaning_of(columns, self.variable_taxonomy), sort_keys=True) if use_taxonomy else None
+        cache_key = hashlib.md5(f"{search_hint}_{suggestion_mode}_{self.adherence_score}_{columns_hash}_{said}".encode()).hexdigest()
 
         # The cache holds only concepts drawn from a search of the library: concepts drawn without it are not kept,
         # so that the same request, once the library answers, is drawn from it, and the line under it stays true
@@ -223,9 +225,9 @@ class ComputedVarsMixin:
             cols_str = ", ".join(available_columns)
             
             taxonomy_context = ""
-            if self.variable_taxonomy and use_taxonomy:
-                # an imported taxonomy may hold extremes: only what the notice lists is sent
-                taxonomy_str = json.dumps(taxonomy_for_prompt(self.variable_taxonomy), indent=2)
+            # what it says of these columns alone: the rest can be another study's
+            if use_taxonomy and (known := meaning_of(available_columns, self.variable_taxonomy)):
+                taxonomy_str = json.dumps(known, indent=2)
                 taxonomy_context = f"\nUse this Taxonomy to understand the available variables:\n{taxonomy_str}\n"
 
             scoping_instruction = f"""
@@ -269,8 +271,8 @@ class ComputedVarsMixin:
         missing_instr = "If a variable is missing, do NOT suggest the formula." if not allow_missing else "If a variable is missing, list it in 'missing_variables' and keep the standard name."
 
         taxonomy_context = ""
-        if self.variable_taxonomy and use_taxonomy:
-            taxonomy_str = json.dumps(taxonomy_for_prompt(self.variable_taxonomy), indent=2)
+        if use_taxonomy and (known := meaning_of(columns, self.variable_taxonomy)):
+            taxonomy_str = json.dumps(known, indent=2)
             taxonomy_context = f"""
             VARIABLE TAXONOMY (Use this to understand cryptic column names):
             {taxonomy_str}

@@ -15,6 +15,7 @@ from manage.ai_payload import (
     disable_remote_tracing,
     document_name,
     frequent_values,
+    meaning_of,
     safe_stats,
     taxonomy_for_prompt,
 )
@@ -165,6 +166,36 @@ def test_statistics_outside_the_notice_are_dropped() -> None:
         "nyha": {"description": "class"},
     }
     assert taxonomy["creatinine"]["stats"]["min"] == 31.5  # the user's map itself is unchanged
+
+
+def test_a_request_about_some_columns_takes_from_a_map_only_what_says_what_they_are() -> None:
+    # the map open can be another study's: neither its other variables, by their entry or by a name that an entry
+    # lists, nor any statistic
+    age = {
+        "standard_name": "Age at inclusion",
+        "description": "age of the participant",
+        "unit": "years",
+        "category": "Demographics",
+        "clinical_usage": "risk scores",
+        "type": "number",
+        "node_type": "Derived-Internal",
+        "relationships": ["viral_load"],
+        "related_formula_ids": ["f_viral_load_per_year"],
+        "formula": "visit_year - birth_year",
+        "stats": {"p50": 41.0},
+        "levels": ["Mrs Dupont"],
+    }
+    taxonomy = {
+        "viral_load": {"standard_name": "HIV viral load", "stats": {"p50": 40.0}},
+        "age": age,
+        "sbp": {"stats": {"p50": 120.0}},
+        "note": "min 18, max 97",
+    }
+    said = ("standard_name", "description", "unit", "category", "clinical_usage")
+    asked = ["sbp", "age", "note", "dbp"]  # nothing to say of the first, no entry for the others
+    assert meaning_of(asked, taxonomy) == {"age": {key: age[key] for key in said}}
+    assert meaning_of([], taxonomy) == {} and meaning_of(["age"], None) == {}
+    assert taxonomy["age"] is age and "stats" in age  # the user's map itself is unchanged
 
 
 @pytest.mark.parametrize("variable", TRACING_VARIABLES)

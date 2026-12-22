@@ -536,6 +536,79 @@ def test_no_prompt_carries_the_extremes_of_a_column(tmp_path) -> None:
     assert '"p50": 88.0' in prompts[0]  # the percentiles of the notice still reach the model
 
 
+def test_the_suggestions_take_nothing_of_another_study_from_the_open_map(tmp_path) -> None:
+    """A map stays open when another dataset is opened, and a saved version belongs to none. The AI suggestions sent
+    the whole map: the variables of the study it was drawn from, with their percentiles, went to the chat provider.
+    Each question now takes from it what it says of the columns asked about, and nothing when the user unticks it."""
+    prompts: list[str] = []
+
+    def invoke(prompt: str):
+        prompts.append(prompt)
+        return SimpleNamespace(content="[]")
+
+    manager = rm.RAGManager(documents_dir=str(tmp_path), provider="gemini")
+    manager.initialized = True
+    manager.adherence_guidance = ""
+    manager.llm = SimpleNamespace(invoke=invoke)
+    manager.vector_store = SimpleNamespace(similarity_search=lambda query, k=5: [])
+    manager.variable_taxonomy = {
+        "age": {
+            "description": "age at the HIV clinic",
+            "relationships": ["viral_load"],
+            "stats": {"p5": 23.0, "p50": 41.0},
+        },
+        "viral_load": {"description": "copies per ml", "stats": {"p95": 73000.0}},
+    }
+    assert manager.suggest_computed_variables(["age", "sbp"])[1] is None
+    concepts, mapping = prompts
+    for prompt in (concepts, mapping):
+        assert "age at the HIV clinic" in prompt  # what the shared column's name means
+        for other in ("viral_load", "copies per ml", "73000", "23.0", "41.0"):
+            assert other not in prompt, (other, prompt[:300])
+
+    assert manager.suggest_computed_variables(["sbp"])[1] is None  # the map says nothing of this one
+    assert manager.suggest_computed_variables(["age", "sbp"], use_taxonomy=False)[1] is None
+    assert len(prompts) == 6
+    assert not [p for p in prompts[2:] if "HIV" in p or "axonomy" in p or "TAXONOMY" in p]
+
+
+def test_the_concepts_drawn_with_one_map_are_not_used_with_another(tmp_path) -> None:
+    """The concepts of a request are kept for the next one like it. They were used again once another map was open:
+    the second question held what the chat model had drawn from the first map's words."""
+    prompts: list[str] = []
+
+    def invoke(prompt: str):
+        prompts.append(prompt)
+        drawn = "HIV clinic score" if "HIV" in prompt else "another score"
+        return SimpleNamespace(content=f'[{{"name": "{drawn}"}}]')
+
+    manager = rm.RAGManager(documents_dir=str(tmp_path), provider="gemini")
+    manager.initialized = True
+    manager.adherence_guidance = ""
+    manager.llm = SimpleNamespace(invoke=invoke)
+    manager.vector_store = SimpleNamespace(similarity_search=lambda query, k=5: [])
+
+    def asked(description: str, **kwargs) -> list[str]:
+        """The questions of a request on ``age``, which the open map describes so."""
+        prompts.clear()
+        manager.variable_taxonomy = {
+            "age": {"description": description, "stats": {"p50": 41.0}},
+            "sbp": {"description": description},  # not asked about
+        }
+        assert manager.suggest_computed_variables(["age"], **kwargs)[1] is None
+        return list(prompts)
+
+    assert len(asked("age at the HIV clinic")) == 2
+    (mapping,) = asked("age at the HIV clinic")  # the same request again: its concepts are kept
+    assert "HIV clinic score" in mapping
+    for description in ("age at the stroke unit", "age, in years"):  # another map, or this one refined
+        questions = asked(description)
+        assert len(questions) == 2 and not [q for q in questions if "HIV" in q]
+    assert len(asked("age at the HIV clinic", use_taxonomy=False)) == 2  # drawn with no map at all
+    (mapping,) = asked("age, in years", use_taxonomy=False)  # and so the same whatever the map says
+    assert "HIV" not in mapping
+
+
 class _Files:
     """A fake of Google's file API: the uploaded file goes through ``states`` (one per check); what was uploaded, how,
     and the names Google is asked to delete are kept."""

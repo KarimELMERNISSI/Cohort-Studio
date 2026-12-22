@@ -1381,7 +1381,8 @@ def app():
                             num_suggestions=refine_num_sugg,
                             suggestion_mode="Go To Target",
                             use_taxonomy=True,
-                            existing_categories=ex_cats,  # Pass existing categories
+                            # the map's categories, for the AI to choose one: none when the user has chosen
+                            existing_categories=ex_cats if refine_target_category == "Auto (AI)" else None,
                             progress_callback=update_progress
                         )
                         

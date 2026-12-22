@@ -63,6 +63,29 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   (`{redact_secrets(reply.text)!r}`), and is written where it is caught. Beside these two lines, the chat
   connector's and `parse_json_safe`'s, the gate finds no such logging call in the application.
 
+### AI suggestions: only what the variable map says of the columns asked about is sent
+
+- **Generate AI Suggestions** (Data > Enrich) and **Generate Concept Suggestions** (Knowledge > Variable map) read the
+  variable map to understand cryptic column names, and sent it whole to the chat model: each of its variables, also
+  one you had left out of the request, with the percentiles that the map holds. The map stays open when you open
+  another dataset, and a saved version belongs to no dataset. So with another study's map open, that study's variables
+  and their percentiles went to the chat provider, while the notice you confirm in Settings speaks of your data. It
+  was so in every version since 2.0.0 (on the Variable map, since 2.2.0, which brought its concept suggestions); up
+  to 2.4.1, whatever else the map held went with them. Now a request takes from the map what it says of the request's
+  own columns: their standard name, description, unit, category and clinical usage. No other variable's entry, no
+  percentile, no relationship and no formula of the map is sent.
+- **Generate Concept Suggestions** also sends the names of the map's categories, for the AI to choose one. It sent
+  them when you had chosen a **Target Category** too, although your choice then takes the place of the AI's (since
+  2.2.0); it now sends them with **Auto (AI)** alone. With no dataset open, the columns it asks about are the
+  variables of the map.
+- The concepts that a request draws are kept for the next request like it. They were used again once another map was
+  open, or the same map refined, so the suggestions followed the former map's words (since 2.0.0). The chat model is
+  now asked again.
+- The percentiles could also tell the model a column's unit (a height in cm or in m). Where neither the column's name
+  nor the map says it, check the unit conversion of a suggested formula. **Refine Existing Variable (AI)** (Variable
+  map, **Refinement** tab) can write the unit into the map.
+- For developers: `manage.ai_payload.meaning_of` gives what a taxonomy says of some columns (`MEANING_KEYS`).
+
 ### AI engine: each start forgets the concepts drawn before, and the suggestions say when your library was not searched
 
 - **The AI suggestions' concepts across a restart.** **Generate AI Suggestions** (Data > Enrich) and **Generate

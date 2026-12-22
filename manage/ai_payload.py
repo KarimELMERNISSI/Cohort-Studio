@@ -12,7 +12,8 @@ describe the columns with :func:`column_profile`, and the data-sharing notice of
 
 Statistics that reach a prompt by another way (a variable taxonomy imported from a file, edited, or built before
 this rule) pass through allow-lists: :func:`safe_stats` keeps the percentiles only, and :func:`taxonomy_for_prompt`
-drops the keys of a taxonomy that hold values of the data.
+drops the keys of a taxonomy that hold values of the data. A request about some columns, which reads the taxonomy to
+understand their names, takes from it only what says what they are (:func:`meaning_of`).
 
 The module also names the recipients of the data (:func:`recipient`, :func:`store_recipient`, :func:`provider_label`):
 the cloud providers, and an Ollama or a Qdrant server outside this machine and the private network, which need the
@@ -70,6 +71,8 @@ DESCRIPTIVE_KEYS = frozenset(
         "type",
     }
 )
+# of those, the keys that say what one variable is; the others place it among the others, which some of them name
+MEANING_KEYS = frozenset({"standard_name", "description", "unit", "category", "clinical_usage"})
 # environment switches of the LangChain tracing service, which would receive every prompt
 TRACING_VARIABLES = ("LANGSMITH_TRACING", "LANGSMITH_TRACING_V2", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING")
 THIS_MACHINE = frozenset({"", "localhost", "127.0.0.1", "::1"})
@@ -264,6 +267,21 @@ def taxonomy_for_prompt(taxonomy: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def meaning_of(columns: Iterable[str], taxonomy: Mapping[str, Any] | None) -> dict[str, Any]:
+    """
+    What a variable taxonomy says of ``columns``, for a request that reads it to understand their names: the keys that
+    say what each one is (``MEANING_KEYS``). Nothing else of it, neither statistics nor another variable's entry: a
+    taxonomy belongs to no dataset, so the one that is open can be another study's.
+    """
+    entries = taxonomy or {}
+    known = {
+        name: {key: value for key, value in entries[name].items() if key in MEANING_KEYS}
+        for name in columns
+        if isinstance(entries.get(name), Mapping)
+    }
+    return {name: said for name, said in known.items() if said}
+
+
 def document_name(metadata: Mapping[str, Any] | None) -> str:
     """
     The document a passage comes from, as a prompt names it: the file's name, never its path on the server, which
@@ -451,6 +469,7 @@ __all__ = [
     "frequent_values",
     "host_of",
     "local_providers",
+    "meaning_of",
     "on_this_machine",
     "outside_private_network",
     "provider_label",

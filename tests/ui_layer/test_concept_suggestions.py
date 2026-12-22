@@ -110,6 +110,31 @@ def test_concepts_drawn_without_the_library_say_so(
         _ok(at)
 
 
+class _Asked(_Engine):
+    """The same, which keeps what the page asked it."""
+
+    def suggest_computed_variables_with_validation(self, columns, **kwargs):
+        self.asked = kwargs
+        return super().suggest_computed_variables_with_validation(columns, **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("category", "sent", "shown"),
+    [("Auto (AI)", ["metabolic"], "Generated (AI)"), ("metabolic", None, "metabolic (User)")],
+)
+def test_the_maps_categories_are_sent_only_for_the_ai_to_choose_one(
+    workspace: Path, category: str, sent: list[str] | None, shown: str
+) -> None:
+    """A map belongs to no dataset, and its categories can be another study's. They were sent with every request,
+    also when the user had chosen the category, which then takes the place of the AI's."""
+    engine = _Asked(True, [HOMA])
+    at = _map(engine)
+    at.selectbox(key="refine_target_category").select(category).run()
+    _generate(at)
+    assert engine.asked["existing_categories"] == sent
+    assert f"**Category:** {shown}" in [m.value for m in at.markdown]
+
+
 @pytest.mark.parametrize("first", [False, True], ids=["not searched", "searched"])
 def test_a_request_that_fails_leaves_the_concepts_shown_with_their_own_line(
     workspace: Path, first: bool

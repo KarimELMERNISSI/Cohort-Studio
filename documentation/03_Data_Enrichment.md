@@ -291,8 +291,10 @@ of your dataset:
 | **Exploratory mode** | The standard indices and scores that the columns of the dataset allow (BMI, Charlson, ...). |
 
 The engine draws on the passages of your indexed documents (Knowledge > Documents) and, unless you untick it, on the
-variable map (Knowledge > Variable map) to understand cryptic column names. It maps the inputs of each formula onto
-your columns, writing any unit conversion into the formula, then checks every formula: a formula with a syntax error is
+variable map (Knowledge > Variable map) to understand cryptic column names. It takes from the map only what it says of
+the columns the request is about: their standard name, description, unit, category and clinical usage. It maps the
+inputs of each formula onto your columns, writing any unit conversion into the formula: where neither a column's name
+nor the map says its unit, check that conversion. It then checks every formula: a formula with a syntax error is
 dropped, and a variable it cannot find in the dataset is matched again to your columns, or the suggestion is dropped.
 Options: the number of suggestions, the variables it may use (with more than 50 columns and no choice, identifiers
 and free-text columns are left out), and whether to keep the formulas that need a variable the dataset lacks.
