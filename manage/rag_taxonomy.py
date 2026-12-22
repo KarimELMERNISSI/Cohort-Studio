@@ -92,6 +92,10 @@ class TaxonomyMixin(LibrarySearchMixin):
         Either way the document library is searched once, for the variables' definitions. Afterwards
         ``library_searched`` says whether that search answered: False when it raised, and the chat model drew the
         taxonomy without passages; None before any search.
+
+        The taxonomy is returned, not opened (``variable_taxonomy`` stays as it was): the page opens it once the
+        request has answered. A touch of the page stops the request between two steps, and a taxonomy half made
+        would then stand in place of the one that was open.
         """
         self.library_searched = None
         if deep_analysis:
@@ -190,7 +194,6 @@ class TaxonomyMixin(LibrarySearchMixin):
                 return None, f"JSON Parsing Error: {e!s}. Raw output: {response.content[:500]}..."
             
             taxonomy = self._merge_stats(taxonomy, columns_info)
-            self.variable_taxonomy = taxonomy
             return taxonomy, None
         except Exception as e:
             return None, f"Generation Error: {e!s}"
@@ -219,7 +222,6 @@ class TaxonomyMixin(LibrarySearchMixin):
         taxonomy = self._enrich_graph_metadata(taxonomy, columns_info)
         
         taxonomy = self._merge_stats(taxonomy, columns_info)
-        self.variable_taxonomy = taxonomy
         return taxonomy, None
 
     def _enrich_graph_metadata(self, taxonomy, columns_info):

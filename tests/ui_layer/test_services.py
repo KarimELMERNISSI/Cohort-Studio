@@ -91,9 +91,10 @@ def _reloaded() -> None:
     old = before()
     old.api_key = "TYPED-KEY"
     st.session_state["rag_manager"] = old
+    st.session_state["offline_taxonomy"] = {"sbp": {"standard_name": "Systolic blood pressure"}}
     engine = ai_engine()
     built = (type(engine) is rag_manager.RAGManager, engine.api_key, engine.scope.username)
-    st.session_state["rebuilt"] = built
+    st.session_state["rebuilt"] = (*built, list(engine.variable_taxonomy))
 
 
 def test_an_engine_of_a_reloaded_class_is_stopped_and_built_again_with_its_key(
@@ -103,8 +104,35 @@ def test_an_engine_of_a_reloaded_class_is_stopped_and_built_again_with_its_key(
     monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
     at = AppTest.from_function(_reloaded, default_timeout=60).run()
     assert not at.exception, [str(e.value)[:300] for e in at.exception]
-    assert at.session_state["rebuilt"] == (True, "TYPED-KEY", "alice")
+    assert at.session_state["rebuilt"] == (True, "TYPED-KEY", "alice", ["sbp"])
     assert "code change" in at.session_state["stopped"]
+
+
+def _engine_asked_for() -> None:
+    import streamlit as st
+
+    from ui.services import ai_engine
+
+    st.session_state["username"] = "alice"
+    st.session_state["held"] = ai_engine().variable_taxonomy
+
+
+@pytest.mark.parametrize("opened", [None, {"sbp": {"standard_name": "Systolic blood pressure"}}])
+def test_an_engine_built_after_a_taxonomy_was_loaded_holds_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opened: dict | None
+) -> None:
+    """A version loaded on the Variable map before the engine's first use was the session's alone: the AI
+    suggestions of Enrich, with Use Variable Taxonomy ticked, went without it and did not say so."""
+    pytest.importorskip("langchain_core", reason="the AI engine is in the optional 'ai' extra")
+    monkeypatch.setattr(dp, "DATA_ROOT", str(tmp_path))
+    at = AppTest.from_function(_engine_asked_for, default_timeout=60)
+    at.session_state["offline_taxonomy"] = opened
+    at.run()
+    assert not at.exception, [str(e.value)[:300] for e in at.exception]
+    assert at.session_state["held"] == (opened or {})
+    # an engine already built is left as it is
+    at.session_state["rag_manager"].variable_taxonomy = {}
+    assert at.run().session_state["held"] == {}
 
 
 def _injected_then_dropped() -> None:

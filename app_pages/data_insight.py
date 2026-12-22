@@ -112,13 +112,53 @@ def repair_taxonomy_links(taxonomy, formulas_registry):
 # 2. MAIN APP LOGIC
 # ==========================================
 
+# said while a taxonomy is generated, and by the page's next run when a touch of the page stopped it
+GENERATING = "Generating... A click, or opening another page, stops it."
+STOPPED = "The generation was stopped before its end."
+
+
+def _open_taxonomy(rag_manager, taxonomy, formulas, path) -> None:
+    """Another taxonomy is open: a saved version (``path``), or one the AI engine has just generated (None).
+
+    The session and its AI engine, running or stopped, hold the same taxonomy: the page shows a running engine's,
+    and a start or a stop of the engine would otherwise show another one."""
+    st.session_state.offline_taxonomy = taxonomy
+    st.session_state.offline_formulas = formulas
+    st.session_state["loaded_path"] = path
+    st.session_state.pop("taxonomy_generation", None)  # it has ended, or this one was loaded since it was stopped
+    if rag_manager:
+        rag_manager.variable_taxonomy = taxonomy
+        rag_manager.formulas_registry = formulas
+
+
+def _generate_taxonomy(rag_manager, columns_info, progress_callback):
+    """Ask the AI engine for a taxonomy of the dataset and open it. Returns the request's error, None once open.
+
+    It is opened whole or not at all: a touch of the page stops the script on the way, and what was open is then
+    as it was. The page's next run finds the mark left here and says so: the taxonomy it shows would otherwise be
+    taken for the new one."""
+    st.session_state["taxonomy_generation"] = True
+    # filled as the generation goes: the open taxonomy keeps its own, and the new one takes none of them
+    rag_manager.formulas_registry = {}
+    taxonomy, error = rag_manager.generate_variable_taxonomy(
+        columns_info,
+        existing_mapping=st.session_state.get("rename_dict", {}),
+        deep_analysis=True,
+        progress_callback=progress_callback,
+    )
+    if error or not taxonomy:
+        st.session_state.pop("taxonomy_generation", None)
+        return error or "The AI engine's answer holds no variable. Generate the taxonomy again."
+    _open_taxonomy(rag_manager, taxonomy, rag_manager.formulas_registry, None)
+    return None
+
+
 def load_and_repair_taxonomy(target_path, rag_manager=None):
     """
     Robust loading function:
     1. Loads Taxonomy & Formulas
     2. Repairs Links immediately
-    3. Updates Session State
-    4. Syncs with RAG Manager (if active)
+    3. Opens it: Session State and RAG Manager (running or stopped)
     """
     try:
         # 1. Load Taxonomy
@@ -136,16 +176,9 @@ def load_and_repair_taxonomy(target_path, rag_manager=None):
         # This modifies loaded_taxonomy in place
         loaded_taxonomy = repair_taxonomy_links(loaded_taxonomy, loaded_formulas)
 
-        # 4. Update Session State
-        st.session_state.offline_taxonomy = loaded_taxonomy
-        st.session_state.offline_formulas = loaded_formulas
-        st.session_state["loaded_path"] = target_path
+        # 4. Open it, once every file is read
+        _open_taxonomy(rag_manager, loaded_taxonomy, loaded_formulas, target_path)
 
-        # 5. Update RAG Manager
-        if rag_manager:
-            rag_manager.variable_taxonomy = loaded_taxonomy
-            rag_manager.formulas_registry = loaded_formulas
-            
         return True, len(loaded_formulas)
     except Exception as e:
         return False, str(e)
@@ -206,8 +239,8 @@ def app():
         target_path = v_paths[selected_v_label]
         
         if col_p1.button("Load"):
-            success, info = load_and_repair_taxonomy(target_path, rag_manager if rag_active else None)
-            
+            success, info = load_and_repair_taxonomy(target_path, rag_manager)
+
             if success:
                 st.toast(f"Loaded {info} formulas and synced!", icon="")
                 # Trigger a single rerun to refresh UI with new state
@@ -224,19 +257,8 @@ def app():
     elif st.session_state.offline_taxonomy:
         taxonomy = st.session_state.offline_taxonomy
         
+    # the session's formulas, not the engine's: a generation that was stopped leaves the engine those it had found
     formulas_registry = st.session_state.get("offline_formulas", {})
-    
-    # Sync Manager if needed
-    if rag_active:
-        mgr_registry = getattr(rag_manager, 'formulas_registry', {})
-        if not mgr_registry and formulas_registry:
-            rag_manager.formulas_registry = formulas_registry
-        elif mgr_registry and not formulas_registry:
-            # Rare case: Manager has info, session state doesn't? Sync back?
-            # Usually session state is master. Let's assume session state wins, or we merge?
-            # For safety, let's trust session state, but if session state is empty, take manager.
-            formulas_registry = mgr_registry
-            st.session_state.offline_formulas = mgr_registry
 
     # Save Button (Active only if taxonomy exists)
     if taxonomy:
@@ -349,30 +371,17 @@ def app():
                  def update_progress(p, text):
                      prog_bar.progress(p, text=text)
 
-                 with st.spinner("Generating..."):
+                 with st.spinner(GENERATING):
                     df = st.session_state["working_df"]
                     columns_info = [{"name": c} for c in df.columns]
-                    current_renames = st.session_state.get("rename_dict", {})
-                    
-                    new_taxonomy, error = rag_manager.generate_variable_taxonomy(
-                        columns_info, 
-                        existing_mapping=current_renames,
-                        deep_analysis=True,
-                        progress_callback=update_progress
-                    )
-                    
+                    error = _generate_taxonomy(rag_manager, columns_info, update_progress)
+
                     prog_bar.empty()
-                    
+
                     if error:
                         st.sidebar.error(f"Error: {plain(error, limit=500)}")
                     else:
-                        st.sidebar.success("Generated!")
-                        st.session_state.rag_manager.variable_taxonomy = new_taxonomy
-                        st.session_state.offline_taxonomy = new_taxonomy
-                        # ALSO UPDATE FORMULAS
-                        st.session_state.rag_manager.formulas_registry = st.session_state.rag_manager.formulas_registry 
-                        st.session_state.offline_formulas = st.session_state.rag_manager.formulas_registry
-                        st.session_state["loaded_path"] = None 
+                        st.toast("The new taxonomy is open.")
                         st.rerun()
 
     # --- 4. Main Content Logic ---
@@ -404,7 +413,7 @@ def app():
                 if st.button(f"Load {sel_v}", type="primary", width='stretch'):
                     # the same loader as the sidebar: taxonomy, formulas, link repair and AI-engine sync in one
                     # click (this button used to read the taxonomy only, so the formulas needed a second load)
-                    success, info = load_and_repair_taxonomy(path_to_load, rag_manager if rag_active else None)
+                    success, info = load_and_repair_taxonomy(path_to_load, rag_manager)
                     if success:
                         st.toast(f"Loaded {sel_v} with {info} formulas.")
                         st.rerun()
@@ -431,23 +440,18 @@ def app():
                         
                         # a summary of each column, never a row (manage.ai_payload)
                         columns_info = column_profile(st.session_state["working_df"])
-                        
-                        current_renames = st.session_state.get("rename_dict", {})
-                        
-                        new_taxonomy, error = rag_manager.generate_variable_taxonomy(
-                            columns_info, 
-                            existing_mapping=current_renames,
-                            deep_analysis=True,
-                            progress_callback=update_progress
-                        )
+
+                        with st.spinner(GENERATING):
+                            error = _generate_taxonomy(rag_manager, columns_info, update_progress)
                         progress_bar.empty()
-                        
+
                         if error:
                             st.error(f"Error: {plain(error, limit=500)}")
                         else:
-                            st.success("Taxonomy generated successfully!")
-                            st.session_state.rag_manager.variable_taxonomy = new_taxonomy
+                            st.toast("The new taxonomy is open.")
                             st.rerun()
+                    elif st.session_state.pop("taxonomy_generation", None):
+                        st.info(STOPPED)
         return
 
     # Case B: Taxonomy Exists (Render Dashboard)
@@ -495,6 +499,9 @@ def app():
         file_name="variable_taxonomy.json",
         mime="application/json"
     )
+
+    if st.session_state.pop("taxonomy_generation", None):
+        st.info(f"{STOPPED} The taxonomy that was open has not changed.")
 
     # --- Main Content Tabs ---
     tab_graph, tab_overview, tab_details, tab_formulas, tab_clustering, tab_refine = st.tabs(["Knowledge Graph", "Overview", "Variable Details", "Formulas Details", "Population Clustering", "Refinement"])
@@ -1313,6 +1320,7 @@ def app():
                                     st.error(f"Refinement failed: {plain(error, limit=500)}")
                                 else:
                                     st.success("Taxonomy updated successfully!")
+                                    st.session_state.offline_taxonomy = updated_taxonomy
                                     st.session_state.rag_manager.variable_taxonomy = updated_taxonomy
                                     st.rerun()
 
@@ -1504,7 +1512,7 @@ def app():
                                         
                                         # 4. Commit to Session State
                                         if st.session_state.offline_taxonomy is None:
-                                            st.session_state.offline_taxonomy = {}
+                                            st.session_state.offline_taxonomy = taxonomy  # the open one
                                         st.session_state.offline_taxonomy[new_var_id] = new_var_node
                                         st.session_state.offline_formulas[new_form_id] = new_form_node
                                         

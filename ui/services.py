@@ -74,7 +74,8 @@ def ai_engine() -> Any:
     """
     The session's AI engine, built on first use for the signed-in user's workspace. An engine of a class reloaded
     since it was built (a code change while the server runs) is stopped and built again with the key typed for it; an
-    engine a test put there is kept.
+    engine a test put there is kept. A new engine holds the taxonomy open on the Variable map, as the map gives one
+    only to the engine it finds.
     """
     from manage.rag_manager import RAGManager
 
@@ -86,6 +87,9 @@ def ai_engine() -> Any:
         key = getattr(engine, "api_key", None)
         _stop(engine, "the AI engine was reloaded after a code change")
         engine = st.session_state[ENGINE_KEY] = RAGManager(api_key=key, scope=scope)
+    else:
+        return engine
+    engine.variable_taxonomy = st.session_state.get("offline_taxonomy") or {}
     return engine
 
 

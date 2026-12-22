@@ -458,7 +458,7 @@ KEYS: tuple[Key, ...] = (
         "loaded_path",
         "app_pages.data_insight",
         "dataset",
-        note="Data insight: the file of the dataset",
+        note="Variable map: the file of the saved version that is open, which Overwrite writes",
     ),
     Key(
         "last_enrichment_file_hash",
@@ -560,6 +560,12 @@ KEYS: tuple[Key, ...] = (
         "app_pages.data_insight",
         "session",
         note="Variable map: whether those suggestions were drawn without the document library",
+    ),
+    Key(
+        "taxonomy_generation",
+        "app_pages.data_insight",
+        "session",
+        note="Variable map: a generation has begun and not ended; the page's next run says that it was stopped",
     ),
     Key(
         "_services",

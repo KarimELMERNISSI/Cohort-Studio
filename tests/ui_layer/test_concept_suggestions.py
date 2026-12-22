@@ -151,3 +151,20 @@ def test_a_request_that_fails_leaves_the_concepts_shown_with_their_own_line(
         assert (LINE in [c.value for c in at.caption]) is (first is False)
         at.run()
         _ok(at)
+
+
+def test_a_concept_added_to_the_graph_joins_the_open_taxonomy(workspace: Path) -> None:
+    """A taxonomy the engine alone held, as one generated on the empty page was, gave way to the one concept
+    added: every other variable left the page."""
+    engine = _Engine(True, [HOMA])
+    engine.variable_taxonomy = {name: dict(entry) for name, entry in TAXONOMY.items()}
+    at = _map(engine)
+    _generate(at)
+    next(b for b in at.button if b.label == "Add to Graph").click().run()
+    _ok(at)
+    assert list(engine.variable_taxonomy) == [*TAXONOMY, "homa_ir"]
+    assert at.session_state["offline_taxonomy"] == engine.variable_taxonomy
+    assert (
+        "refine_suggestions_text" not in at.session_state
+    )  # added: the suggestions go, and their note
+    assert "refine_suggestions_unsearched" not in at.session_state
