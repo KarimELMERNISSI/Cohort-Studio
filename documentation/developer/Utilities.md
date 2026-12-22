@@ -1164,6 +1164,15 @@ The HTTP status of the reply an exception was raised for, wherever its library k
 digits through as a status (a gateway's 999); ``code`` is also where other libraries put their own numbers, and is
 a status from 100 to 599 alone.
 
+### def `_reply_code` (logging_config.py)
+
+- **Arguments**: `exc: BaseException`
+
+- **Returns**: `str`
+
+The short code of the reply an exception was raised for, where the library keeps it (OpenAI's ``code``, Google's
+``status``), when it is one of ``_REPLY_CODES``; "" for any other text.
+
 ### def `exception_said` (logging_config.py)
 
 - **Arguments**: `exc: BaseException`
@@ -1172,9 +1181,10 @@ a status from 100 to 599 alone.
 
 An exception for the log, where a call site chooses it for a service's error (an identity or AI provider's
 reply, a store's refusal): its kind, then its text without quoted strings and paths (:func:`without_values`).
-An error raised for a reply is written by its kind and the HTTP status alone ("RateLimitError (HTTP 429 Too
-Many Requests)"): its text is the reply's words, which can repeat what the service was sent, and a library
-that quotes them in one version writes them bare in the next.
+An error raised for a reply is written by its kind, the HTTP status and, when it is a known one, the provider's
+short code ("RateLimitError (HTTP 429 Too Many Requests, credit_balance_exhausted)"): its text is the reply's
+words, which can repeat what the service was sent, and a library that quotes them in one version writes them
+bare in the next.
 Where the failure comes from a computation on the data, log the kind alone (:func:`exception_kind`): a text can
 hold a value that no quote surrounds ("KeyError: 990017", "year must be in 1..9999, not 12021").
 
