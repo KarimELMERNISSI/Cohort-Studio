@@ -104,11 +104,7 @@ class Gemini(BaseAIProvider):
         "gemini-2.5-flash-lite",
         "gemini-2.5-pro",
     )
-    embedding_models = (
-        "models/gemini-embedding-2",
-        "models/text-embedding-005",
-        "models/gemini-embedding-001",
-    )
+    embedding_models = ("models/gemini-embedding-2", "models/gemini-embedding-001")
     lists_models = True
     sends_files = True  # its file API, then a request to delete the file
     chat_connector = "manage.rag.providers.gemini:GeminiChatConnector"

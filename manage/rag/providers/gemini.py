@@ -266,11 +266,7 @@ class GeminiEmbeddingConnector(BaseEmbeddingConnector):
             self.client = genai.Client(api_key=config.api_key)
 
     def get_available_models(self) -> list[str]:
-        fallback = [
-            "models/gemini-embedding-2",
-            "models/text-embedding-005",
-            "models/gemini-embedding-001",
-        ]
+        fallback = list(Gemini.embedding_models)
         if not self.client or not GEMINI_AVAILABLE:
             return fallback
         try:
@@ -283,34 +279,20 @@ class GeminiEmbeddingConnector(BaseEmbeddingConnector):
             return fallback
 
     def _embed_single(self, text: str) -> list[float]:
-        """Embeds single text with automatic fallback across supported Gemini models."""
-        models_to_try = [
-            self.config.embedding_model,
-            "models/gemini-embedding-2",
-            "models/text-embedding-005",
-        ]
-        seen = set()
-        deduped = [m for m in models_to_try if not (m in seen or seen.add(m))]
-
-        last_err = None
-        last_said = "no model answered"  # the last error as the log writes it
-        for m in deduped:
-            try:
-                response = self.client.models.embed_content(
-                    model=m,
-                    contents=text
-                )
-                if hasattr(response, "embeddings") and response.embeddings:
-                    return response.embeddings[0].values
-            except Exception as e:
-                last_err = e
-                last_said = exception_said(e)
-                logger.warning("Embedding attempt with %s failed: %s. Trying fallback model...", m, last_said)
-                continue
-        logger.error("All Gemini embedding attempts failed: %s", last_said)
-        if last_err:
-            raise last_err
-        return []
+        """
+        The vector of a text by the chosen model, or its error: the build of an index asks again. Never another model's:
+        the vectors of two models are not comparable, so a search finds such a passage at random, while the index names
+        the chosen model.
+        """
+        try:
+            response = self.client.models.embed_content(model=self.config.embedding_model, contents=text)
+        except Exception as e:
+            logger.error("Gemini embedding error: %s", exception_said(e))
+            raise
+        values = response.embeddings[0].values if response.embeddings else None
+        if not values:
+            raise RuntimeError("Google Gemini answered without a vector")
+        return values
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         if not self.client:

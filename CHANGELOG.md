@@ -42,6 +42,22 @@ All notable changes to CohortStudio (named Cohort Monitoring Package until 2.3) 
   address where one is known, and `unplaced_folder(directory, name)` the folder that keeps one.
   `QdrantIndex` takes no `collection` any more, and `user_collection` the name an account signs in with.
 
+### AI engine: with Google Gemini, the documents are embedded by the model you chose, and by no other
+
+- **What was wrong, since 2.3.0.** When Google refused the request for a passage (a limit reached, for example), the
+  passage was embedded by another Gemini model, and only the server's log said so. The vectors of two models are not
+  comparable: a search found such a passage at random, for as long as the index was kept, and the Vector database
+  card named the model you had chosen. A question could be embedded so too. With `text-embedding-005`, or
+  `text-embedding-004` (offered up to version 2.4.1), which the Gemini API does not serve, every passage was embedded
+  by `gemini-embedding-2`.
+- **Now** the chosen model embeds, or the start stops after three attempts with Google's own error, such as a limit
+  reached: it could name a model that nobody had chosen ("not found") instead. `text-embedding-005` is no longer
+  offered: Settings names it under the list, and selects the default in its place.
+- **What to do.** Nothing for an index built by version 2.4.1 or earlier: the first **Initialise / reindex** with this
+  release builds it again (see "Your index is rebuilt once", below), with the chosen model alone. An index built since
+  by a version under development, with another Gemini embedding model than the default, is to be built again by hand:
+  turn off **Reuse the existing index** first. Nothing in an index says which passages another model embedded.
+
 ### Dependency updates: pandas 3.1.2, pypdf 7.2.0, LanceDB 0.42.1 and six others
 
 - Updated in `uv.lock`, as Dependabot proposed: pandas 3.1.2 and pydantic-settings 2.16.4; for the AI engine's

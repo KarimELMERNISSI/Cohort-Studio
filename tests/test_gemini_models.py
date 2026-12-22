@@ -90,6 +90,46 @@ def test_no_list_is_told_from_a_list() -> None:
         assert _connector(listing).get_available_models() == list(GEMINI_CHAT_MODELS)
 
 
+def test_a_text_is_embedded_by_the_chosen_model_or_not_at_all() -> None:
+    """
+    A passage that Google refused, for a limit reached, was embedded by another Gemini model, and the index named the
+    chosen one: the vectors of two models are not comparable. The error is the chosen model's own (it was "not found",
+    of a model nobody chose).
+    """
+    chosen = "models/gemini-embedding-001"
+    connector = GeminiEmbeddingConnector(
+        ProviderConfig(provider=ProviderType.GEMINI, embedding_model=chosen)
+    )
+    asked = []
+    # the two shapes in which google-genai gives an answer with no vector: no item, or an item that holds none
+    empty = {"no item": [], "an item without values": [SimpleNamespace(values=None)]}
+
+    def embed_content(model, contents):
+        asked.append(model)
+        if contents == "refused":
+            raise RuntimeError("429 RESOURCE_EXHAUSTED")
+        return SimpleNamespace(embeddings=empty.get(contents, [SimpleNamespace(values=[0.5, 1.0])]))
+
+    connector.client = SimpleNamespace(models=SimpleNamespace(embed_content=embed_content))
+    assert connector.embed_documents(["a", "b"]) == [[0.5, 1.0]] * 2
+    for text, said in (("refused", "429"), *((text, "without a vector") for text in empty)):
+        with pytest.raises(RuntimeError, match=said):
+            connector.embed_documents(["a", text, "b"])
+        with pytest.raises(RuntimeError, match=said):
+            connector.embed_query(text)
+    assert set(asked) == {chosen}
+
+
+def test_the_embedding_models_offered_are_those_google_serves() -> None:
+    """text-embedding-005 was offered; the Gemini API lists it in neither of its versions (read on 9 December 2026)."""
+    from manage.rag.providers import declared
+
+    served = ("models/gemini-embedding-2", "models/gemini-embedding-001")
+    assert declared("gemini").embedding_models == served
+    no_key = GeminiEmbeddingConnector(ProviderConfig(provider=ProviderType.GEMINI))
+    assert no_key.get_available_models() == list(served)
+
+
 def test_a_refusal_is_logged_without_what_it_quotes(caplog: pytest.LogCaptureFixture) -> None:
     """A provider's refusal can quote what it was sent: the log keeps its kind and its text without the quoted
     strings (exception_said); a key left unquoted is taken out by the log handlers (redact_secrets, tested with
@@ -127,7 +167,7 @@ def test_an_error_google_answers_is_logged_by_its_status(caplog: pytest.LogCaptu
     said = "ClientError (HTTP 400 Bad Request, INVALID_ARGUMENT)"
     assert exception_said(raised.value) == said
     lines = [r.getMessage() for r in caplog.records if r.name == "manage.rag.providers.gemini"]
-    assert len(lines) > 3 and all(said in line for line in lines)
+    assert len(lines) == 3 and all(said in line for line in lines)  # one for each request
     assert "PX007" not in caplog.text
 
 
