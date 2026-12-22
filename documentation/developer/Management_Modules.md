@@ -4343,10 +4343,12 @@ reused.
 Earlier versions kept one manifest and one pointer for every place, and named a server collection
 after the account (``cmp_<user>_chunks_<id>``). Opening the engine moves such an index's manifest to
 its server's folder (the manifest names the server and the collection); it is never reused there,
-and the next rebuild on its server deletes it._
+and the next rebuild on its server deletes it. A collection that the old pointer alone named, so
+without its server, is kept by name (:func:`unplaced_collections`), and the next rebuild on the
+server that holds it deletes it too._
 
 **Imports**:
-`__future__.annotations`, `hashlib`, `json`, `logging`, `re`, `ssl`, `threading`, `uuid`, `contextlib.contextmanager`, `pathlib.Path`, `typing.Any`, `urllib.parse.urlparse`, `core.registry.Availability`, `core.workspace.write_atomic`, `base.MANIFEST_NAME`, `base.BaseVectorIndex`, `base.ChunkRow`, `base.Hit`, `base.IndexManifest`, `base.VectorEngine`, `base.VectorStoreError`
+`__future__.annotations`, `hashlib`, `json`, `logging`, `re`, `shutil`, `ssl`, `threading`, `uuid`, `collections.abc.Collection`, `contextlib.contextmanager`, `pathlib.Path`, `typing.Any`, `urllib.parse.urlparse`, `core.registry.Availability`, `core.workspace.earlier_dirname`, `core.workspace.path_lock`, `core.workspace.write_atomic`, `base.MANIFEST_NAME`, `base.BaseVectorIndex`, `base.ChunkRow`, `base.Hit`, `base.IndexManifest`, `base.VectorEngine`, `base.VectorStoreError`
 
 ### class `QdrantIndex` (qdrant_index.py)
 
@@ -4383,8 +4385,9 @@ No description available.
   > The collection on this server that the manifest names ("" when none, and for an embedded index).
 
 - **named_after_account**(`self`) -> `bool`
-  > Whether the index in use on a server was built by an earlier version, under the account's name (read from
-  > the workspace: no request is made). It is never reused: its rebuild deletes it.
+  > Whether the index in use on a server was built by an earlier version, under the account's name: any name
+  > that is not of this version's form (read from the workspace: no request is made). It is never reused: its
+  > rebuild deletes it.
 
 - **_asking**(`self`) -> `None`
   > A request to the store: a failure is said in words (:func:`_said`), never by the reply.
@@ -4416,6 +4419,12 @@ No description available.
 
 - **_reset**(`self, dim: int`) -> `None`
   > No description available.
+
+- **_delete_earlier**(`self, client`) -> `None`
+  > Delete what the earlier builds of this place left: the collection in use (one named after the account
+  > included), the manifest's where the two differ (an earlier version wrote the new pointer before it deleted the
+  > earlier collection, and could stop between the two), and the unplaced ones that the server holds. A delete
+  > that fails ends the start, while the workspace still names what the server holds: the next start tries again.
 
 - **add**(`self, rows: list[ChunkRow]`) -> `None`
   > No description available.
@@ -4493,15 +4502,42 @@ The folder that keeps the manifest and the collection's name of one server's ind
 The server and the collection a manifest's index was built on, read from its location ("<url> (<name>)"); None
 for an embedded index.
 
+### def `unplaced_collections` (qdrant_index.py)
+
+- **Arguments**: `directory: Path`
+
+- **Returns**: `dict[ComplexType]`
+
+The server collections an earlier version left that no server's folder can hold, each with the address that version
+built it at ("" where it kept none): one that its pointer alone named (a build that stopped half-way, on the
+server of its manifest's index or on another); one at an address without ``https://`` or ``http://``, which can
+be either; its index on a server where this version has one. A rebuild on the server that holds one deletes it.
+
+### def `unplaced_folder` (qdrant_index.py)
+
+- **Arguments**: `directory: Path, name: str`
+
+- **Returns**: `Path`
+
+The folder of one of :func:`unplaced_collections`, like a server's: the pointer and, where the build reached its
+end, the manifest, the only record of the documents it holds and of its day. A folder each, so that none is read
+to keep one more. Its own name is short: the collection's holds the account's, which can be long, and a path has a
+limit on Windows.
+
 ### def `adopt_earlier_index` (qdrant_index.py)
 
 - **Arguments**: `directory: Path`
 
 - **Returns**: `None`
 
-An earlier version kept one manifest and one pointer for every place, in ``directory``, both written by the last
-build. One built on a server moves to that server's folder (the manifest names the server), so that a build
-elsewhere neither loses it nor is taken for it. Reads and writes the workspace only.
+An earlier version kept one manifest and one pointer for every place, in ``directory``: the manifest of the last
+build that reached its end, the pointer of the last one begun. The manifest of an index on a server moves to that
+server's folder, so that a build elsewhere neither loses it nor is taken for it. A server collection that no
+server's folder can hold has one of its own (:func:`unplaced_collections`). Reads and writes the workspace only,
+and each name and manifest is in its new place before it leaves the old one.
+
+One session at a time: at the first start after an upgrade, a second tab that had read the old files removed those
+that the first one's build had just written in their place, and the index had to be built again.
 
 ### def `server_indexes` (qdrant_index.py)
 
@@ -4512,14 +4548,14 @@ elsewhere neither loses it nor is taken for it. Reads and writes the workspace o
 The indexes this workspace built on Qdrant servers, as (the server, the collection, the manifest), read from the
 servers' folders in the workspace only: no request is made.
 
-### def `unrecorded_collection` (qdrant_index.py)
+### def `_held` (qdrant_index.py)
 
-- **Arguments**: `directory: Path`
+- **Arguments**: `client, names: Collection[str]`
 
-- **Returns**: `ComplexType`
+- **Returns**: `list[str]`
 
-A server collection an earlier version's pointer names without the manifest that names its server (a build that
-stopped half-way): which server holds it cannot be known, so it can only be reported.
+Those of ``names`` that a server holds, looked up in its own list of collections: each names the account, and a
+server that does not hold it is not told it. A key that may not list the collections finds none.
 
 ### def `release_clients` (qdrant_index.py)
 
@@ -4531,12 +4567,13 @@ Close every shared client (tests, shutdown).
 
 ### def `user_collection` (qdrant_index.py)
 
-- **Arguments**: `username: ComplexType`
+- **Arguments**: `account: ComplexType`
 
 - **Returns**: `str`
 
-The name earlier versions gave a user's collection on a server, after the account: kept to find an index built
-then (:attr:`QdrantIndex.named_after_account`), which the next rebuild replaces.
+How 2.4.0 and 2.4.1 named the collections of an account on a server, before ``_`` and eight characters: after the
+folder they gave the name it signs in with (``shared`` where they gave none), which for an e-mail address is not
+its folder now. Kept so that Settings can say which names to look for: this version makes none from an account.
 
 ---
 
